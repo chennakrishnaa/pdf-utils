@@ -39,7 +39,8 @@ GOOD TO KNOW
 • Search finds words regardless of case, across line breaks, but not words split by a hyphen at the end of a line.
 • The reader does not change a PDF. Nothing is saved unless you choose Save a copy or Compress; a copy you save is added to Recent files.
 • In the reader, text is copied one page at a time, and only from PDFs that contain text: a scanned page with no text layer has nothing to copy there (use Extract text). Copied text goes to the system clipboard, where other apps and your keyboard can read it.
-• Extract text recognises English only, and its accuracy depends on the quality of the scan. It gives plain text, without the layout, pictures or tables of the page. Recognising many pages takes time, and Offkit must stay open until it is done.
+• Extract text recognises English only, and its accuracy depends on the quality of the scan. It gives plain text, without the layout, pictures or tables of the page. Recognising many pages takes time: leaving Extract text stops it, and if you switch to another app, Android may stop it.
+• Signatures, logos, stamps and handwriting are not text Extract text can read reliably. Unclear marks are left out by default and can be shown; now and then a real word is left out too.
 • PDFs larger than 1 GB are not supported.
 • Compression reduces the images in a PDF. A PDF that is mostly text will not get much smaller.
 • Merging keeps page content and web links (up to 1,000 per page). Form fields, comments and bookmarks are not carried over.

@@ -937,3 +937,13 @@ Everything else important is tested against the real host MuPDF. The recogniser 
 - The scanned-page heuristic (OCR-1) decides most of the feature's perceived quality.
 - One engine thread serves the reader and OCR. A 180 s OCR page blocks the reader below it, which is invisible while the tool is on top.
 - Tesseract's native code is a second large native code base in `:engine`. It is reached only with raw pixels from MuPDF, but it was never fuzzed, and the model file is code-like input (pinned by hash).
+
+### After the review (F1)
+
+2026-11-27, written in F3 from the commit and the F1 worker's report; not part of review T6.
+
+- **Why.** The owner's first phone test (debug build `2b8db5c`) showed real Tesseract reading printed text well, while signatures, logos and handwriting came out as garbage lines.
+- **What F1 changed (`112c5fb`).** `TesseractRecognizer` now reads words with Tesseract's result iterator, each with its confidence, after the same `getHOCRText` recognition (the hOCR string is still built and discarded, now said in the KDoc: OCR-11). `OcrConfidenceFilter` keeps a word at confidence 40 or above, or at 20 or above when the other words of its line average 80 or more, and drops lines left without a letter or digit. `OcrPageOp` writes the filtered text followed by the full text to the reply file; the reply carries both lengths, `OcrLimits.readTexts` checks both on the client, and `MAX_FILE_BYTES` doubled to 1,200,000. `ReaderOcr.Ok` gained `fullText`. The result screen's "Show uncertain text" switch, which shows and exports the full text, is F2, being built.
+- **Tuning (desktop Tesseract 5.5.0, the app's `eng` model; never measured on a phone).** Clean print: 0 of 1,008 words dropped on one page, 3 of 497 on another; the three were two words with an apostrophe that Tesseract scored near 0 and one Markdown link fragment. On the sample scan (six pages) 60 of 401 words were left out. Logo text that Tesseract scores at medium confidence still gets through, and some real handwritten or superscript text is removed from the default view. The sample is small: one scan and two clean pages.
+- **Not reviewed.** F1 has had no independent review. The findings of T6 other than OCR-11 still stand; OCR-9 now has a device test in `OcrOnDeviceTest` that has not been run.
+- **Docs.** F3 applied the eight "Docs statements to correct" above, after checking each against the code at `112c5fb`, and described F1 in `README.md`, `docs/play-listing.md`, `PRIVACY.md` (with its two copies) and `security/engine-audit.md`.
