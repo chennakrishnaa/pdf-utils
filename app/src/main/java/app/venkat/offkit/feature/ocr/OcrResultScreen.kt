@@ -48,8 +48,9 @@ fun ocrPageTag(number: Int): String = "ocr_page_$number"
 /**
  * The result: a summary line, the text page by page (a lazy list; each block shows at most
  * [ExtractLimits.PREVIEW_PAGE_CHARS] chars, the export uses all of it), Copy / Save as Word /
- * Share, and "Extract from another PDF". The actions are disabled when no text was found, and
- * while saving or sharing.
+ * Share, and "Extract from another PDF". When recognition left out uncertain words, a "Show
+ * uncertain text" switch under the summary picks the view shown, counted and exported. The actions
+ * are disabled when the view shown has no text, and while saving or sharing.
  */
 @Composable
 internal fun OcrResultScreen(
