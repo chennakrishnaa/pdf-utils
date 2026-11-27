@@ -13,6 +13,8 @@ import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
+import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.PdfResult
 import app.venkat.offkit.engine.PageText
@@ -83,6 +85,8 @@ class ReaderDocument internal constructor(
 
     internal fun newTextFile(): File = File(dir, "text-${tileCounter.incrementAndGet()}.bin")
 
+    internal fun newOcrFile(): File = File(dir, "ocr-${tileCounter.incrementAndGet()}.txt")
+
     /**
      * The unencrypted copy [PdfReader.preparePrint] made of this encrypted document
      * (`print-<uuid>.pdf` in [dir]), or null. Read and written on the engine thread only.
@@ -132,6 +136,14 @@ sealed interface ReaderTile {
     data class Ok(val bitmap: Bitmap) : ReaderTile
 
     data class Err(val error: PdfError) : ReaderTile
+}
+
+/** Result of [PdfReader.ocr]. */
+sealed interface ReaderOcr {
+    /** The recognised text (empty for a page without text); [truncated] as `PdfOcrText.Ok`. */
+    data class Ok(val text: String, val truncated: Boolean) : ReaderOcr
+
+    data class Err(val error: PdfError) : ReaderOcr
 }
 
 /** Result of [PdfReader.text]. */
@@ -369,6 +381,59 @@ class PdfReader internal constructor(
         } finally {
             // Only this call's own file: the folder is deleted on the engine thread alone
             // (two concurrent deleteRecursively walks of one folder can fail).
+            withContext(NonCancellable + jobs.ioDispatcher) { out.delete() }
+            if (document.closed) deleteFolder(document)
+        }
+    }
+
+    /**
+     * The text of page [page] of [document] recognised from a render of it (OCR, in the `:engine`
+     * process; see `PdfPageRenderer.ocrPage`), with the document's password. Runs on the engine
+     * thread like [render] and [text], so a slow page delays the reader's renders until it ends
+     * (at most `EngineLimits.OCR_TOTAL_MS`). The engine's file is read and checked on the IO
+     * dispatcher ([OcrLimits.readText]: valid UTF-8, XML-legal characters, length equal to the
+     * reply) and deleted in every case; a mismatch is `Err(Io)`, a closed document `Err(Cancelled)`.
+     * Cancelling the caller cancels the engine call (unlike [render], which runs to its end); the
+     * [CancellationException] is rethrown.
+     */
+    suspend fun ocr(document: ReaderDocument, page: Int): ReaderOcr {
+        if (document.closed) return ReaderOcr.Err(PdfError.Cancelled)
+        if (page !in document.pages.indices) {
+            return ReaderOcr.Err(PdfError.Io(IllegalArgumentException("page $page out of range")))
+        }
+        val engine = renderer() ?: return ReaderOcr.Err(PdfError.Io(IOException("Engine cannot recognise text")))
+        val out = document.newOcrFile()
+        try {
+            val result = withContext(jobs.engineDispatcher) {
+                if (document.closed) {
+                    PdfOcrText.Err(PdfError.Cancelled)
+                } else {
+                    // Unlike a render, OCR can run for minutes: cancelling the caller cancels it.
+                    val call = coroutineContext.job
+                    engine.ocrPage(document.file, page, out, document.password, cancelWhen { document.closed || !call.isActive })
+                }
+            }
+            return when (result) {
+                is PdfOcrText.Err -> ReaderOcr.Err(result.error)
+                is PdfOcrText.Ok -> if (document.closed) {
+                    ReaderOcr.Err(PdfError.Cancelled)
+                } else {
+                    val text = withContext(jobs.ioDispatcher) { OcrLimits.readText(out) }
+                    if (text == null || text.length != result.units) {
+                        ReaderOcr.Err(PdfError.Io(IOException("Recognised text does not match the reply")))
+                    } else {
+                        ReaderOcr.Ok(text, result.truncated)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            return ReaderOcr.Err(PdfError.Cancelled)
+        } catch (e: OutOfMemoryError) {
+            return ReaderOcr.Err(PdfError.OutOfMemory)
+        } catch (e: Exception) {
+            return ReaderOcr.Err(PdfError.Io(e))
+        } finally {
             withContext(NonCancellable + jobs.ioDispatcher) { out.delete() }
             if (document.closed) deleteFolder(document)
         }

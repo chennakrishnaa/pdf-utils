@@ -6,11 +6,13 @@ import app.venkat.offkit.core.ImagePreparer
 import app.venkat.offkit.core.PreparedImage
 import app.venkat.offkit.engine.CompressionLevel
 import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.PageSize
 import app.venkat.offkit.engine.PdfEngine
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfEstimate
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
@@ -93,6 +95,15 @@ sealed interface EngineRequest {
     }
 
     /**
+     * [PdfPageRenderer.ocrPage] of [page] of [pdf] into [out] (UTF-8 text); the reply is
+     * [EngineWire.encodeOcr].
+     */
+    data class OcrPage(val pdf: String, val page: Int, override val out: String, val password: String? = null) : EngineRequest {
+        override val paths get() = listOf(pdf, out)
+        override fun toString() = "OcrPage(pdf=$pdf, page=$page, out=$out, password=${redacted(password)})"
+    }
+
+    /**
      * [PdfPageRenderer.decryptCopy] of [pdf] into [out]; the reply is [EngineWire.encodeResult].
      * The engine also requires [pdf] and [out] to share one `reader-*` folder directly under the
      * jobs directory ([EngineServer.checkReaderPair]).
@@ -129,13 +140,14 @@ internal fun EngineRequest.execute(
     is EngineRequest.PageInfo -> renderer().pageInfo(File(pdf), password, job)
     is EngineRequest.RenderPage -> renderer().renderPage(File(pdf), request, File(out), password, job)
     is EngineRequest.PageText -> renderer().pageText(File(pdf), page, File(out), password, job)
+    is EngineRequest.OcrPage -> renderer().ocrPage(File(pdf), page, File(out), password, job)
     is EngineRequest.DecryptCopy -> renderer().decryptCopy(File(pdf), File(out), password, job)
     else -> execute(engine(), job)
 }
 
 private fun EngineRequest.execute(engine: PdfEngine, job: JobControl): Any = when (this) {
     is EngineRequest.NormalizeImage, is EngineRequest.PageInfo, is EngineRequest.RenderPage, is EngineRequest.PageText,
-    is EngineRequest.DecryptCopy ->
+    is EngineRequest.OcrPage, is EngineRequest.DecryptCopy ->
         error("not an engine request")
     is EngineRequest.ImagesToPdf -> engine.imagesToPdf(images.map(::File), pageSize, File(out), job, compression)
     is EngineRequest.Estimate -> engine.estimateImage(File(image))
@@ -196,6 +208,7 @@ object EngineWire {
     private const val KIND_INFO_OK = "infoOk"
     private const val KIND_RENDER_OK = "renderOk"
     private const val KIND_TEXT_OK = "textOk"
+    private const val KIND_OCR_OK = "ocrOk"
     private const val UNITS = "units"
     private const val TRUNCATED = "truncated"
 
@@ -244,6 +257,13 @@ object EngineWire {
             }
             is EngineRequest.PageText -> {
                 putString(OP, "pageText")
+                putString(PDF, r.pdf)
+                putString(OUT, r.out)
+                putInt(PAGE, r.page)
+                r.password?.let { putString(PASSWORD, it) }
+            }
+            is EngineRequest.OcrPage -> {
+                putString(OP, "ocrPage")
                 putString(PDF, r.pdf)
                 putString(OUT, r.out)
                 putInt(PAGE, r.page)
@@ -306,6 +326,11 @@ object EngineWire {
                 val page = int(PAGE)
                 require(page >= 0) { "bad page $page" }
                 EngineRequest.PageText(str(PDF), page, str(OUT), password())
+            }
+            "ocrPage" -> {
+                val page = int(PAGE)
+                require(page >= 0) { "bad page $page" }
+                EngineRequest.OcrPage(str(PDF), page, str(OUT), password())
             }
             "decryptCopy" -> EngineRequest.DecryptCopy(str(PDF), str(OUT), password())
             "renderPage" -> {
@@ -492,6 +517,35 @@ object EngineWire {
         else -> PdfPageText.Err(malformed())
     }
 
+    /** Encodes a [PdfOcrText] (`truncated` as an int 0 / 1). */
+    fun encodeOcr(r: PdfOcrText): Bundle = when (r) {
+        is PdfOcrText.Ok -> Bundle().apply {
+            putString(KIND, KIND_OCR_OK)
+            putInt(UNITS, r.units)
+            putInt(TRUNCATED, if (r.truncated) 1 else 0)
+        }
+        is PdfOcrText.Err -> encodeResult(PdfResult.Err(r.error))
+    }
+
+    /**
+     * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, units outside
+     * `0..OcrLimits.MAX_UNITS`, truncated not 0 or 1) becomes `Err(Io)`. The file is checked by
+     * the caller ([RemoteEngine.ocrPage]).
+     */
+    fun decodeOcr(b: Bundle): PdfOcrText = when (b.getString(KIND)) {
+        KIND_OCR_OK -> {
+            val units = b.getInt(UNITS, -1)
+            val truncated = b.getInt(TRUNCATED, -1)
+            if (b.containsKey(UNITS) && units in 0..OcrLimits.MAX_UNITS && (truncated == 0 || truncated == 1)) {
+                PdfOcrText.Ok(units, truncated == 1)
+            } else {
+                PdfOcrText.Err(malformed())
+            }
+        }
+        KIND_ERR -> PdfOcrText.Err(getError(b))
+        else -> PdfOcrText.Err(malformed())
+    }
+
     /** The engine process id carried by an `Ok` [encodePrepared] bundle, or 0. */
     fun preparedPid(b: Bundle): Int = b.getInt(PID, 0)
 
@@ -503,6 +557,7 @@ object EngineWire {
         is PdfPageInfo -> encodePageInfo(value)
         is PdfRender -> encodeRender(value)
         is PdfPageText -> encodePageText(value)
+        is PdfOcrText -> encodeOcr(value)
         else -> throw IllegalArgumentException("not a result: $value")
     }
 

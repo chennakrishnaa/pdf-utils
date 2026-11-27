@@ -14,6 +14,8 @@ import app.venkat.offkit.engine.PdfEstimate
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
+import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.PageTextFormat
 import app.venkat.offkit.engine.PdfResult
@@ -248,6 +250,34 @@ class RemoteEngine(
     }
 
     /**
+     * [PdfPageRenderer.ocrPage] in the engine process. The reply is untrusted: an `Ok` is accepted
+     * only when [out] is a file of at most [OcrLimits.MAX_FILE_BYTES] bytes holding valid UTF-8
+     * (no BOM, no character [OcrLimits.isAllowed] refuses) whose UTF-16 length equals `units`
+     * (at most [OcrLimits.MAX_UNITS]); else `Err(Io)`. [out] is deleted on every `Err`.
+     */
+    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText {
+        if (page < 0) {
+            out.delete()
+            return PdfOcrText.Err(PdfError.Io(IllegalArgumentException("page $page < 0")))
+        }
+        passwordError(password)?.let {
+            out.delete()
+            return PdfOcrText.Err(it)
+        }
+        val result = when (val r = call(EngineRequest.OcrPage(pdf.path, page, out.path, password), job)) {
+            is Reply.Done -> when (val d = EngineWire.decodeOcr(r.bundle)) {
+                is PdfOcrText.Ok ->
+                    if (OcrLimits.readText(out)?.length == d.units) d
+                    else PdfOcrText.Err(PdfError.Io(IOException("OCR reply does not match its file")))
+                is PdfOcrText.Err -> d
+            }
+            is Reply.Failed -> PdfOcrText.Err(r.error)
+        }
+        if (result is PdfOcrText.Err) out.delete()
+        return result
+    }
+
+    /**
      * [PdfPageRenderer.pageText] in the engine process. The reply is untrusted: an `Ok` must report
      * at most [PageTextFormat.MAX_UNITS] units and [out] must exist and be no longer than
      * [PageTextFormat.MAX_FILE_BYTES] (the caller parses it with [PageTextFormat.read]); else `Err(Io)`.
@@ -456,6 +486,7 @@ class RemoteEngine(
                 request is EngineRequest.PageInfo -> limits.infoTotalMs
                 request is EngineRequest.RenderPage -> limits.renderTotalMs
                 request is EngineRequest.PageText -> limits.textTotalMs
+                request is EngineRequest.OcrPage -> limits.ocrTotalMs
                 request is EngineRequest.DecryptCopy -> limits.decryptTotalMs
                 request.isImageRequest() -> limits.imageTotalMs
                 else -> limits.totalMs
@@ -463,7 +494,7 @@ class RemoteEngine(
         )
         // Reader requests report no progress: only their total limit applies.
         val stallNs = if (request is EngineRequest.PageInfo || request is EngineRequest.RenderPage || request is EngineRequest.PageText ||
-            request is EngineRequest.DecryptCopy
+            request is EngineRequest.OcrPage || request is EngineRequest.DecryptCopy
         ) {
             Long.MAX_VALUE
         } else {

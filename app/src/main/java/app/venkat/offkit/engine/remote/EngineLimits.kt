@@ -26,6 +26,8 @@ import java.io.File
  *   progress and have no stall limit, only this total.
  * @param renderTotalMs longest time one reader page render may take (total only, as [infoTotalMs]).
  * @param textTotalMs longest time one reader page-text extraction may take (total only).
+ * @param ocrTotalMs longest time recognising the text of one page (OCR) may take (total only, as
+ *   the other reader requests: no stall limit).
  * @param decryptTotalMs longest time the reader's decrypted copy for printing may take (total only).
  * @param decryptOutputSampleMs how often the decrypted copy's size is checked while it is written
  *   (the output watch, Z3-1); past its cap the engine is killed and the call gives `OutOfMemory`.
@@ -43,6 +45,7 @@ data class EngineLimits(
     val infoTotalMs: Long = INFO_TOTAL_MS,
     val renderTotalMs: Long = RENDER_TOTAL_MS,
     val textTotalMs: Long = TEXT_TOTAL_MS,
+    val ocrTotalMs: Long = OCR_TOTAL_MS,
     val decryptTotalMs: Long = DECRYPT_TOTAL_MS,
     val decryptOutputSampleMs: Long = DECRYPT_OUTPUT_SAMPLE_MS,
     val decryptOutputMarginBytes: Long = DecryptCopyOp.OUTPUT_MARGIN_BYTES,
@@ -109,6 +112,13 @@ data class EngineLimits(
 
         /** 30 s for one page's text and geometry: as a render, a page stuck longer is hostile or broken. */
         const val TEXT_TOTAL_MS = 30_000L
+
+        /**
+         * 180 s to recognise one page (OCR): a render at up to 300 dpi plus Tesseract on up to
+         * `OcrLimits.MAX_PIXELS` gray pixels, which takes several seconds to about a minute on a
+         * slow phone for a dense page; past this the page is treated as hostile or broken.
+         */
+        const val OCR_TOTAL_MS = 180_000L
 
         /**
          * 120 s for the reader's decrypted copy (printing a protected PDF): the whole file, up to
