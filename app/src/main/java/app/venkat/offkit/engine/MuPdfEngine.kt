@@ -5,6 +5,8 @@ import app.venkat.offkit.engine.ops.CompressOp
 import app.venkat.offkit.engine.ops.DecryptCopyOp
 import app.venkat.offkit.engine.ops.ImagesToPdfOp
 import app.venkat.offkit.engine.ops.MergeOp
+import app.venkat.offkit.engine.ops.OcrPageOp
+import app.venkat.offkit.engine.ocr.OcrRecognizer
 import app.venkat.offkit.engine.ops.PageInfoOp
 import app.venkat.offkit.engine.ops.PageTextOp
 import app.venkat.offkit.engine.ops.RenderPageOp
@@ -14,8 +16,14 @@ import java.io.File
  * [PdfEngine] backed by MuPDF. Each operation is implemented by its own op class in
  * [app.venkat.offkit.engine.ops]; this class only adds the common error handling of
  * [guardedRun]. See [PdfEngine] for the threading contract.
+ *
+ * [ocr] supplies the OCR recogniser for [ocrPage]; it is called once, on the first OCR request
+ * (in the app `EngineService` passes the Tesseract one; tests pass a fake). With none (the
+ * default, or a provider returning null) [ocrPage] answers `Err(Io(UnsupportedOperationException))`.
  */
-class MuPdfEngine : PdfEngine, PdfPageRenderer {
+class MuPdfEngine(private val ocr: (() -> OcrRecognizer?)? = null) : PdfEngine, PdfPageRenderer {
+    private val recognizer: OcrRecognizer? by lazy { ocr?.invoke() }
+
     private val imagesToPdfOp = ImagesToPdfOp()
     private val compressOp = CompressOp()
     private val mergeOp = MergeOp()
@@ -65,6 +73,9 @@ class MuPdfEngine : PdfEngine, PdfPageRenderer {
 
     override fun pageText(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfPageText =
         PageTextOp().run(pdf, page, out, job, password)
+
+    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText =
+        OcrPageOp(recognizer).run(pdf, page, out, job, password)
 
     override fun decryptCopy(pdf: File, out: File, password: String?, job: JobControl): PdfResult =
         DecryptCopyOp().run(pdf, out, job, password)

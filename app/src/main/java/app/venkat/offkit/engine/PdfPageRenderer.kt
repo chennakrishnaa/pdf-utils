@@ -60,6 +60,26 @@ interface PdfPageRenderer {
         if (password.isNullOrEmpty()) pageText(pdf, page, out, job) else PdfPageText.Err(PdfError.Encrypted).also { out.delete() }
 
     /**
+     * Recognises the text of page [page] (0-based) of [pdf] from a render of it (OCR). [out]
+     * receives UTF-8 text (no BOM), lines separated by '\n', only characters legal in XML 1.0
+     * ([OcrLimits.isAllowed]). [password] as in the password [pageInfo] (null or empty: none).
+     *
+     * The page is checked exactly as for [renderPage] (pre-scan, password, annotation count, image
+     * gate): a page the reader would refuse to draw is refused here with the same error; a page
+     * index out of range gives `Err(Io(IllegalArgumentException))`. It is then drawn in grayscale
+     * on white at [OcrLimits.DPI] dpi, scaled down to at most [OcrLimits.MAX_PIXELS] pixels and
+     * [OcrLimits.MAX_SIDE] pixels a side. A page without recognisable text is `Ok(0, false)`;
+     * text past [OcrLimits.MAX_UNITS] UTF-16 units is dropped (never inside a surrogate pair) and
+     * the result is `truncated`. On any `Err`, [out] does not exist.
+     *
+     * The default (renderers without OCR) is `Err(Io(UnsupportedOperationException))`.
+     */
+    fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl = JobControl.None): PdfOcrText {
+        out.delete()
+        return PdfOcrText.Err(PdfError.Io(UnsupportedOperationException("no ocr")))
+    }
+
+    /**
      * Writes an unencrypted copy of [pdf] to [out], for printing a password-protected PDF (the
      * print spooler opens the file in its own process, without the password). [pdf] is opened
      * exactly as for [pageInfo] with [password] (same pre-checks and password errors); a PDF with
@@ -198,6 +218,108 @@ object RenderLimits {
                     r.top.toLong() + r.height > scaledHeight(dims, r.scale)
                 ) -> "rectangle extends past the ${scaledWidth(dims, r.scale)}x${scaledHeight(dims, r.scale)} page"
             else -> null
+        }
+    }
+}
+
+/** Outcome of [PdfPageRenderer.ocrPage]. */
+sealed interface PdfOcrText {
+    /** `out` holds the text; [units] is its UTF-16 length (0 for a page without text). */
+    data class Ok(val units: Int, val truncated: Boolean) : PdfOcrText
+
+    /** `out` does not exist. */
+    data class Err(val error: PdfError) : PdfOcrText
+}
+
+/** Bounds of [PdfPageRenderer.ocrPage], enforced on both sides of the process boundary. */
+object OcrLimits {
+    /** Most UTF-16 units of recognised text kept per page (as page text). */
+    const val MAX_UNITS = 200_000
+
+    /** Most bytes of the UTF-8 file: every UTF-16 unit takes at most 3 bytes (a pair takes 4). */
+    const val MAX_FILE_BYTES = MAX_UNITS * 3L
+
+    /** Target resolution of the render: 300 dpi, the resolution Tesseract is tuned for. */
+    const val DPI = 300
+
+    /**
+     * Most pixels of the gray render. 12 million holds A4 (2481 x 3508 = 8.7 M), US Letter
+     * (8.4 M) and US Legal (10.7 M) at the full 300 dpi; larger pages are scaled down. One byte a
+     * pixel: 12 MB native while MuPDF draws, plus its 12 MB Java copy, freed before Tesseract runs
+     * on its own copy and the thresholded and scaled images it derives (a few times the input in
+     * all). This stays within the spirit of [RenderLimits.MAX_PIXELS] (8 M RGBA = 32 MB a tile).
+     */
+    const val MAX_PIXELS = 12_000_000L
+
+    /** Longest side of the render in pixels (Tesseract refuses images over 32,767 a side). */
+    const val MAX_SIDE = 30_000
+
+    /** Languages recognised, as Tesseract names them; one `<lang>.traineddata` model each. */
+    val LANGUAGES: List<String> = listOf("eng")
+
+    /**
+     * True for a code point that may appear in the text: the characters of XML 1.0 (tab, line
+     * feed, `U+0020..U+D7FF`, `U+E000..U+FFFD`, `U+10000..U+10FFFF`) except carriage return
+     * (lines end in '\n') and U+FEFF (no BOM).
+     */
+    fun isAllowed(cp: Int): Boolean =
+        cp == 0x9 || cp == 0xA || (cp in 0x20..0xD7FF) || (cp in 0xE000..0xFFFD && cp != 0xFEFF) || (cp in 0x10000..0x10FFFF)
+
+    /**
+     * Cleans recognised [raw] text: CR LF and lone CR become '\n', characters [isAllowed] refuses
+     * (U+0000, other controls, lone surrogates, U+FFFE, U+FFFF, BOM) are dropped, trailing white
+     * space is trimmed, and text past [maxUnits] units is cut before the first code point that
+     * does not fit. Returns the text and whether it was cut.
+     */
+    fun clean(raw: String, maxUnits: Int = MAX_UNITS): Pair<String, Boolean> {
+        val sb = StringBuilder(minOf(raw.length, maxUnits))
+        var truncated = false
+        var i = 0
+        while (i < raw.length) {
+            var cp = raw.codePointAt(i)
+            val len = Character.charCount(cp)
+            if (cp == 0xD) {
+                cp = 0xA
+                if (i + 1 < raw.length && raw[i + 1] == '\n') i++
+            }
+            i += len
+            if (!isAllowed(cp)) continue
+            if (sb.length + Character.charCount(cp) > maxUnits) {
+                truncated = true
+                break
+            }
+            sb.appendCodePoint(cp)
+        }
+        var end = sb.length
+        while (end > 0 && (sb[end - 1] == ' ' || sb[end - 1] == '\n' || sb[end - 1] == '\t')) end--
+        sb.setLength(end)
+        return sb.toString() to truncated
+    }
+
+    /**
+     * The text of an OCR output file, or null when it is not acceptable: missing, over
+     * [MAX_FILE_BYTES], not valid UTF-8, or holding a character [isAllowed] refuses (a BOM too),
+     * or over [MAX_UNITS] units. Used by the client to check the engine's reply.
+     */
+    fun readText(file: File): String? {
+        return try {
+            if (!file.isFile || file.length() > MAX_FILE_BYTES) return null
+            val bytes = file.readBytes()
+            if (bytes.size > MAX_FILE_BYTES) return null
+            val text = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            if (text.length > MAX_UNITS) return null
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                if (!isAllowed(cp)) return null
+                i += Character.charCount(cp)
+            }
+            text
+        } catch (e: java.io.IOException) {
+            null
         }
     }
 }

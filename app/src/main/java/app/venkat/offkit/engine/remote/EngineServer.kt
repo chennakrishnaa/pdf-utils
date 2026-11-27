@@ -13,6 +13,7 @@ import app.venkat.offkit.engine.PdfEngine
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfEstimate
 import app.venkat.offkit.engine.PdfPageInfo
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
@@ -174,6 +175,10 @@ class EngineServer(
                         out?.delete()
                         EngineWire.encodePageText(value)
                     }
+                    is PdfOcrText.Err -> {
+                        out?.delete()
+                        EngineWire.encodeOcr(value)
+                    }
                     else -> EngineWire.encodeAny(value)
                 }
             } catch (e: OutOfMemoryError) {
@@ -200,6 +205,7 @@ class EngineServer(
         is EngineRequest.PageInfo -> EngineWire.encodePageInfo(PdfPageInfo.Err(error))
         is EngineRequest.RenderPage -> EngineWire.encodeRender(PdfRender.Err(error))
         is EngineRequest.PageText -> EngineWire.encodePageText(PdfPageText.Err(error))
+        is EngineRequest.OcrPage -> EngineWire.encodeOcr(PdfOcrText.Err(error))
         else -> EngineWire.encodeResult(PdfResult.Err(error))
     }
 
