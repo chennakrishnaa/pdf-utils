@@ -358,6 +358,168 @@ class OcrViewModelTest {
         CoreTestSupport.idleUntil(message = "closed on clear") { readerDirs().isEmpty() }
     }
 
+    // --- Show uncertain text ---
+
+    private fun clipText(): String? =
+        (app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+            .primaryClip?.getItemAt(0)?.text?.toString()
+
+    @Test
+    fun bothVariantsAreKeptAndEqualPagesShareOneString() {
+        pages(4)
+        fake.readerTexts[0] = TestPageTexts.grid(longLine)
+        fake.ocrTexts[1] = "Total due by Friday"
+        fake.ocrFullTexts[1] = "Total due by Friday zq#~ vvlx"
+        fake.ocrTexts[2] = "Plain words only"
+        fake.ocrErrors[3] = PdfError.Corrupt
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        val r = done.result
+        assertEquals(listOf(longLine, "Total due by Friday", "Plain words only", ""), r.pages)
+        assertEquals(listOf(longLine, "Total due by Friday zq#~ vvlx", "Plain words only", ""), r.fullPages)
+        assertSame("text layer page held once", r.pages[0], r.fullPages[0])
+        assertSame("nothing left out: held once", r.pages[2], r.fullPages[2])
+        assertTrue(r.hasUncertain)
+        assertFalse("off by default", done.showUncertain)
+        assertSame(r.filtered, done.shown)
+    }
+
+    @Test
+    fun resultWithNothingLeftOutHasOneListAndNoSwitch() {
+        pages(2)
+        fake.ocrTexts[0] = "alpha"
+        fake.ocrTexts[1] = "beta"
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertSame(done.result.pages, done.result.fullPages)
+        assertSame(done.result.filtered, done.result.full)
+        assertFalse(done.result.hasUncertain)
+        vm.setShowUncertain(true)
+        assertFalse("no switch to turn", (vm.state.value as OcrState.Done).showUncertain)
+        vm.copy()
+        val copied = vm.state.value as OcrState.Done
+        assertTrue(copied.exportedFiltered && copied.exportedFull)
+        assertFalse(copied.needsDiscardConfirm)
+    }
+
+    @Test
+    fun countsFollowTheVariantAndOnlyUncertainTextIsSaid() {
+        pages(3)
+        fake.ocrTexts[0] = ""
+        fake.ocrFullTexts[0] = "qx#zv"
+        fake.ocrTexts[1] = ""
+        fake.ocrFullTexts[1] = "wobble ~~"
+        fake.ocrTexts[2] = "  "
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(0, done.shown.pagesWithText)
+        assertTrue(done.shown.isBlank)
+        assertTrue(done.onlyUncertainText)
+        assertFalse("nothing on screen to lose", done.needsDiscardConfirm)
+        vm.copy()
+        assertEquals("actions stay off", null, clipText())
+
+        vm.setShowUncertain(true)
+        val on = vm.state.value as OcrState.Done
+        assertEquals(2, on.shown.pagesWithText)
+        assertFalse(on.onlyUncertainText)
+        assertTrue(on.needsDiscardConfirm)
+        vm.copy()
+        assertEquals("qx#zv\n\nwobble ~~\n\n  ", clipText())
+    }
+
+    @Test
+    fun capCountsTheFullVariant() {
+        pages(30)
+        val filtered = "x".repeat(100_000)
+        val full = "x".repeat(199_999)
+        for (p in 0 until 30) {
+            fake.ocrTexts[p] = filtered
+            fake.ocrFullTexts[p] = full
+        }
+        val vm = newVm()
+        openReady(vm)
+        val r = (runToEnd(vm) as OcrState.Done).result
+        assertEquals(26, r.pages.size)
+        assertEquals(26, r.fullPages.size)
+        assertEquals(ExtractLimits.MAX_TOTAL_CHARS, r.fullPages.sumOf { it.length })
+        assertEquals(25, r.fullPages.last().length)
+        assertEquals(25 * 100_000 + 25, r.pages.sumOf { it.length })
+        assertTrue(r.textLeftOut)
+        assertEquals((0 until 26).toList(), ocrPages())
+    }
+
+    @Test
+    fun toggleDoesNotRecogniseAgainAndResetsForANewRun() {
+        pages(1)
+        fake.ocrTexts[0] = "Signed below"
+        fake.ocrFullTexts[0] = "Signed below ~lvq&"
+        val vm = newVm()
+        openReady(vm)
+        runToEnd(vm)
+        val calls = fake.ocrCalls.size
+        vm.setShowUncertain(true)
+        CoreTestSupport.idleUntil { true }
+        val on = vm.state.value as OcrState.Done
+        assertTrue(on.showUncertain)
+        assertEquals("Signed below ~lvq&", on.shown.pages.single())
+        vm.setShowUncertain(false)
+        vm.setShowUncertain(true)
+        CoreTestSupport.idleUntil { true }
+        assertEquals("no new engine call", calls, fake.ocrCalls.size)
+
+        vm.reset()
+        openReady(vm)
+        val again = runToEnd(vm) as OcrState.Done
+        assertFalse("off again for a new run", again.showUncertain)
+    }
+
+    @Test
+    fun discardIsAskedOnlyForAViewNotExported() {
+        pages(1)
+        fake.ocrTexts[0] = "Clear words"
+        fake.ocrFullTexts[0] = "Clear words zx#q"
+        val vm = newVm()
+        openReady(vm)
+        runToEnd(vm)
+        fun s() = vm.state.value as OcrState.Done
+        assertTrue(s().needsDiscardConfirm)
+        vm.copy()
+        assertEquals("Clear words", clipText())
+        assertFalse("filtered view copied", s().needsDiscardConfirm)
+        vm.setShowUncertain(true)
+        assertTrue("full view not exported yet", s().needsDiscardConfirm)
+        vm.setShowUncertain(false)
+        assertFalse("back on the exported view", s().needsDiscardConfirm)
+        vm.setShowUncertain(true)
+        vm.copy()
+        assertEquals("Clear words zx#q", clipText())
+        assertFalse(s().needsDiscardConfirm)
+        vm.setShowUncertain(false)
+        assertFalse("both exported", s().needsDiscardConfirm)
+    }
+
+    @Test
+    fun failedShareClearsOnlyTheViewThatWasShared() {
+        pages(1)
+        fake.ocrTexts[0] = "Clear words"
+        fake.ocrFullTexts[0] = "Clear words zx#q"
+        val vm = newVm()
+        openReady(vm)
+        runToEnd(vm)
+        vm.copy() // filtered exported
+        vm.setShowUncertain(true)
+        vm.share()
+        CoreTestSupport.idleUntil(message = "shared") { vm.busy.value == null && (vm.state.value as OcrState.Done).exportedFull }
+        vm.shareFailed()
+        val s = vm.state.value as OcrState.Done
+        assertTrue(s.exportedFiltered)
+        assertFalse(s.exportedFull)
+    }
+
     @Test
     fun noSavedStateIsUsed() {
         // The ViewModel has no SavedStateHandle at all: its only constructors take the app (and a reader).

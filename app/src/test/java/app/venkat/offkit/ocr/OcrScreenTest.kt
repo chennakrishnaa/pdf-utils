@@ -9,8 +9,16 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -46,6 +54,7 @@ import app.venkat.offkit.feature.ocr.TAG_OCR_RUN
 import app.venkat.offkit.feature.ocr.TAG_OCR_SAVE
 import app.venkat.offkit.feature.ocr.TAG_OCR_SHARE
 import app.venkat.offkit.feature.ocr.TAG_OCR_SUMMARY
+import app.venkat.offkit.feature.ocr.TAG_OCR_UNCERTAIN
 import app.venkat.offkit.feature.reader.TAG_PASSWORD_DIALOG
 import app.venkat.offkit.ui.components.TAG_LEAVE_CONFIRM
 import app.venkat.offkit.ui.components.TAG_LEAVE_STAY
@@ -56,6 +65,7 @@ import app.venkat.offkit.ui.nav.Routes
 import app.venkat.offkit.ui.theme.OffkitTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -64,9 +74,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -257,6 +270,128 @@ class OcrScreenTest {
         waitUntil("failure message") { textShown(string(R.string.ocr_save_failed)) }
         back()
         waitUntil("still unsaved: dialog") { exists(TAG_LEAVE_STAY) }
+    }
+
+    // --- Show uncertain text ---
+
+    private fun clipText() =
+        (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
+
+    private fun toggle() {
+        rule.onNodeWithTag(TAG_OCR_UNCERTAIN).performClick()
+        rule.waitForIdle()
+    }
+
+    private fun toUncertainResult() {
+        fake.ocrFullTexts[0] = "Dear reader zq#vx"
+        toResult(mapOf(0 to "Dear reader"))
+    }
+
+    private fun docxText(bytes: ByteArray): String {
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val e = zip.nextEntry ?: break
+                if (e.name == "word/document.xml") {
+                    val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+                        .newDocumentBuilder().parse(ByteArrayInputStream(zip.readBytes()))
+                    return doc.documentElement.textContent
+                }
+            }
+        }
+        error("no document.xml")
+    }
+
+    @Test
+    fun switchIsAbsentWhenNothingWasLeftOut() {
+        toResult(mapOf(0 to "Plain words"))
+        assertFalse(exists(TAG_OCR_UNCERTAIN))
+        assertFalse(textShown(string(R.string.ocr_show_uncertain)))
+    }
+
+    @Test
+    fun switchChangesThePreviewAndCopy() {
+        toUncertainResult()
+        assertTrue(exists(TAG_OCR_UNCERTAIN))
+        assertTrue(textShown(string(R.string.ocr_show_uncertain_note)))
+        assertTrue(textShown("Dear reader"))
+        assertFalse(textShown("zq#vx"))
+        rule.onNodeWithTag(TAG_OCR_COPY).performClick()
+        rule.waitForIdle()
+        assertEquals("Dear reader", clipText())
+
+        toggle()
+        assertTrue(textShown("Dear reader zq#vx"))
+        back()
+        waitUntil("full view not exported: dialog") { exists(TAG_LEAVE_STAY) }
+        rule.onNodeWithTag(TAG_LEAVE_STAY).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(TAG_OCR_COPY).performClick()
+        rule.waitForIdle()
+        assertEquals("Dear reader zq#vx", clipText())
+
+        toggle()
+        assertFalse(textShown("zq#vx"))
+        back()
+        assertEquals("both views copied: no dialog", 1, backCalls)
+    }
+
+    @Test
+    fun shareUsesTheShownView() {
+        toUncertainResult()
+        for ((expected, flip) in listOf("Dear reader" to false, "Dear reader zq#vx" to true)) {
+            if (flip) toggle()
+            rule.onNodeWithTag(TAG_OCR_SHARE).performClick()
+            var started: Intent? = null
+            waitUntil("chooser") { started = shadowOf(rule.activity).nextStartedActivity; started != null }
+            @Suppress("DEPRECATION")
+            val send = started!!.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+            assertEquals(expected, send.getStringExtra(Intent.EXTRA_TEXT))
+            waitUntil("idle") { vm.busy.value == null }
+        }
+    }
+
+    @Test
+    fun saveUsesTheShownView() {
+        toUncertainResult()
+        for ((expected, flip) in listOf("Dear reader" to false, "Dear reader zq#vx" to true)) {
+            if (flip) toggle()
+            val sink = ByteArrayOutputStream()
+            rule.runOnUiThread { vm.saveDocx(CoreTestSupport.saveDestination(app, sink, "scan.docx")) }
+            waitUntil("saved") { vm.busy.value == null && (vm.state.value as OcrState.Done).exported }
+            assertEquals(expected, docxText(sink.toByteArray()))
+        }
+    }
+
+    @Test
+    fun onlyUncertainTextSaysSoAndActionsWaitForTheSwitch() {
+        fake.ocrFullTexts[0] = "lvq ~# zz"
+        toResult(mapOf(0 to ""))
+        assertTrue(textShown(string(R.string.ocr_result_unclear)))
+        assertFalse(textShown(string(R.string.ocr_result_none)))
+        rule.onNodeWithTag(TAG_OCR_COPY).assertIsNotEnabled()
+        rule.onNodeWithTag(TAG_OCR_SAVE).assertIsNotEnabled()
+        rule.onNodeWithTag(TAG_OCR_SHARE).assertIsNotEnabled()
+        toggle()
+        assertFalse(textShown(string(R.string.ocr_result_unclear)))
+        assertTrue(textShown(app.resources.getQuantityString(R.plurals.ocr_result_pages, 1, 1)))
+        assertTrue(textShown("lvq ~# zz"))
+        rule.onNodeWithTag(TAG_OCR_COPY).assertIsEnabled()
+        rule.onNodeWithTag(TAG_OCR_SAVE).assertIsEnabled()
+        rule.onNodeWithTag(TAG_OCR_SHARE).assertIsEnabled()
+    }
+
+    @Test
+    fun switchSemantics() {
+        toUncertainResult()
+        val node = rule.onNodeWithTag(TAG_OCR_UNCERTAIN)
+        node.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+        node.assert(hasText(string(R.string.ocr_show_uncertain)))
+        node.assert(hasClickAction())
+        node.assertIsOff()
+        node.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, string(R.string.ocr_switch_off)))
+        toggle()
+        node.assertIsOn()
+        node.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, string(R.string.ocr_switch_on)))
     }
 
     @Test
