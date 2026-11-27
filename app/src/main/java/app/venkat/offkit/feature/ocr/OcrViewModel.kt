@@ -1,0 +1,394 @@
+package app.venkat.offkit.feature.ocr
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.venkat.offkit.core.LockedPdf
+import app.venkat.offkit.core.PdfReader
+import app.venkat.offkit.core.ReaderDocument
+import app.venkat.offkit.core.ReaderOcr
+import app.venkat.offkit.core.ReaderOpenResult
+import app.venkat.offkit.core.ReaderText
+import app.venkat.offkit.core.UriIo
+import app.venkat.offkit.core.textexport.CopyOutcome
+import app.venkat.offkit.core.textexport.TextExport
+import app.venkat.offkit.engine.PdfError
+import app.venkat.offkit.engine.ReaderPassword
+import app.venkat.offkit.feature.reader.PasswordProblem
+import app.venkat.offkit.feature.reader.ReaderDocState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * State and actions of the "Extract text" screen. The PDF is opened through [PdfReader] (a private
+ * copy, as in the reader) or borrowed from the reader ([useReaderDocument]); each page in the range
+ * gives its text layer, or, when that has fewer than [ExtractLimits.MIN_TEXT_LAYER_CHARS] non-whitespace
+ * characters, the engine's recognition. The text lives in this ViewModel only: never in saved state,
+ * never on disk except through an export the user chose. A restored process starts [OcrState.Empty].
+ */
+class OcrViewModel internal constructor(
+    app: Application,
+    private val reader: PdfReader,
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, PdfReader.get(app))
+
+    private val _state = MutableStateFlow<OcrState>(OcrState.Empty)
+    val state: StateFlow<OcrState> = _state.asStateFlow()
+
+    private val _busy = MutableStateFlow<OcrBusy?>(null)
+
+    /** Saving or sharing in progress, or null. */
+    val busy: StateFlow<OcrBusy?> = _busy.asStateFlow()
+
+    private val _messages = Channel<OcrMessage>(Channel.BUFFERED)
+
+    /** Messages for the snackbar; collect once, from the screen. */
+    val messages: Flow<OcrMessage> = _messages.receiveAsFlow()
+
+    private val _shareIntents = Channel<Intent>(Channel.BUFFERED)
+
+    /** Chooser intents to start; collect once, from the screen. */
+    val shareIntents: Flow<Intent> = _shareIntents.receiveAsFlow()
+
+    /** The open document, or null. */
+    private var document: ReaderDocument? = null
+
+    /** [document] belongs to the reader: never closed here. */
+    private var borrowed = false
+
+    private var locked: LockedPdf? = null
+    private var openJob: Job? = null
+    private var runJob: Job? = null
+    private var exportJob: Job? = null
+
+    /** The Ready state the last run started from, so Cancel and Try again keep the range. */
+    private var readyBeforeRun: OcrState.Ready? = null
+
+    /** Bumped whenever the current document or run is abandoned, so late results are dropped. */
+    private var generation = 0
+
+    /** The document under the screen, for tests. */
+    internal val currentDocument: ReaderDocument? get() = document
+
+    /** A document is open (borrowed or owned), so a stopped run can be tried again. */
+    val currentDocumentOpen: Boolean get() = document != null
+
+    /** Opens the PDF at [uri] (a `content:` Uri from the picker, read once now), replacing any open one. */
+    fun open(uri: Uri) {
+        if (!UriIo.isContentUri(uri)) return
+        if (_busy.value != null) return
+        abandon()
+        val gen = generation
+        _state.value = OcrState.Opening
+        openJob = viewModelScope.launch {
+            val result = reader.open(uri, keepLockedCopy = true)
+            if (gen != generation) {
+                when (result) {
+                    is ReaderOpenResult.Opened -> reader.close(result.document)
+                    is ReaderOpenResult.Failed -> result.locked?.let { reader.discard(it) }
+                }
+                return@launch
+            }
+            openJob = null
+            settle(result, name = null)
+        }
+    }
+
+    /**
+     * Uses [document], already open in the reader, without copying or reopening it; it is never
+     * closed here. Goes straight to Ready. "Extract from another PDF" ([reset]) detaches from it.
+     */
+    fun useReaderDocument(document: ReaderDocument) {
+        abandon()
+        this.document = document
+        borrowed = true
+        _state.value = ready(document)
+    }
+
+    /** Tries [password] on the PDF waiting for it (ignored otherwise, while busy, or when empty). */
+    fun unlock(password: String) {
+        val pdf = locked ?: return
+        val current = _state.value as? OcrState.Locked ?: return
+        val prompt = current.prompt
+        if (prompt.busy || password.isEmpty()) return
+        if (ReaderPassword.check(password) != null) {
+            _state.value = OcrState.Locked(prompt.copy(problem = PasswordProblem.INVALID))
+            return
+        }
+        val gen = generation
+        _state.value = OcrState.Locked(prompt.copy(busy = true, problem = null))
+        openJob = viewModelScope.launch {
+            val result = reader.unlock(pdf, password)
+            if (gen != generation) {
+                if (result is ReaderOpenResult.Opened) reader.close(result.document)
+                return@launch
+            }
+            openJob = null
+            if (result is ReaderOpenResult.Failed && result.locked != null) {
+                _state.value = OcrState.Locked(prompt.copy(attempt = prompt.attempt + 1, problem = PasswordProblem.WRONG, busy = false))
+            } else {
+                locked = null
+                settle(result, prompt.name)
+            }
+        }
+    }
+
+    /** The user gave up on the password: the locked copy is discarded and the screen is Empty again. */
+    fun cancelPassword() {
+        if (_state.value !is OcrState.Locked) return
+        abandon()
+        _state.value = OcrState.Empty
+    }
+
+    private fun settle(result: ReaderOpenResult, name: String?) {
+        when (result) {
+            is ReaderOpenResult.Opened -> {
+                document = result.document
+                borrowed = false
+                _state.value = ready(result.document)
+            }
+            is ReaderOpenResult.Failed -> {
+                val waiting = result.locked
+                if (waiting != null) {
+                    locked = waiting
+                    _state.value = OcrState.Locked(ReaderDocState.Locked(waiting.name))
+                } else {
+                    _state.value = OcrState.Failed(result.error, name)
+                }
+            }
+        }
+    }
+
+    private fun ready(doc: ReaderDocument) =
+        OcrState.Ready(doc.name, doc.pages.size, "1", doc.pages.size.toString(), problem = null)
+
+    /** Sets the page range as typed; validated against the page count. Ignored unless Ready. */
+    fun setRange(from: String, to: String) {
+        val s = _state.value as? OcrState.Ready ?: return
+        _state.value = s.copy(from = from, to = to, problem = rangeProblem(from, to, s.pageCount))
+    }
+
+    /** Starts reading the range. No-op unless Ready with a valid range. */
+    fun run() {
+        val s = _state.value as? OcrState.Ready ?: return
+        val doc = document ?: return
+        if (s.problem != null) return
+        val first = s.from.trim().toInt() - 1
+        val last = s.to.trim().toInt() - 1
+        val total = last - first + 1
+        val gen = ++generation
+        readyBeforeRun = s
+        _state.value = OcrState.Running(s.name, 1, total)
+        runJob = viewModelScope.launch {
+            val outcome = extract(doc, first..last) { index ->
+                if (gen == generation) _state.value = OcrState.Running(s.name, index + 1, total)
+            }
+            if (gen != generation) return@launch
+            runJob = null
+            _state.value = when (outcome) {
+                is RunOutcome.Stopped -> OcrState.Failed(outcome.error, s.name)
+                is RunOutcome.Finished -> OcrState.Done(s.name, outcome.result)
+            }
+        }
+    }
+
+    private sealed interface RunOutcome {
+        data class Finished(val result: OcrResult) : RunOutcome
+        data class Stopped(val error: PdfError) : RunOutcome
+    }
+
+    /** Reads [range] of [doc]; [onPage] with the position in the run before each page. */
+    private suspend fun extract(doc: ReaderDocument, range: IntRange, onPage: (Int) -> Unit): RunOutcome {
+        val pages = ArrayList<String>()
+        val numbers = ArrayList<Int>()
+        var failed = 0
+        var leftOut = false
+        var total = 0L
+        var lastError: PdfError? = null
+        for ((index, page) in range.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            onPage(index)
+            var text: String? = null
+            var cut = false
+            when (val r = reader.text(doc, page)) {
+                is ReaderText.Ok -> {
+                    val plain = r.text.string(0 until r.text.length)
+                    if (nonWhitespaceCount(plain) >= ExtractLimits.MIN_TEXT_LAYER_CHARS) {
+                        text = plain
+                        cut = r.text.truncated
+                    }
+                }
+                is ReaderText.Err -> if (r.error == PdfError.Cancelled) {
+                    currentCoroutineContext().ensureActive()
+                    return RunOutcome.Stopped(PdfError.Cancelled) // the document was closed under us
+                }
+            }
+            if (text == null) {
+                when (val o = reader.ocr(doc, page)) {
+                    is ReaderOcr.Ok -> {
+                        text = o.text
+                        cut = o.truncated
+                    }
+                    is ReaderOcr.Err -> {
+                        currentCoroutineContext().ensureActive()
+                        val e = o.error
+                        val repeated = (e == PdfError.TimedOut || e == PdfError.OutOfMemory) && e == lastError
+                        if (e == PdfError.EngineCrashed || e == PdfError.EngineUnavailable || e == PdfError.Cancelled || repeated) {
+                            return RunOutcome.Stopped(e)
+                        }
+                        lastError = e
+                        failed++
+                        pages += ""
+                        numbers += page + 1
+                        continue
+                    }
+                }
+            }
+            lastError = null
+            leftOut = leftOut || cut
+            val room = ExtractLimits.MAX_TOTAL_CHARS - total
+            if (text.length > room) {
+                val kept = capText(text, room.toInt())
+                pages += kept
+                numbers += page + 1
+                return RunOutcome.Finished(OcrResult(pages, numbers, failed, textLeftOut = true))
+            }
+            total += text.length
+            pages += text
+            numbers += page + 1
+        }
+        return RunOutcome.Finished(OcrResult(pages, numbers, failed, leftOut))
+    }
+
+    /** Stops the run at once (the engine call is cancelled) and returns to Ready; partial text is dropped. */
+    fun cancel() {
+        if (_state.value !is OcrState.Running) return
+        generation++
+        runJob?.cancel()
+        runJob = null
+        _state.value = readyAgain()
+    }
+
+    /** "Try again" after a stopped run: back to Ready with the same document, or Empty if none. */
+    fun retry() {
+        if (_state.value !is OcrState.Failed) return
+        _state.value = readyAgain()
+    }
+
+    private fun readyAgain(): OcrState {
+        val doc = document ?: return OcrState.Empty
+        return readyBeforeRun?.takeIf { it.name == doc.name && it.pageCount == doc.pages.size } ?: ready(doc)
+    }
+
+    /** Back to Empty: drops the text, closes an owned document and detaches from a borrowed one. */
+    fun reset() {
+        if (_busy.value != null) return
+        abandon()
+        _state.value = OcrState.Empty
+    }
+
+    /** Copies the text to the clipboard. */
+    fun copy() {
+        val s = _state.value as? OcrState.Done ?: return
+        if (s.result.isBlank) return
+        val outcome = if (s.result.joinedLength > TextExport.MAX_INLINE_CHARS) {
+            CopyOutcome.TooLarge
+        } else {
+            TextExport.copy(getApplication(), TextExport.joinPages(s.result.pages))
+        }
+        when (outcome) {
+            CopyOutcome.Copied -> {
+                markExported(s)
+                _messages.trySend(OcrMessage.COPIED)
+            }
+            CopyOutcome.TooLarge -> _messages.trySend(OcrMessage.COPY_TOO_LARGE)
+            CopyOutcome.Refused -> _messages.trySend(OcrMessage.COPY_FAILED)
+        }
+    }
+
+    /** Suggested name of the Word file. */
+    fun docxName(): String = TextExport.docxName((_state.value as? OcrState.Done)?.name ?: "")
+
+    /** Writes the text as a Word document to [dest] (from the system create-document picker). */
+    fun saveDocx(dest: Uri) {
+        val s = _state.value as? OcrState.Done ?: return
+        if (s.result.isBlank || _busy.value != null) return
+        _busy.value = OcrBusy.SAVING
+        exportJob = viewModelScope.launch {
+            try {
+                val r = TextExport.saveDocx(getApplication(), s.result.pages, dest)
+                if (r.isSuccess) {
+                    markExported(s)
+                    _messages.trySend(OcrMessage.SAVED)
+                } else {
+                    _messages.trySend(OcrMessage.SAVE_FAILED)
+                }
+            } finally {
+                _busy.value = null
+            }
+        }
+    }
+
+    /** Prepares a share of the text; the chooser arrives on [shareIntents]. */
+    fun share() {
+        val s = _state.value as? OcrState.Done ?: return
+        if (s.result.isBlank || _busy.value != null) return
+        _busy.value = OcrBusy.SHARING
+        exportJob = viewModelScope.launch {
+            try {
+                val intent = TextExport.prepareShare(getApplication(), s.result.pages, s.name)
+                markExported(s)
+                _shareIntents.trySend(intent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.trySend(OcrMessage.SHARE_FAILED)
+            } finally {
+                _busy.value = null
+            }
+        }
+    }
+
+    /** The share could not be started (no app can take it). */
+    fun shareFailed() {
+        val s = _state.value as? OcrState.Done ?: return
+        _state.value = s.copy(exported = false)
+    }
+
+    private fun markExported(s: OcrState.Done) {
+        val now = _state.value as? OcrState.Done ?: return
+        if (now.result === s.result) _state.value = now.copy(exported = true)
+    }
+
+    /** Stops opening and running; discards a locked copy; closes an owned document, detaches a borrowed one. */
+    private fun abandon() {
+        generation++
+        readyBeforeRun = null
+        openJob?.cancel()
+        openJob = null
+        runJob?.cancel()
+        runJob = null
+        locked?.let { reader.discard(it) }
+        locked = null
+        val doc = document
+        document = null
+        if (doc != null && !borrowed) reader.close(doc)
+        borrowed = false
+    }
+
+    override fun onCleared() {
+        exportJob?.cancel()
+        abandon()
+    }
+}

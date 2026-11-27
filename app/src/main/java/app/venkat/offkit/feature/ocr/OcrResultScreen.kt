@@ -1,0 +1,156 @@
+package app.venkat.offkit.feature.ocr
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import app.venkat.offkit.R
+import app.venkat.offkit.ui.components.OffkitLazyScaffold
+import app.venkat.offkit.ui.components.OffkitNavIcon
+import app.venkat.offkit.ui.components.OffkitOutlinedButton
+import app.venkat.offkit.ui.components.OffkitTonalButton
+
+const val TAG_OCR_RESULT = "ocr_result"
+const val TAG_OCR_SUMMARY = "ocr_summary"
+const val TAG_OCR_PREVIEW = "ocr_preview"
+const val TAG_OCR_COPY = "ocr_copy"
+const val TAG_OCR_SAVE = "ocr_save"
+const val TAG_OCR_SHARE = "ocr_share"
+const val TAG_OCR_ANOTHER = "ocr_another"
+
+/** Test tag of the preview block of page [number] (1-based). */
+fun ocrPageTag(number: Int): String = "ocr_page_$number"
+
+/**
+ * The result: a summary line, the text page by page (a lazy list; each block shows at most
+ * [ExtractLimits.PREVIEW_PAGE_CHARS] chars, the export uses all of it), Copy / Save as Word /
+ * Share, and "Extract from another PDF". The actions are disabled when no text was found, and
+ * while saving or sharing.
+ */
+@Composable
+internal fun OcrResultScreen(
+    state: OcrState.Done,
+    busy: OcrBusy?,
+    snackbar: SnackbarHostState,
+    onBack: () -> Unit,
+    onCopy: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onAnother: () -> Unit,
+) {
+    val result = state.result
+    val enabled = !result.isBlank && busy == null
+    // Blank and failed pages have nothing to show.
+    val shown = remember(result) { result.pages.indices.filter { result.pages[it].isNotBlank() } }
+    OffkitLazyScaffold(
+        title = stringResource(R.string.screen_ocr),
+        navIcon = OffkitNavIcon.Back,
+        onNavigate = onBack,
+        modifier = Modifier.testTag(TAG_OCR_RESULT),
+        snackbarHostState = snackbar,
+        bottomBar = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OffkitTonalButton(stringResource(R.string.ocr_copy), onCopy, Modifier.weight(1f), enabled = enabled, testTag = TAG_OCR_COPY)
+                    OffkitTonalButton(
+                        stringResource(if (busy == OcrBusy.SAVING) R.string.ocr_saving else R.string.ocr_save_word),
+                        onSave,
+                        Modifier.weight(1.3f),
+                        enabled = enabled,
+                        testTag = TAG_OCR_SAVE,
+                    )
+                    OffkitTonalButton(
+                        stringResource(if (busy == OcrBusy.SHARING) R.string.ocr_sharing else R.string.ocr_share),
+                        onShare,
+                        Modifier.weight(1f),
+                        enabled = enabled,
+                        testTag = TAG_OCR_SHARE,
+                    )
+                }
+                OffkitOutlinedButton(
+                    stringResource(R.string.ocr_another),
+                    onAnother,
+                    Modifier.fillMaxWidth(),
+                    enabled = busy == null,
+                    testTag = TAG_OCR_ANOTHER,
+                )
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            contentPadding = padding,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize().testTag(TAG_OCR_PREVIEW),
+        ) {
+            item(key = "summary") { Summary(result) }
+            itemsIndexed(shown, key = { _, i -> i }) { _, i ->
+                PageBlock(result.pageNumbers[i], result.pages[i])
+            }
+        }
+    }
+}
+
+@Composable
+private fun Summary(result: OcrResult) {
+    val lines = buildList {
+        if (result.isBlank) {
+            add(stringResource(R.string.ocr_result_none))
+        } else {
+            add(pluralStringResource(R.plurals.ocr_result_pages, result.pagesWithText, result.pagesWithText))
+        }
+        if (result.failedPages > 0) add(pluralStringResource(R.plurals.ocr_result_failed, result.failedPages, result.failedPages))
+        if (result.textLeftOut) add(stringResource(R.string.ocr_result_left_out))
+    }
+    Text(
+        lines.joinToString(". ", postfix = "."),
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().testTag(TAG_OCR_SUMMARY),
+    )
+}
+
+@Composable
+private fun PageBlock(number: Int, text: String) {
+    val shown = remember(text) { capText(text, ExtractLimits.PREVIEW_PAGE_CHARS) }
+    Column(Modifier.fillMaxWidth().testTag(ocrPageTag(number))) {
+        Text(
+            stringResource(R.string.ocr_page_heading, number),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { heading() },
+        )
+        SelectionContainer {
+            Text(
+                shown,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        if (shown.length < text.length) {
+            Text(
+                stringResource(R.string.ocr_page_cut),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}

@@ -321,7 +321,7 @@ org.jspecify — jspecify 1.0.0 — Apache License, Version 2.0 (H) — The JSpe
 3. ICONS
 --------
 
-The vector icons, tool badges and launcher icon in the app (res/drawable/ic_*.xml and res/mipmap-anydpi/ic_launcher.xml) are original artwork by the app's author, except the six icons named in the next paragraph.
+The vector icons, tool badges and launcher icon in the app (res/drawable/ic_*.xml and res/mipmap-anydpi/ic_launcher.xml) are original artwork by the app's author (among them the "Extract text" icons ic_tool_ocr.xml and ic_tool_ocr_badge.xml), except the six icons named in the next paragraph.
 
 The icons ic_add_to_pdf.xml, ic_chevron_right.xml, ic_compress.xml, ic_image.xml, ic_merge.xml and ic_pdf.xml use path data from Material Symbols / Material Icons, Copyright Google LLC, licensed under the Apache License, Version 2.0 (H).
 
