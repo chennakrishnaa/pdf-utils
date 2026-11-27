@@ -11,6 +11,7 @@ import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.RenderLimits
 import app.venkat.offkit.engine.ScanMemo
 import app.venkat.offkit.engine.isOutOfMemoryFailure
+import app.venkat.offkit.engine.ocr.OcrConfidenceFilter
 import app.venkat.offkit.engine.ocr.OcrRecognizer
 import com.artifex.mupdf.fitz.ColorSpace
 import com.artifex.mupdf.fitz.Cookie
@@ -38,8 +39,12 @@ import kotlin.math.sqrt
  * [OcrLimits.MAX_SIDE]), with a [Cookie] that a watcher thread aborts on cancel. The document,
  * page and pixmap are freed before recognition, so MuPDF's memory and Tesseract's do not add up.
  *
- * Recognition: [recognizer] on the packed gray bytes; its text is cleaned with [OcrLimits.clean]
- * (XML 1.0 characters only, '\n' line ends, cut at [maxUnits]) and written to [out] as UTF-8.
+ * Recognition: [recognizer] on the packed gray bytes gives words with confidences; from them
+ * [OcrConfidenceFilter] builds the full text and the filtered text (low-confidence words left
+ * out). Each is cleaned with [OcrLimits.clean] (XML 1.0 characters only, '\n' line ends, cut at
+ * [maxUnits]) and [out] receives, as UTF-8, the filtered text followed by the full text
+ * ([OcrLimits.readTexts]). The filtered text's words are a subsequence of the full text's, so it
+ * is never the longer one.
  *
  * Cancellation: polled before opening, before the render, during it (cookie), before and after
  * recognition (the recogniser also stops early when it can). With no [recognizer] the op answers
@@ -77,11 +82,13 @@ class OcrPageOp(
         if (image is Rendered.Refused) return image.err
         image as Rendered.Gray
         if (job.isCancelled()) return PdfOcrText.Err(PdfError.Cancelled)
-        val raw = recognizer.recognize(image.bytes, image.width, image.height, image.dpi, job)
+        val lines = recognizer.recognize(image.bytes, image.width, image.height, image.dpi, job)
         if (job.isCancelled()) return PdfOcrText.Err(PdfError.Cancelled)
-        val (text, truncated) = OcrLimits.clean(raw, maxUnits)
-        out.writeText(text, Charsets.UTF_8)
-        return PdfOcrText.Ok(text.length, truncated)
+        // The last line's '\n' is dropped first, so it never counts as text past the cap.
+        val (full, fullCut) = OcrLimits.clean(OcrConfidenceFilter.fullText(lines).trimEnd('\n'), maxUnits)
+        val (filtered, filteredCut) = OcrLimits.clean(OcrConfidenceFilter.filteredText(lines).trimEnd('\n'), maxUnits)
+        out.writeText(filtered + full, Charsets.UTF_8)
+        return PdfOcrText.Ok(filtered.length, full.length, filteredCut || fullCut)
     }
 
     private sealed interface Rendered {

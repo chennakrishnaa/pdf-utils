@@ -1,7 +1,9 @@
 package app.venkat.offkit.engine
 
 import app.venkat.offkit.engine.HostilePdf.Companion.latin1
+import app.venkat.offkit.engine.ocr.OcrLine
 import app.venkat.offkit.engine.ocr.OcrRecognizer
+import app.venkat.offkit.engine.ocr.OcrWord
 import app.venkat.offkit.engine.ops.OcrPageOp
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.PDFDocument
@@ -27,20 +29,33 @@ class OcrPageOpTest {
     @After
     fun tearDown() = ScanMemo.clear()
 
-    /** Records what it was given and answers [answer]. */
-    private class Fake(var answer: String = "Hello world\n") : OcrRecognizer {
+    /** Records what it was given and answers [lines] ([answer]: one confident word per line). */
+    private class Fake(answer: String = "Hello world\n") : OcrRecognizer {
+        var lines: List<OcrLine> = linesOf(answer)
+        var answer: String = answer
+            set(v) { field = v; lines = linesOf(v) }
         var gray: ByteArray? = null
         var width = 0
         var height = 0
         var dpi = 0
         var calls = 0
         var onRecognize: (JobControl) -> Unit = {}
-        override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): String {
+        override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): List<OcrLine> {
             calls++
             this.gray = gray; this.width = width; this.height = height; this.dpi = dpi
             onRecognize(job)
-            return answer
+            return lines
         }
+
+        companion object {
+            /** Each '\n'-separated line of [text] as one word of confidence 95 (blank lines skipped). */
+            fun linesOf(text: String) = text.split('\n').filter { it.isNotBlank() }.map { OcrLine(listOf(OcrWord(it, 95f))) }
+        }
+    }
+
+    private fun texts(out: File, r: PdfOcrText): Pair<String, String> {
+        r as PdfOcrText.Ok
+        return OcrLimits.readTexts(out, r.units, r.fullUnits)!!
     }
 
     private fun pdf(name: String, content: String = "BT /F1 40 Tf 20 100 Td (Hello world) Tj ET", w: Int = 200, h: Int = 300): File {
@@ -66,8 +81,9 @@ class OcrPageOpTest {
         val engine = MuPdfEngine(ocr = { fake })
         val out = out()
         val r = engine.ocrPage(pdf("a.pdf"), 0, out, null)
-        assertEquals(PdfOcrText.Ok(11, false), r)
-        assertEquals("Hello world", out.readText())
+        assertEquals(PdfOcrText.Ok(11, 11, false), r)
+        assertEquals("Hello worldHello world", out.readText())
+        assertEquals("Hello world" to "Hello world", texts(out, r))
         // 200 x 300 pt at 300 dpi.
         assertEquals(834, fake.width)
         assertEquals(1250, fake.height)
@@ -80,7 +96,7 @@ class OcrPageOpTest {
         // A blank page: white only, no text.
         fake.answer = "  \n\n"
         val blank = out()
-        assertEquals(PdfOcrText.Ok(0, false), engine.ocrPage(pdf("blank.pdf", content = ""), 0, blank, null))
+        assertEquals(PdfOcrText.Ok(0, 0, false), engine.ocrPage(pdf("blank.pdf", content = ""), 0, blank, null))
         assertTrue(fake.gray!!.all { it == 0xFF.toByte() })
         assertEquals(0L, blank.length())
     }
@@ -103,11 +119,14 @@ class OcrPageOpTest {
         val engine = MuPdfEngine(ocr = { fake })
         val out = out()
         val r = OcrPageOp(fake, maxUnits = 3).run(pdf("t.pdf"), 0, out, JobControl.None)
-        assertEquals(PdfOcrText.Ok(2, true), r)
-        assertEquals("ab", out.readText())
+        assertEquals(PdfOcrText.Ok(2, 2, true), r)
+        assertEquals("abab", out.readText())
         fake.answer = "x".repeat(OcrLimits.MAX_UNITS + 5)
         val big = out()
-        assertEquals(PdfOcrText.Ok(OcrLimits.MAX_UNITS, true), engine.ocrPage(pdf("t2.pdf"), 0, big, null))
+        val r2 = engine.ocrPage(pdf("t2.pdf"), 0, big, null)
+        assertEquals(PdfOcrText.Ok(OcrLimits.MAX_UNITS, OcrLimits.MAX_UNITS, true), r2)
+        assertEquals(2L * OcrLimits.MAX_UNITS, big.length())
+        assertEquals("x".repeat(OcrLimits.MAX_UNITS), texts(big, r2).second)
     }
 
     @Test
@@ -116,9 +135,54 @@ class OcrPageOpTest {
         val out = out()
         val r = MuPdfEngine(ocr = { fake }).ocrPage(pdf("x.pdf"), 0, out, null)
         val expected = "abc\nd\nefg" + "h\tij"
-        assertEquals(PdfOcrText.Ok(expected.length, false), r)
-        assertEquals(expected, String(out.readBytes(), Charsets.UTF_8))
-        assertEquals(expected, OcrLimits.readText(out))
+        assertEquals(PdfOcrText.Ok(expected.length, expected.length, false), r)
+        assertEquals(expected + expected, String(out.readBytes(), Charsets.UTF_8))
+        assertEquals(expected to expected, texts(out, r))
+    }
+
+    private fun w(text: String, conf: Float) = OcrWord(text, conf)
+
+    @Test
+    fun lowConfidenceWordsAreLeftOutOfTheFilteredTextOnly() {
+        val fake = Fake()
+        fake.lines = listOf(
+            OcrLine(listOf(w("Certificate", 95f), w("of", 94f), w("Merit", 96f))),
+            OcrLine(listOf(w("xxv", 3f), w("wvw", 0f), w("xxv", 30f))), // a pen stroke
+            OcrLine(listOf(w("scribble", 12f), w("Signed", 92f), w("here", 90f)), newParagraph = true),
+            OcrLine(listOf(w("=", 45f))),
+        )
+        val out = out()
+        val r = MuPdfEngine(ocr = { fake }).ocrPage(pdf("w.pdf"), 0, out, null)
+        val full = "Certificate of Merit\nxxv wvw xxv\n\nscribble Signed here\n="
+        val filtered = "Certificate of Merit\n\nSigned here"
+        assertEquals(PdfOcrText.Ok(filtered.length, full.length, false), r)
+        assertEquals(filtered to full, texts(out, r))
+    }
+
+    @Test
+    fun eachTextIsCappedOnItsOwnAndCleaned() {
+        val fake = Fake()
+        // Full: "abc\u0000 zz\uD800zz" -> "abc zzzz" (8 units); filtered: "abc" (3).
+        fake.lines = listOf(OcrLine(listOf(w("abc\u0000", 95f), w("zz\uD800zz", 5f))))
+        val capped = out()
+        val r = OcrPageOp(fake, maxUnits = 5).run(pdf("c.pdf"), 0, capped, JobControl.None)
+        assertEquals(PdfOcrText.Ok(3, 5, true), r) // only the full text was cut
+        assertEquals("abc" to "abc z", texts(capped, r))
+        val roomy = out()
+        val r2 = OcrPageOp(fake, maxUnits = 8).run(pdf("c.pdf"), 0, roomy, JobControl.None)
+        assertEquals(PdfOcrText.Ok(3, 8, false), r2)
+        assertEquals("abc" to "abc zzzz", texts(roomy, r2))
+        // Filtered cut too.
+        val tight = out()
+        val r3 = OcrPageOp(fake, maxUnits = 2).run(pdf("c.pdf"), 0, tight, JobControl.None)
+        assertEquals(PdfOcrText.Ok(2, 2, true), r3)
+        assertEquals("ab" to "ab", texts(tight, r3))
+        // Everything low: filtered empty, full not.
+        fake.lines = listOf(OcrLine(listOf(w("qj", 10f), w("k", 2f))))
+        val low = out()
+        val r4 = MuPdfEngine(ocr = { fake }).ocrPage(pdf("l.pdf"), 0, low, null)
+        assertEquals(PdfOcrText.Ok(0, 4, false), r4)
+        assertEquals("" to "qj k", texts(low, r4))
     }
 
     @Test
@@ -137,7 +201,7 @@ class OcrPageOpTest {
         out().let { assertErr(engine.ocrPage(enc, 0, it, "nope"), it) { e -> e == PdfError.WrongPassword } }
         assertEquals(0, fake.calls)
         val ok = out()
-        assertEquals(PdfOcrText.Ok(11, false), engine.ocrPage(enc, 0, ok, "user1"))
+        assertEquals(PdfOcrText.Ok(11, 11, false), engine.ocrPage(enc, 0, ok, "user1"))
         assertTrue(fake.gray!!.count { (it.toInt() and 0xFF) < 128 } > 1000)
     }
 
@@ -164,7 +228,7 @@ class OcrPageOpTest {
         out().let { assertErr(engine.ocrPage(f, 0, it, null, during), it) { e -> e == PdfError.Cancelled } }
         // A recogniser that throws is Io.
         val throwing = MuPdfEngine(ocr = { object : OcrRecognizer {
-            override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): String =
+            override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): List<OcrLine> =
                 throw java.io.IOException("init failed")
         } })
         out().let { assertErr(throwing.ocrPage(f, 0, it, null), it) { e -> e is PdfError.Io } }

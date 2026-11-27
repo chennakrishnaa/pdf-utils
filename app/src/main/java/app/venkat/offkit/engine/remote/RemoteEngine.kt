@@ -252,8 +252,9 @@ class RemoteEngine(
     /**
      * [PdfPageRenderer.ocrPage] in the engine process. The reply is untrusted: an `Ok` is accepted
      * only when [out] is a file of at most [OcrLimits.MAX_FILE_BYTES] bytes holding valid UTF-8
-     * (no BOM, no character [OcrLimits.isAllowed] refuses) whose UTF-16 length equals `units`
-     * (at most [OcrLimits.MAX_UNITS]); else `Err(Io)`. [out] is deleted on every `Err`.
+     * (no BOM, no character [OcrLimits.isAllowed] refuses) that splits into the filtered text of
+     * `units` and the full text of `fullUnits` UTF-16 units (`units <= fullUnits <=`
+     * [OcrLimits.MAX_UNITS]), as [OcrLimits.readTexts] checks; else `Err(Io)`. [out] is deleted on every `Err`.
      */
     override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText {
         if (page < 0) {
@@ -267,7 +268,7 @@ class RemoteEngine(
         val result = when (val r = call(EngineRequest.OcrPage(pdf.path, page, out.path, password), job)) {
             is Reply.Done -> when (val d = EngineWire.decodeOcr(r.bundle)) {
                 is PdfOcrText.Ok ->
-                    if (OcrLimits.readText(out)?.length == d.units) d
+                    if (OcrLimits.readTexts(out, d.units, d.fullUnits) != null) d
                     else PdfOcrText.Err(PdfError.Io(IOException("OCR reply does not match its file")))
                 is PdfOcrText.Err -> d
             }

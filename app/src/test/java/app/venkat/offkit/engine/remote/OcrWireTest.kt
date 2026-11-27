@@ -43,15 +43,20 @@ class OcrWireTest {
 
     @Test
     fun replyRoundTripAndMalformedReplies() {
-        for (v in listOf(PdfOcrText.Ok(0, false), PdfOcrText.Ok(OcrLimits.MAX_UNITS, true), PdfOcrText.Err(PdfError.WrongPassword), PdfOcrText.Err(PdfError.Cancelled))) {
+        for (v in listOf(PdfOcrText.Ok(0, 0, false), PdfOcrText.Ok(3, 9, false), PdfOcrText.Ok(OcrLimits.MAX_UNITS, OcrLimits.MAX_UNITS, true), PdfOcrText.Err(PdfError.WrongPassword), PdfOcrText.Err(PdfError.Cancelled))) {
             assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeOcr(v)))
             assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeAny(v)))
         }
         fun malformed(p: PdfOcrText) = p is PdfOcrText.Err && p.error is PdfError.Io
-        val ok = EngineWire.encodeOcr(PdfOcrText.Ok(5, false))
+        val ok = EngineWire.encodeOcr(PdfOcrText.Ok(5, 7, false))
         assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("units", OcrLimits.MAX_UNITS + 1) })))
         assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("units", -1) })))
         assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { remove("units") })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { remove("fullUnits") })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("fullUnits", 4) }))) // filtered longer
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("fullUnits", OcrLimits.MAX_UNITS + 1) })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("fullUnits", -1) })))
+        assertEquals(PdfOcrText.Ok(5, 5, false), EngineWire.decodeOcr(ok.deepCopy().apply { putInt("fullUnits", 5) }))
         assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("truncated", 2) })))
         assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putString("kind", "textOk") })))
         // A page-text reply is not an OCR reply.

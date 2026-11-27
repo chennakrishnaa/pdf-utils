@@ -253,11 +253,18 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
     /** Every [ocrPage] call as (pdf, page, out), in order. */
     val ocrCalls: MutableList<Triple<File, Int, File>> = CopyOnWriteArrayList()
 
-    /** Canned [ocrPage] text per page index; a page without an entry has no text (`Ok(0, false)`). */
+    /** Canned [ocrPage] text per page index; a page without an entry has no text (`Ok(0, 0, false)`). */
     val ocrTexts: MutableMap<Int, String> = ConcurrentHashMap()
 
     /** Canned [ocrPage] failure per page index (checked before [ocrTexts]). [readerError] also fails it. */
     val ocrErrors: MutableMap<Int, PdfError> = ConcurrentHashMap()
+
+    /**
+     * Canned full text ([PdfOcrText.Ok.fullUnits], every word) per page index; a page without an
+     * entry has the same full text as its [ocrTexts] (nothing left out). Should hold the
+     * [ocrTexts] text's words, so it is not the shorter one.
+     */
+    val ocrFullTexts: MutableMap<Int, String> = ConcurrentHashMap()
 
     /** Pages whose [ocrPage] answers `truncated = true` (the text is [ocrTexts] as given). */
     val ocrTruncated: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -291,8 +298,9 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
         if (job.isCancelled()) return fail(PdfError.Cancelled)
         ocrErrors[page]?.let { return fail(it) }
         val text = ocrTexts[page] ?: ""
-        out.writeText(text, Charsets.UTF_8)
-        return PdfOcrText.Ok(text.length, page in ocrTruncated)
+        val full = ocrFullTexts[page] ?: text
+        out.writeText(text + full, Charsets.UTF_8)
+        return PdfOcrText.Ok(text.length, full.length, page in ocrTruncated)
     }
 
     /** Every [decryptCopy] call as (pdf, out), in order. */

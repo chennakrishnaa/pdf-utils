@@ -61,16 +61,18 @@ interface PdfPageRenderer {
 
     /**
      * Recognises the text of page [page] (0-based) of [pdf] from a render of it (OCR). [out]
-     * receives UTF-8 text (no BOM), lines separated by '\n', only characters legal in XML 1.0
+     * receives two UTF-8 texts back to back ([OcrLimits.readTexts]: the filtered text, low-
+     * confidence words left out by [app.venkat.offkit.engine.ocr.OcrConfidenceFilter], then the
+     * full text), no BOM, lines separated by '\n', only characters legal in XML 1.0
      * ([OcrLimits.isAllowed]). [password] as in the password [pageInfo] (null or empty: none).
      *
      * The page is checked exactly as for [renderPage] (pre-scan, password, annotation count, image
      * gate): a page the reader would refuse to draw is refused here with the same error; a page
      * index out of range gives `Err(Io(IllegalArgumentException))`. It is then drawn in grayscale
      * on white at [OcrLimits.DPI] dpi, scaled down to at most [OcrLimits.MAX_PIXELS] pixels and
-     * [OcrLimits.MAX_SIDE] pixels a side. A page without recognisable text is `Ok(0, false)`;
-     * text past [OcrLimits.MAX_UNITS] UTF-16 units is dropped (never inside a surrogate pair) and
-     * the result is `truncated`. On any `Err`, [out] does not exist.
+     * [OcrLimits.MAX_SIDE] pixels a side. A page without recognisable text is `Ok(0, 0, false)`;
+     * text past [OcrLimits.MAX_UNITS] UTF-16 units (each text on its own) is dropped (never inside
+     * a surrogate pair) and the result is `truncated`. On any `Err`, [out] does not exist.
      *
      * The default (renderers without OCR) is `Err(Io(UnsupportedOperationException))`.
      */
@@ -224,8 +226,13 @@ object RenderLimits {
 
 /** Outcome of [PdfPageRenderer.ocrPage]. */
 sealed interface PdfOcrText {
-    /** `out` holds the text; [units] is its UTF-16 length (0 for a page without text). */
-    data class Ok(val units: Int, val truncated: Boolean) : PdfOcrText
+    /**
+     * `out` holds two texts ([OcrLimits.readTexts]): first the filtered text (low-confidence
+     * words left out, the default view) of [units] UTF-16 units, then right after it the full
+     * text (every recognised word) of [fullUnits] units; `units <= fullUnits`, both 0 for a page
+     * without text. [truncated]: either text was cut at [OcrLimits.MAX_UNITS].
+     */
+    data class Ok(val units: Int, val fullUnits: Int, val truncated: Boolean) : PdfOcrText
 
     /** `out` does not exist. */
     data class Err(val error: PdfError) : PdfOcrText
@@ -236,8 +243,11 @@ object OcrLimits {
     /** Most UTF-16 units of recognised text kept per page (as page text). */
     const val MAX_UNITS = 200_000
 
-    /** Most bytes of the UTF-8 file: every UTF-16 unit takes at most 3 bytes (a pair takes 4). */
-    const val MAX_FILE_BYTES = MAX_UNITS * 3L
+    /**
+     * Most bytes of the UTF-8 file, which holds two texts of at most [MAX_UNITS] units each:
+     * every UTF-16 unit takes at most 3 bytes (a pair takes 4).
+     */
+    const val MAX_FILE_BYTES = 2 * MAX_UNITS * 3L
 
     /** Target resolution of the render: 300 dpi, the resolution Tesseract is tuned for. */
     const val DPI = 300
@@ -297,11 +307,18 @@ object OcrLimits {
     }
 
     /**
-     * The text of an OCR output file, or null when it is not acceptable: missing, over
-     * [MAX_FILE_BYTES], not valid UTF-8, or holding a character [isAllowed] refuses (a BOM too),
-     * or over [MAX_UNITS] units. Used by the client to check the engine's reply.
+     * The two texts of an OCR output file as (filtered, full), or null when the file is not
+     * acceptable for a reply of [units] and [fullUnits]: missing, over [MAX_FILE_BYTES], not
+     * valid UTF-8, not exactly `units + fullUnits` UTF-16 units, `units` over `fullUnits` or
+     * either over [MAX_UNITS], or a text holding a character [isAllowed] refuses (a BOM too, and a
+     * surrogate pair split between the two texts). Used by the client to check the engine's reply.
+     *
+     * Layout (written by [app.venkat.offkit.engine.ops.OcrPageOp]): the UTF-8 of the filtered
+     * text immediately followed by the UTF-8 of the full text; no header, no separator. The
+     * lengths travel in the reply ([PdfOcrText.Ok]).
      */
-    fun readText(file: File): String? {
+    fun readTexts(file: File, units: Int, fullUnits: Int): Pair<String, String>? {
+        if (units !in 0..fullUnits || fullUnits > MAX_UNITS) return null
         return try {
             if (!file.isFile || file.length() > MAX_FILE_BYTES) return null
             val bytes = file.readBytes()
@@ -310,16 +327,23 @@ object OcrLimits {
                 .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                 .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                 .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-            if (text.length > MAX_UNITS) return null
-            var i = 0
-            while (i < text.length) {
-                val cp = text.codePointAt(i)
-                if (!isAllowed(cp)) return null
-                i += Character.charCount(cp)
-            }
-            text
+            if (text.length != units + fullUnits) return null
+            val filtered = text.substring(0, units)
+            val full = text.substring(units)
+            if (!allAllowed(filtered) || !allAllowed(full)) return null
+            filtered to full
         } catch (e: java.io.IOException) {
             null
         }
+    }
+
+    private fun allAllowed(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (!isAllowed(cp)) return false
+            i += Character.charCount(cp)
+        }
+        return true
     }
 }

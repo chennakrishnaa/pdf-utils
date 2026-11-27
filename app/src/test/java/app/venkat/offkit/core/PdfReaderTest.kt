@@ -507,9 +507,15 @@ class PdfReaderTest {
         fake.ocrTexts[1] = "Hello\nworld"
         fake.ocrTruncated += 2
         fake.ocrTexts[2] = "cut"
-        assertEquals(ReaderOcr.Ok("Hello\nworld", false), runBlocking { reader.ocr(doc, 1) })
-        assertEquals(ReaderOcr.Ok("", false), runBlocking { reader.ocr(doc, 0) })
-        assertEquals(ReaderOcr.Ok("cut", true), runBlocking { reader.ocr(doc, 2) })
+        assertEquals(ReaderOcr.Ok("Hello\nworld", "Hello\nworld", false), runBlocking { reader.ocr(doc, 1) })
+        assertEquals(ReaderOcr.Ok("", "", false), runBlocking { reader.ocr(doc, 0) })
+        assertEquals(ReaderOcr.Ok("cut", "cut", true), runBlocking { reader.ocr(doc, 2) })
+        // A different full text (low-confidence words left out of the default text).
+        fake.ocrTexts[1] = "Certificate\nSigned"
+        fake.ocrFullTexts[1] = "Certificate\nqj k rr\nSigned"
+        assertEquals(ReaderOcr.Ok("Certificate\nSigned", "Certificate\nqj k rr\nSigned", false), runBlocking { reader.ocr(doc, 1) })
+        fake.ocrFullTexts[0] = "xxv"
+        assertEquals(ReaderOcr.Ok("", "xxv", false), runBlocking { reader.ocr(doc, 0) })
         val past = runBlocking { reader.ocr(doc, 7) }
         assertTrue(past is ReaderOcr.Err && past.error is PdfError.Io)
         fake.ocrErrors[1] = PdfError.OutOfMemory
@@ -521,11 +527,11 @@ class PdfReaderTest {
     @Test
     fun ocrReplyThatDisagreesWithItsFileIsIo() {
         val doc = openOk()
-        for (bytes in listOf("abc".toByteArray(), byteArrayOf(0x61, 0x00, 0x62), byteArrayOf(0xC3.toByte()))) {
+        for (bytes in listOf("abc".toByteArray(), byteArrayOf(0x61, 0x00, 0x62), byteArrayOf(0xC3.toByte()), "abcde".toByteArray())) {
             (app as PdfUtilApp).engine = object : PdfEngine by fake, PdfPageRenderer by fake {
                 override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText {
                     out.writeBytes(bytes)
-                    return PdfOcrText.Ok(2, false)
+                    return PdfOcrText.Ok(2, 2, false)
                 }
             }
             val r = runBlocking { reader.ocr(doc, 0) }

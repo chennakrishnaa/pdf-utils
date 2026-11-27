@@ -3,6 +3,10 @@ package app.venkat.offkit.engine.ocr
 import android.content.Context
 import app.venkat.offkit.engine.JobControl
 import com.googlecode.tesseract.android.TessBaseAPI
+import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_BLOCK
+import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_PARA
+import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_WORD
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -25,8 +29,9 @@ import java.io.IOException
  * binding that passes Tesseract a monitor; the monitor reports progress on the recognising
  * thread, and there the notifier forwards it to [JobControl.progress] and, once the job is
  * cancelled, calls `stop()` (on the same thread, so the binding's unsynchronised cancel flag is
- * never written from another thread); Tesseract then stops at its next check. The plain text is
- * read afterwards with `getUTF8Text`, which reuses that recognition.
+ * never written from another thread); Tesseract then stops at its next check. The words are read
+ * afterwards with a `ResultIterator` at word level (text, confidence, line and paragraph starts),
+ * which reuses that recognition; no other text is built (the hOCR string is discarded).
  */
 class TesseractRecognizer(
     private val dataRoot: () -> File,
@@ -41,22 +46,57 @@ class TesseractRecognizer(
 
     @Volatile private var currentJob: JobControl? = null
 
-    override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): String {
+    override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): List<OcrLine> {
         require(width > 0 && height > 0 && gray.size.toLong() == width.toLong() * height) { "bad image ${width}x$height" }
         val tess = api ?: init().also { api = it }
-        if (job.isCancelled()) return ""
+        if (job.isCancelled()) return emptyList()
         currentJob = job
         try {
             tess.setImage(gray, width, height, 1, width)
             tess.setVariable("user_defined_dpi", dpi.coerceIn(MIN_DPI, MAX_DPI).toString())
-            if (job.isCancelled()) return ""
+            if (job.isCancelled()) return emptyList()
             tess.getHOCRText(0) // recognises, with the monitor (progress, stop)
-            if (job.isCancelled()) return ""
-            return tess.getUTF8Text() ?: ""
+            if (job.isCancelled()) return emptyList()
+            return words(tess, job)
         } finally {
             currentJob = null
             try {
                 tess.clear() // frees the image and the results; keeps the loaded model
+            } catch (ignored: Throwable) {
+                // Best effort.
+            }
+        }
+    }
+
+    /** The recognised words, read with a word-level iterator (deleted on every path). */
+    private fun words(tess: TessBaseAPI, job: JobControl): List<OcrLine> {
+        val iter = tess.resultIterator ?: return emptyList()
+        try {
+            val lines = ArrayList<OcrLine>()
+            var words = ArrayList<OcrWord>()
+            var paragraph = false
+            fun endLine() {
+                if (words.isEmpty()) return // a paragraph start carries over to the next line
+                lines += OcrLine(words, paragraph)
+                words = ArrayList()
+                paragraph = false
+            }
+            iter.begin()
+            do {
+                if (job.isCancelled()) return emptyList()
+                if (iter.isAtBeginningOf(RIL_TEXTLINE)) endLine()
+                if (iter.isAtBeginningOf(RIL_PARA) || iter.isAtBeginningOf(RIL_BLOCK)) paragraph = true
+                val text = iter.getUTF8Text(RIL_WORD)
+                if (!text.isNullOrBlank()) {
+                    val conf = iter.confidence(RIL_WORD)
+                    words += OcrWord(text, if (conf.isNaN()) 0f else conf.coerceIn(0f, 100f))
+                }
+            } while (iter.next(RIL_WORD))
+            endLine()
+            return lines
+        } finally {
+            try {
+                iter.delete()
             } catch (ignored: Throwable) {
                 // Best effort.
             }

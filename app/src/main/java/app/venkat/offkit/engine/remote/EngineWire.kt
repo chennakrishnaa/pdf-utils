@@ -95,7 +95,7 @@ sealed interface EngineRequest {
     }
 
     /**
-     * [PdfPageRenderer.ocrPage] of [page] of [pdf] into [out] (UTF-8 text); the reply is
+     * [PdfPageRenderer.ocrPage] of [page] of [pdf] into [out] (two UTF-8 texts); the reply is
      * [EngineWire.encodeOcr].
      */
     data class OcrPage(val pdf: String, val page: Int, override val out: String, val password: String? = null) : EngineRequest {
@@ -211,6 +211,7 @@ object EngineWire {
     private const val KIND_OCR_OK = "ocrOk"
     private const val UNITS = "units"
     private const val TRUNCATED = "truncated"
+    private const val FULL_UNITS = "fullUnits"
 
     // ---------------------------------------------------------------- requests
 
@@ -522,22 +523,26 @@ object EngineWire {
         is PdfOcrText.Ok -> Bundle().apply {
             putString(KIND, KIND_OCR_OK)
             putInt(UNITS, r.units)
+            putInt(FULL_UNITS, r.fullUnits)
             putInt(TRUNCATED, if (r.truncated) 1 else 0)
         }
         is PdfOcrText.Err -> encodeResult(PdfResult.Err(r.error))
     }
 
     /**
-     * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, units outside
-     * `0..OcrLimits.MAX_UNITS`, truncated not 0 or 1) becomes `Err(Io)`. The file is checked by
+     * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, fullUnits outside
+     * `0..OcrLimits.MAX_UNITS`, units outside `0..fullUnits`, truncated not 0 or 1) becomes `Err(Io)`. The file is checked by
      * the caller ([RemoteEngine.ocrPage]).
      */
     fun decodeOcr(b: Bundle): PdfOcrText = when (b.getString(KIND)) {
         KIND_OCR_OK -> {
             val units = b.getInt(UNITS, -1)
+            val fullUnits = b.getInt(FULL_UNITS, -1)
             val truncated = b.getInt(TRUNCATED, -1)
-            if (b.containsKey(UNITS) && units in 0..OcrLimits.MAX_UNITS && (truncated == 0 || truncated == 1)) {
-                PdfOcrText.Ok(units, truncated == 1)
+            if (b.containsKey(UNITS) && b.containsKey(FULL_UNITS) && fullUnits in 0..OcrLimits.MAX_UNITS &&
+                units in 0..fullUnits && (truncated == 0 || truncated == 1)
+            ) {
+                PdfOcrText.Ok(units, fullUnits, truncated == 1)
             } else {
                 PdfOcrText.Err(malformed())
             }

@@ -11,11 +11,13 @@ import app.venkat.offkit.engine.JobControl
  */
 interface OcrRecognizer {
     /**
-     * Text of the 8-bit grayscale image [gray] (`width * height` bytes, rows top to bottom, no
-     * padding, 0 black, 255 white) drawn at [dpi]. Lines end in '\n'; the caller cleans the text
+     * The words of the 8-bit grayscale image [gray] (`width * height` bytes, rows top to bottom,
+     * no padding, 0 black, 255 white) drawn at [dpi], as text lines in reading order, each word
+     * with its confidence. The caller builds the texts ([OcrConfidenceFilter]) and cleans them
      * ([app.venkat.offkit.engine.OcrLimits.clean]). [job] may be cancelled while this runs: the
      * recogniser should stop early when it can (the caller checks [job] afterwards and drops the
-     * text) and may report progress. Throws on failure (for example a model that cannot be loaded).
+     * result) and may report progress. Throws on failure (for example a model that cannot be
+     * loaded).
      */
-    fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): String
+    fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): List<OcrLine>
 }

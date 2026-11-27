@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageRenderer
 import org.junit.After
@@ -39,12 +40,13 @@ class OcrOnDeviceTest {
 
     private val lines = listOf("The quick brown fox", "jumps over the lazy dog", "Offline text recognition")
 
-    /** One US Letter page with [lines] in 28 pt Helvetica. */
-    private fun textPdf(): File {
+    /** One US Letter page with [lines] in 28 pt Helvetica, then [extra] content operators. */
+    private fun textPdf(name: String = "text.pdf", lines: List<String> = this.lines, size: Int = 28, extra: String = ""): File {
         val content = buildString {
-            append("BT /F1 28 Tf 72 680 Td 36 TL\n")
+            append("BT /F1 $size Tf 72 720 Td ${size + size / 4} TL\n")
             lines.forEach { append("($it) Tj T*\n") }
             append("ET\n")
+            append(extra)
         }.toByteArray(Charsets.ISO_8859_1)
         val objs = listOf(
             "<</Type/Catalog/Pages 2 0 R>>".toByteArray(),
@@ -65,7 +67,7 @@ class OcrOnDeviceTest {
         offsets.forEach { sb.append(String.format("%010d 00000 n \n", it)) }
         sb.append("trailer\n<</Size ${objs.size + 1}/Root 1 0 R>>\nstartxref\n$xref\n%%EOF\n")
         out.write(sb.toString().toByteArray())
-        return File(dir, "text.pdf").apply { writeBytes(out.toByteArray()) }
+        return File(dir, name).apply { writeBytes(out.toByteArray()) }
     }
 
     @Test
@@ -75,8 +77,8 @@ class OcrOnDeviceTest {
         val out = File(dir, "ocr.txt")
         val r = engine.ocrPage(pdf, 0, out, null, JobControl.None)
         assertTrue("got $r", r is PdfOcrText.Ok)
-        val text = OcrLimits.readText(out)!!
-        assertEquals((r as PdfOcrText.Ok).units, text.length)
+        val (text, full) = OcrLimits.readTexts(out, (r as PdfOcrText.Ok).units, r.fullUnits)!!
+        assertEquals(full, text) // clean print: nothing left out
         assertFalse(r.truncated)
         val words = text.lowercase()
         for (w in listOf("quick", "brown", "fox", "jumps", "lazy", "dog", "offline", "recognition")) {
@@ -89,5 +91,58 @@ class OcrOnDeviceTest {
         val bad = File(dir, "ocr3.txt")
         assertTrue(engine.ocrPage(pdf, 1, bad, null, JobControl.None) is PdfOcrText.Err)
         assertFalse(bad.exists())
+    }
+
+    private fun words(text: String): List<String> =
+        text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+
+    /** OCR-9: a recognition cancelled mid-way leaves the engine able to recognise the next page. */
+    @Test
+    fun aCancelledRecognitionDoesNotSpoilTheNext() {
+        val engine = (context.applicationContext as PdfUtilApp).engine as PdfPageRenderer
+        // A dense page (60 lines of 10 pt) takes Tesseract seconds: cancel it after 300 ms.
+        val dense = textPdf("dense.pdf", List(60) { "Line $it of a long page of small printed words to recognise" }, size = 10)
+        val start = System.nanoTime()
+        val cancel = object : JobControl {
+            override fun progress(done: Int, total: Int) = Unit
+            override fun isCancelled() = System.nanoTime() - start > 300_000_000L
+        }
+        val first = File(dir, "cancelled.txt")
+        val r1 = engine.ocrPage(dense, 0, first, null, cancel)
+        assertEquals(PdfOcrText.Err(PdfError.Cancelled), r1)
+        assertFalse(first.exists())
+        val second = File(dir, "after.txt")
+        val r2 = engine.ocrPage(textPdf(), 0, second, null, JobControl.None)
+        assertTrue("got $r2", r2 is PdfOcrText.Ok)
+        val (text, _) = OcrLimits.readTexts(second, (r2 as PdfOcrText.Ok).units, r2.fullUnits)!!
+        assertTrue(text, words(text).containsAll(listOf("quick", "brown", "fox", "lazy", "dog")))
+    }
+
+    /** A pen scribble under printed text: the filtered text holds only printed words; the full text has them all. */
+    @Test
+    fun aScribbleIsLeftOutOfTheFilteredText() {
+        val engine = (context.applicationContext as PdfUtilApp).engine as PdfPageRenderer
+        // A tangled thick stroke, like a signature, below the three printed lines.
+        val scribble = buildString {
+            append("q 3 w 1 J 1 j 90 520 m\n")
+            var x = 90
+            repeat(14) { i ->
+                val y = if (i % 2 == 0) 470 else 560
+                append("${x + 10} $y ${x + 25} ${1030 - y} ${x + 30} ${500 + (i * 7) % 40} c\n")
+                x += 28
+            }
+            append("S 120 505 m 460 530 l 140 545 l 430 490 l S Q\n")
+        }
+        val pdf = textPdf("scribble.pdf", extra = scribble)
+        val out = File(dir, "scribble.txt")
+        val r = engine.ocrPage(pdf, 0, out, null, JobControl.None)
+        assertTrue("got $r", r is PdfOcrText.Ok)
+        val (text, full) = OcrLimits.readTexts(out, (r as PdfOcrText.Ok).units, r.fullUnits)!!
+        val printed = lines.flatMap { words(it) }.toSet()
+        val kept = words(text)
+        assertTrue("filtered: $text", kept.containsAll(printed))
+        assertTrue("left in: ${kept - printed} of: $text\nfull: $full", printed.containsAll(kept))
+        assertTrue(text.length <= full.length)
+        assertTrue("full: $full", words(full).containsAll(kept))
     }
 }

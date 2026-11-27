@@ -1048,13 +1048,13 @@ class RemoteEngineTest {
         assertEquals(30_000L, EngineLimits().textTotalMs)
     }
 
-    /** Renderer whose ocrPage writes [bytes] to `out` (null: no file) and claims `Ok(units)`. */
-    private fun rogueOcr(units: Int, bytes: ByteArray?) = object : PdfPageRenderer {
+    /** Renderer whose ocrPage writes [bytes] to `out` (null: no file) and claims `Ok(units, fullUnits)`. */
+    private fun rogueOcr(units: Int, bytes: ByteArray?, fullUnits: Int = 0) = object : PdfPageRenderer {
         override fun pageInfo(pdf: File, job: JobControl) = PdfPageInfo.Ok(listOf(PageDims(1f, 1f)))
         override fun renderPage(pdf: File, request: RenderRequest, out: File, job: JobControl): PdfRender = error("unused")
         override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): app.venkat.offkit.engine.PdfOcrText {
             if (bytes != null) out.writeBytes(bytes)
-            return app.venkat.offkit.engine.PdfOcrText.Ok(units, false)
+            return app.venkat.offkit.engine.PdfOcrText.Ok(units, fullUnits, false)
         }
     }
 
@@ -1063,16 +1063,30 @@ class RemoteEngineTest {
         val (_, input, _) = jobDir()
         val out = File(input.parentFile!!.parentFile, "ocr.txt")
         val pair = "a\uD83D\uDE00".toByteArray(Charsets.UTF_8)
+        val max = app.venkat.offkit.engine.OcrLimits.MAX_UNITS
         val cases = listOf(
-            rogueOcr(2, "ab".toByteArray()) to true,
-            rogueOcr(3, pair) to true, // UTF-16 length, not code points
-            rogueOcr(3, "ab".toByteArray()) to false, // units disagree
+            // Two texts: filtered then full.
+            rogueOcr(2, "abab c".toByteArray(), fullUnits = 4) to true,
+            rogueOcr(0, "full".toByteArray(), fullUnits = 4) to true,
+            rogueOcr(1, "a\uD83D\uDE00".toByteArray(Charsets.UTF_8), fullUnits = 2) to true,
+            rogueOcr(2, "a\uD83D\uDE00".toByteArray(Charsets.UTF_8), fullUnits = 1) to false, // filtered longer than full
+            rogueOcr(2, "a\uD83D\uDE00x".toByteArray(Charsets.UTF_8), fullUnits = 2) to false, // pair split between texts
+            rogueOcr(2, "abab".toByteArray(), fullUnits = 3) to false, // lengths disagree with the file
+            rogueOcr(2, "ababcd".toByteArray(), fullUnits = 3) to false,
+            rogueOcr(1, byteArrayOf(0x61, 0xC3.toByte(), 0x28), fullUnits = 2) to false, // invalid UTF-8 in full
+            rogueOcr(1, byteArrayOf(0x61, 0x62, 0x00), fullUnits = 2) to false, // U+0000 in full
+            rogueOcr(max, ByteArray(2 * max) { 0x61 }, fullUnits = max) to true,
+            rogueOcr(max, ByteArray(2 * max + 1) { 0x61 }, fullUnits = max + 1) to false,
+            rogueOcr(max + 1, ByteArray(2 * max + 1) { 0x61 }, fullUnits = max) to false,
+            rogueOcr(0, ByteArray((app.venkat.offkit.engine.OcrLimits.MAX_FILE_BYTES + 1).toInt()) { 0x61 }, fullUnits = max) to false,
+            rogueOcr(0, "ab".toByteArray(), fullUnits = 2) to true,
+            rogueOcr(0, pair, fullUnits = 3) to true, // UTF-16 length, not code points
+            rogueOcr(0, "ab".toByteArray(), fullUnits = 3) to false, // units disagree
             rogueOcr(0, null) to false, // no file
-            rogueOcr(2, byteArrayOf(0xC3.toByte(), 0x28)) to false, // invalid UTF-8
-            rogueOcr(2, byteArrayOf(0x61, 0x00)) to false, // U+0000
-            rogueOcr(2, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0x61)) to false, // BOM
-            rogueOcr(app.venkat.offkit.engine.OcrLimits.MAX_UNITS + 1, ByteArray(app.venkat.offkit.engine.OcrLimits.MAX_UNITS + 1) { 0x61 }) to false,
-            rogueOcr(0, ByteArray((app.venkat.offkit.engine.OcrLimits.MAX_FILE_BYTES + 1).toInt()) { 0x61 }) to false,
+            rogueOcr(0, byteArrayOf(0xC3.toByte(), 0x28), fullUnits = 2) to false, // invalid UTF-8
+            rogueOcr(0, byteArrayOf(0x61, 0x00), fullUnits = 2) to false, // U+0000
+            rogueOcr(0, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0x61), fullUnits = 2) to false, // BOM
+            rogueOcr(0, ByteArray(max + 1) { 0x61 }, fullUnits = max + 1) to false,
         )
         for ((renderer, honest) in cases) {
             val engine = RemoteEngine(FakeConnector { EngineServer({ FakePdfEngine() }, root, myPid = { 4242 }, renderer = { renderer }) })

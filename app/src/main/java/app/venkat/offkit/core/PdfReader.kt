@@ -140,8 +140,12 @@ sealed interface ReaderTile {
 
 /** Result of [PdfReader.ocr]. */
 sealed interface ReaderOcr {
-    /** The recognised text (empty for a page without text); [truncated] as `PdfOcrText.Ok`. */
-    data class Ok(val text: String, val truncated: Boolean) : ReaderOcr
+    /**
+     * [text]: low-confidence words left out (the default view). [fullText]: every recognised
+     * word. Equal when nothing was left out; both empty for a page without text. [truncated]:
+     * either was cut, as `PdfOcrText.Ok`.
+     */
+    data class Ok(val text: String, val fullText: String, val truncated: Boolean) : ReaderOcr
 
     data class Err(val error: PdfError) : ReaderOcr
 }
@@ -418,11 +422,11 @@ class PdfReader internal constructor(
                 is PdfOcrText.Ok -> if (document.closed) {
                     ReaderOcr.Err(PdfError.Cancelled)
                 } else {
-                    val text = withContext(jobs.ioDispatcher) { OcrLimits.readText(out) }
-                    if (text == null || text.length != result.units) {
+                    val texts = withContext(jobs.ioDispatcher) { OcrLimits.readTexts(out, result.units, result.fullUnits) }
+                    if (texts == null) {
                         ReaderOcr.Err(PdfError.Io(IOException("Recognised text does not match the reply")))
                     } else {
-                        ReaderOcr.Ok(text, result.truncated)
+                        ReaderOcr.Ok(texts.first, texts.second, result.truncated)
                     }
                 }
             }
