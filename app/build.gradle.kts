@@ -134,6 +134,8 @@ kotlin {
 
 dependencies {
     implementation(libs.mupdf.fitz)
+    // OCR (Tesseract 5); used only by engine/ocr in the :engine process.
+    implementation(libs.tesseract4android)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
