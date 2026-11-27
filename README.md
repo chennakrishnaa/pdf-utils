@@ -9,6 +9,7 @@ Offkit is a free, open-source Android toolkit for everyday PDF jobs. It works en
 - **Merge PDFs**: put several PDFs in order and combine them into one.
 - **Add images to PDF**: append pictures as new pages at the end of a PDF.
 - **Read a PDF**: view a PDF's pages and pinch to zoom in, up to 5x. Search the text, jump to a page with Go to page, and long-press to select text on a page and copy it. Password-protected PDFs open after you type the password. Share the PDF with another app or print it with Android's print system (a PDF opened with a password cannot be printed yet). A PDF can also be opened in Offkit from another app, such as a file manager, with "Open with". The reader only shows the file; it does not change or save it.
+- **Extract text**: get the text of the pages you choose from a PDF, from the home screen or the reader's menu. Pages that carry their own text use it; scanned pages are recognised on the phone with Tesseract OCR (English only). Copy the text, share it, or save it as a plain Word (.docx) file. The text is plain, without the page layout.
 
 GPS location and camera settings (EXIF) are removed from photos the app places into PDFs (see PRIVACY.md for what is kept, such as colour profiles). Recently saved files are listed on the home screen; the list stays on the device.
 
@@ -36,8 +37,8 @@ You need JDK 21 and the Android SDK.
 ./gradlew assembleDebug
 ```
 
-`scripts/verify.sh` runs the full check (build, unit tests, lint and APK checks). The unit tests also need a Linux build of the MuPDF Java library, pointed to by `MUPDF_HOST_LIB_DIR`. See [RELEASING.md](RELEASING.md) for signed release builds.
+`scripts/verify.sh` runs the full check (build, unit tests, lint and APK checks). The unit tests also need a Linux build of the MuPDF Java library, pointed to by `MUPDF_HOST_LIB_DIR`. Tesseract4Android is fetched from JitPack (only that group; see `settings.gradle.kts`), MuPDF from Artifex's Maven repository; the English OCR model is in `app/src/main/assets/tessdata/` and `verify.sh` checks its SHA-256. See [RELEASING.md](RELEASING.md) for signed release builds.
 
 ## Licence
 
-Offkit is licensed under the [GNU Affero General Public License v3.0](LICENSE). It uses [MuPDF](https://mupdf.com) by Artifex Software, also under the AGPL. Notices for all bundled components are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Offkit is licensed under the [GNU Affero General Public License v3.0](LICENSE). It uses [MuPDF](https://mupdf.com) by Artifex Software, also under the AGPL, and, for Extract text, [Tesseract](https://github.com/tesseract-ocr/tesseract) through [Tesseract4Android](https://github.com/adaptech-cz/Tesseract4Android) (Apache 2.0) with the tessdata_fast English model. Notices for all bundled components are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

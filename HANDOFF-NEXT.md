@@ -87,8 +87,8 @@ Fit means how well it sits with the existing design: MuPDF 1.28.5 in the `:engin
 | 7 | Reader comforts: remember the last page, night mode, outline/bookmarks, page thumbnails | Medium | Free everywhere; Offkit's reader lacks them | Good. Small each. Makes the reader worth choosing as the default PDF app. |
 | 8 | Highlight and annotate | Medium | Free in Xodo and Adobe | Large: editing model, undo, saving back into the file. Later. |
 | 9 | Page numbers, text watermark | Low to medium | Often paywalled | Small to medium. Later. |
-| 10 | OCR (searchable scans) | Medium | Paywalled almost everywhere | Poor for now: needs a bundled recognition model (large APK) and heavy processing. Not without a clear plan. |
-| 11 | PDF to Word, edit existing text | High in reviews | Done badly by nearly everyone | Do not attempt. No offline engine does this well; a poor result costs more trust than it earns. |
+| 10 | OCR (searchable scans) | Medium | Paywalled almost everywhere | Poor for now: needs a bundled recognition model (large APK) and heavy processing. Not without a clear plan. **Update 2026-11-27:** OCR to plain text (English, Tesseract in `:engine`), with copy, share and a Word (.docx) export of the text, was built on branch `ocr` at the owner's request; not merged into `main`. Searchable PDFs (a text layer added to the scan) were not built. |
+| 11 | PDF to Word, edit existing text | High in reviews | Done badly by nearly everyone | Do not attempt. No offline engine does this well; a poor result costs more trust than it earns. **Update 2026-11-27:** the OCR work on branch `ocr` (owner's request) saves extracted text as a plain Word file; layout-preserving PDF to Word and editing existing text are still not attempted. |
 
 ### Suggested order
 

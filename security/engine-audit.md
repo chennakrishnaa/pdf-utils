@@ -552,3 +552,43 @@ Details and evidence are in `REVIEW.md`, "Reader: read any PDF round". Changes t
 
 Residuals that remain, contained by process isolation and the engine's memory and time limits: Z1-1 (a damaged owner-password-only PDF is repaired inside `openDocument` before pass 2), Z1-2 / RF-8 (lazy xref repair during `Page.run`), unfiltered candidates measured to a literal `endstream`. Review Z1 was by reading only and predates W5; W5 has had no independent review.
 
+## OCR path (Tesseract) (branch `ocr`, 2026-11-27)
+
+Addendum written from the code at `99d4061` (`engine/ocr/*.kt`, `engine/ops/OcrPageOp.kt`, `OcrLimits` in `engine/PdfPageRenderer.kt`, `EngineLimits.ocrTotalMs`, `RemoteEngine.ocrPage`, `PdfReader.ocr`). Not merged to `main`. Nothing here was measured or run for this addendum; no hostile input was built for the OCR path.
+
+### What is new
+
+- One read-only engine request, `OcrPage` (`EngineRequest.OcrPage`, `PdfPageRenderer.ocrPage`, `engine/ops/OcrPageOp.kt`): the text of one page recognised from a render of it, written by the `:engine` process as UTF-8 to a file next to the document's private copy. The UI calls it through `PdfReader.ocr`, on the same engine thread as renders and page text. Whether a page needs OCR at all (the page's own text is used when it has enough) is decided in the UI process, not by this request.
+- **A second native code base in `:engine`.** Tesseract 5.5.1 with Leptonica 1.85.0, libjpeg 9f and libpng 1.6.48 (`libtesseract.so`, `libleptonica.so`, `libjpeg.so`, `libpngx.so`), from `cz.adaptech.tesseract4android:tesseract4android:4.9.0`. `EngineService` creates the `TesseractRecognizer` lazily, on the first OCR request, so the libraries load only in `:engine` and only once OCR is used. `scripts/verify.sh` fails if any source outside `engine/` names `com.googlecode.tesseract` or `com.googlecode.leptonica`, and requires `lib/arm64-v8a/libtesseract.so` in both APKs.
+
+### What crosses the process boundary
+
+- **Request:** the two paths (`pdf`, `out`), the page index (decoded as `>= 0`) and the password, as for `PageText`. `OcrPage.paths` holds both paths, so `EngineServer.checkPaths` requires them to resolve strictly inside `cacheDir/jobs`. The password is redacted in `toString`.
+- **Reply:** `ocrOk` with `units` (UTF-16 length) and `truncated` (0 or 1), or an error. `EngineWire.decodeOcr` turns a reply with missing fields, units outside 0..200,000 or another `truncated` value into `Err(Io)`.
+- **Output file validated in the UI process,** twice: `RemoteEngine.ocrPage` and then `PdfReader.ocr` (on the IO dispatcher) accept an `Ok` only if `OcrLimits.readText` returns text whose length equals `units`: the file exists, is at most `OcrLimits.MAX_FILE_BYTES` (600,000 bytes) before and after reading, decodes as strict UTF-8 (malformed input is an error), holds at most 200,000 UTF-16 units and only characters `OcrLimits.isAllowed` accepts (XML 1.0 characters, no CR, no U+FEFF). Anything else is `Err(Io)`. The file is deleted on every `Err` (in `OcrPageOp.run`, `EngineServer`, `RemoteEngine.ocrPage`) and by `PdfReader.ocr` in every case.
+
+### What Tesseract is fed
+
+- **Raw pixels only.** `TesseractRecognizer.recognize` calls `TessBaseAPI.setImage(byte[], w, h, 1, w)` with the packed 8-bit gray bytes of a MuPDF render; it checks `w > 0`, `h > 0` and `bytes == w x h` first. No file, no encoded image and nothing else from the PDF reaches Tesseract or Leptonica, so Leptonica's image decoders (and the libjpeg and libpng it bundles) are never given data from the user's file. The only other inputs are the bundled model, `user_defined_dpi` (clamped to 70..2400) and `PSM_AUTO`, `OEM_LSTM_ONLY`.
+- **The render before it is the reader's.** `OcrPageOp` runs the same pre-checks as `RenderPageOp`, in the same order: `PdfInputs.openForReader` with the `ScanMemo` key, the page index, `checkPageAnnots`, then `RenderImageGate.checkPage` (memoised per page, shared with renders), so a page the reader refuses to draw is refused here with the same error. The page (contents, annotations, widgets) is then drawn into a `DeviceGray` pixmap cleared to white at 300 dpi (`OcrLimits.DPI`), scaled down to at most 12,000,000 pixels (`MAX_PIXELS`) and 30,000 px a side (`MAX_SIDE`; Tesseract refuses more than 32,767). The document, page and pixmap are destroyed before recognition starts. The MuPDF surface reached is the one in "Reader render path" above, with its gaps.
+- **Output cleaned in the engine.** `OcrLimits.clean`: CR LF and lone CR become LF, characters `isAllowed` refuses (controls, lone surrogates, U+FFFE, U+FFFF, BOM) are dropped, trailing white space trimmed, text past 200,000 UTF-16 units cut before the first code point that does not fit (never inside a pair) and marked `truncated`.
+
+### Bounds that apply
+
+- **Per page:** 200,000 UTF-16 units of text (`OcrLimits.MAX_UNITS`); 12 M gray pixels, one byte each (about 12 MB native while MuPDF draws plus a 12 MB Java copy, freed before Tesseract runs on its own copy and the images it derives from it).
+- **Time limit.** `EngineLimits.ocrTotalMs`, 180 s total per page, with no stall limit (as the other reader requests), and the RSS cap (min(1.5 GiB, 40 % of RAM)). Breaking either kills the engine (`TimedOut` / `OutOfMemory`); the next call binds a fresh one. A per-run limit across pages is the screen's (UI process), not the engine's.
+- **Cancel.** Unlike page text, cancelling the caller cancels the request (`PdfReader.ocr` passes `document.closed || !call.isActive`). During `Page.run` a watcher thread aborts the `Cookie`, as in renders. During recognition, Tesseract's progress monitor (driven through `getHOCRText`, the only call of the binding that passes one) calls `TessBaseAPI.stop()` on the recognising thread once the job is cancelled; Tesseract stops at its next check. Cancellation is also polled before opening, before the render, and before and after recognition.
+
+### Model install
+
+- The model `eng.traineddata` (tessdata_fast tag 4.1.0, 4,113,088 bytes, SHA-256 `7d4322bd…170b2`) ships as `assets/tessdata/eng.traineddata`. On the first OCR request the `:engine` process copies it to `noBackupFilesDir/ocr/tessdata/` (`OcrModel.install`): it is reused only when the installed file has the expected size and SHA-256 (checked on each install call, that is once per engine process), otherwise the asset is streamed to `eng.traineddata.tmp` (refused as soon as it is longer than expected), synced, checked against the size and hash, and only then renamed over the target; the temporary file is deleted in every case. A model that fails the check is never handed to Tesseract (`Err(Io)`; tried again on the next request).
+- `scripts/verify.sh` checks the model in both APKs against the same SHA-256 and fails if the hash in `verify.sh` and in `OcrModel.kt` differ.
+- The model is code-like input to Tesseract (it holds the network and the unicharset); it comes only from the APK, never from the user or the network.
+
+### Not covered
+
+- **Tesseract and Leptonica native code was never run on a device or an emulator for this work, and was never fuzzed.** On the host, `OcrPageOpTest` runs the op with host MuPDF and a fake recogniser; `OcrWireTest`, `RemoteEngineTest` and `PdfReaderTest` cover the wire, the reply checks and the file validation. `OcrOnDeviceTest` (instrumented, real Tesseract) exists but was not run: the machine used has no emulator.
+- **Prebuilt binaries.** The four `.so` files are the ones JitPack publishes for Tesseract4Android 4.9.0; they were not built from source by us, not reproduced, and not compared against a build of the tagged source. Their versions are taken from the project's README and the strings of the shipped libraries (`THIRD_PARTY_NOTICES.md`). JitPack builds from the GitHub tag on its own infrastructure, so trust extends to the tag, JitPack and the Gradle download (Gradle dependency verification is not enabled in this project).
+- **No CVE query** was made for Tesseract 5.5.1, Leptonica 1.85.0, libjpeg 9f or libpng 1.6.48. With raw pixels only, the image decoders of Leptonica, libjpeg and libpng are not reached from user data, but that is an argument from the call site, not a check of the libraries.
+- What Tesseract allocates for a dense 12 M pixel page, and how long it takes on a slow phone, was not measured; the time limit and the RSS cap are the only bounds.
+- Everything listed under "Not covered" in "Reader render path" applies to the render that precedes recognition.
