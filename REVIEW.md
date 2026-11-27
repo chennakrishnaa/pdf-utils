@@ -784,3 +784,156 @@ No finding on: path checks of `JobInput.ReaderCopy` (canonical paths; symlink te
 W7 result: the share carries exactly the name the reader shows (receiver-side query tested). A provider that refuses the name-and-size projection lost the name; fixed by the retry. The owner's WhatsApp case is different: the provider itself reports `DOC-…-WA0011.pdf`; see `HANDOFF.md`.
 
 Gates on `2fef701`: `VERIFY OK`, emulator smoke `tests=49 failures=0 errors=0`, `ISOLATION SMOKE OK`. On `ad52329` (privacy text only): `VERIFY OK`, `RELEASE OK`, `RELEASE SMOKE OK`.
+
+## Review (OCR: Extract text)
+
+2026-11-27. Review T6: an independent, read-only review of branch `ocr` at `2b8db5c` (`git diff main..ocr`: 58 files, about 4,960 lines; T1 engine, T2 export, T3 tool, T4 reader entry, T5 docs). The reviewer did not write any of it, changed no product code, and ran the gate on a fast-forward of `ocr`.
+
+**Verdict.** Sound enough for phone testing. Nothing found breaks a standing rule: no permission, no network, no new component, Tesseract only in `:engine` and given raw pixels only, the text on disk only in the per-page engine file, the shared `.txt` and the user's own save. `OcrPageOp` runs the same pre-checks as `RenderPageOp`, in the same order. The two-sided reply checks and the deletion paths are correct. No High finding.
+
+**What blocks a merge to `main`:**
+1. Real Tesseract has never run in the app: no emulator, `OcrOnDeviceTest` not run. Run `emulator-smoke.sh`, `isolation-smoke.sh` and `OcrOnDeviceTest` on a machine with KVM, plus a release (R8) build on a phone. That build checks the JNI keep rules and that the native cancel flag resets after a cancel (OCR-9).
+2. OCR-1: scans that carry a short text layer, such as a scanner's footer, silently skip recognition.
+3. OCR-2: up to 100,000 characters are shared inline, which may be over WhatsApp's message limit.
+4. OCR-3: the native code from JitPack is not pinned by hash.
+5. The docs corrections below.
+
+The owner has also asked that `ocr` not be merged for now (`HANDOFF.md`).
+
+### Gate results
+
+On `2b8db5c` (fast-forward of `ocr`), JDK 21 and the Android SDK on this machine:
+
+- `./scripts/verify.sh`: **`VERIFY OK`**, with `BUILD SUCCESSFUL in 6m 42s` for its Gradle step.
+- Unit tests, first run: **1046 run, 0 failures, 0 errors, 7 skipped**. This matches T3/T4's report.
+- `assembleDebugAndroidTest`: **BUILD SUCCESSFUL** (1m 2s).
+- Unit tests, second run (`cleanTestDebugUnitTest testDebugUnitTest`): **1046 run, 0 failures, 0 errors, 7 skipped**. No test differed between the two runs: no flaky test found. Only the totals and failures were compared; the first run's per-test reports were overwritten.
+- APK sizes: debug 54,680,353 bytes (54.7 MB); release, unsigned, 50,210,568 bytes (50.2 MB). These agree with `HANDOFF.md`.
+- Native libraries, the same in both APKs, for `arm64-v8a` and `x86_64` each: `libandroidx.graphics.path.so`, `libjpeg.so`, `libleptonica.so`, `libmupdf_java.so`, `libpngx.so`, `libtesseract.so`. No other ABI.
+- The model's SHA-256 in both APKs matches `OcrModel.kt`.
+- Not run: emulator smoke, isolation smoke, `OcrOnDeviceTest` (no KVM), `release.sh`.
+
+### Off-device check of the model (desktop Tesseract, not the Android build)
+
+The distribution's `tesseract` 5.5.0 (Leptonica 1.86.0, x86_64) was run with the app's own model file `app/src/main/assets/tessdata/eng.traineddata` (`--oem 1 --psm 3 --dpi 300`). The input was a 300 dpi gray render (`pdftoppm -gray -r 300`) of a generated A4 page: 62 lines, 1,022 words of `PRIVACY.md`, 10.5 pt Times-Roman.
+
+- **Accuracy:** 998 of 1,022 words matched exactly (97.7 %); character similarity 0.990. The differences were these:
+  - every straight apostrophe came out as U+2019 (`app's` became `app’s`, 7 cases);
+  - `COPYING` was split into `COPY ING`;
+  - the last line was lost. It sat 7 pt from the page's bottom edge in this fixture, so this is a quirk of the fixture, not of the model.
+
+  For clean printed text the tessdata_fast English model is usable.
+- **Time:** 3.6 s wall for the page with 1 thread, 3.4 s with 4 threads; 82 MB peak RSS. The CPU is an AMD EPYC 9354P server core. A phone core is likely 2 to 5 times slower, so expect roughly 7 to 20 s per dense A4 page. That is an estimate, not a measurement.
+- These numbers describe the model, not the app's binaries, its JNI path or its memory on a phone.
+
+### Findings
+
+1. **OCR-1 (Medium): a page with a short text layer is never recognised.** `feature/ocr/OcrViewModel.kt:194-201`; rule in `OcrModel.kt` `ExtractLimits.MIN_TEXT_LAYER_CHARS = 50`.
+   - **What is wrong:** a page is recognised only when its text layer has fewer than 50 non-whitespace characters. Many scanned PDFs carry a little real text: a scanner app's footer ("Scanned with …" plus a date and URL), a Bates number, a stamped header, a fax line or a form's printed labels. U+FFFD from fonts without a usable ToUnicode map also counts as text.
+   - **Scenario:** a 10-page scan whose every page has a 60-character footer in its text layer. "Extract text" returns 10 pages of footer only and says "10 pages with text". The body is never recognised and the user is not told.
+   - **Fix:** do not count U+FFFD or private-use characters. Recognise when the text layer covers little of the page, for example fewer than N characters per square inch, or when the page has a large image. Or offer a "Recognise all pages" switch. At the least, say in the result which pages used the PDF's own text.
+2. **OCR-2 (Medium, unverified limit): inline share may be cut by WhatsApp.** `core/textexport/TextExport.kt:68-75` (`MAX_INLINE_CHARS = 100_000`), `:123-129`.
+   - **What is wrong:** up to 100,000 characters go out as `EXTRA_TEXT`. WhatsApp is reported to cap a message at 65,536 characters; this was not tested here.
+   - **Scenario:** 20 pages of recognised text, about 80,000 characters, shared to WhatsApp, the target the owner named. If the cap holds, the message is cut or refused with no sign in Offkit.
+   - **Fix:** share as text only up to about 60,000 characters and as a `.txt` file above that, or always attach the `.txt` as well as `EXTRA_TEXT` above that size. Confirm the cap on a phone first.
+3. **OCR-3 (Medium): the OCR native code from JitPack is not pinned.** `settings.gradle.kts` (`exclusiveContent` for `cz.adaptech.tesseract4android`), `scripts/verify.sh`.
+   - **What is wrong:** the restriction to one group is correct. But JitPack builds the AAR from a Git tag on its own servers and can rebuild it. Tags can move. Gradle dependency verification is off (SB-4). So the four prebuilt `.so` files that run in `:engine` can change between builds without any check failing. `verify.sh` pins the model's SHA-256 but not the libraries.
+   - **Scenario:** a re-tag or a JitPack rebuild ships different `libtesseract.so` bytes in the next release, and nothing notices.
+   - **Fix:** pin the SHA-256 of `lib/arm64-v8a/lib{tesseract,leptonica,jpeg,pngx}.so` in `verify.sh`, as the model is pinned, or enable `gradle/verification-metadata.xml` for at least this group. Or build Tesseract4Android from source.
+4. **OCR-4 (Low): a cancel during image analysis can kill the engine.** `engine/ocr/TesseractRecognizer.kt:53-60`, `engine/remote/RemoteEngine.kt:586-597` (`cancelGraceMs = 2_000`).
+   - **What is wrong:** Tesseract calls the progress monitor, and so `stop()`, only while it recognises words. Thresholding and page layout analysis of a 12 M pixel image run first, with no callback. If they take more than 2 s after the user taps Cancel, `RemoteEngine` kills `:engine`.
+   - **Scenario:** a slow phone, a dense page, Cancel at the start of a page. The engine is killed, then rebound. The reader below loses its engine state (`ScanMemo`), and the next OCR loads Tesseract again. Recoverable, but it happens on an ordinary Cancel.
+   - **Fix:** accept it and document it (see the docs corrections), or give OCR a longer cancel grace.
+5. **OCR-5 (Low): a failed Tesseract set-up shows as unreadable pages.** `engine/ocr/TesseractRecognizer.kt:49`, `:72-87`; `OcrViewModel.kt:205-217`.
+   - **What is wrong:** when the model install or `init` fails (storage full, hash mismatch, missing library), each page answers `Err(Io)`. The run goes on through every page, and each page tries the install again: it hashes the 4 MB target and copies the 4 MB asset.
+   - **Scenario:** a phone with a full disk, 200 scanned pages. Every page tries and fails. The result is "No text found. 200 pages could not be read", with nothing about why.
+   - **Fix:** report a set-up failure as its own error (for example `EngineUnavailable`, or a new `OcrUnavailable` with a "free some space" body) and stop the run at once.
+6. **OCR-6 (Low): starting the share can crash the app.** `feature/ocr/OcrScreen.kt:115-116`; `ui/components/Pickers.kt:45-55`.
+   - **What is wrong:** `launchOrExplain` catches only `ActivityNotFoundException`. A chooser carrying 100,000 characters (about 200 KB in the parcel) that fails as a binder transaction throws a `RuntimeException` on the main thread.
+   - **Scenario:** a large inline share while the system is short of binder space. The app crashes and the result is lost.
+   - **Fix:** in this call, also catch `RuntimeException` (a wrapped `TransactionTooLargeException`), call `vm.shareFailed()` and show a message. OCR-2's lower limit also lowers the risk.
+7. **OCR-7 (Low): a newer share can break an earlier one.** `TextExport.kt:144-148`.
+   - **What is wrong:** making a new `.txt` deletes the previous one. The next tool job's `wipeShared` also deletes it.
+   - **Scenario:** share a long text to a mail app and leave it as a draft, then share another long text. The first draft's attachment Uri now points at a deleted file and the mail goes out without it. This is the RD-6 trade-off, made more likely because Extract text shares repeatedly.
+   - **Fix:** keep the last few `.txt` files and delete files older than about an hour, or accept and document it.
+8. **OCR-8 (Low): choosing a PDF from Ready loses the open one first.** `OcrViewModel.kt:96-100` (`open` calls `abandon()` first).
+   - **What is wrong:** choosing another PDF closes the open document, and deletes its copy, before the new one is copied.
+   - **Scenario:** the new pick fails, or its password prompt is cancelled. The user is left on Empty or Failed and must pick the first PDF again. The reader keeps the old document until the new one opens.
+   - **Fix:** keep the old document until `settle` gets `Opened`, as `ReaderViewModel` does.
+9. **OCR-9 (Note, not verified): after one cancel, later pages might come back empty.** `TesseractRecognizer.kt:52-61`, `:89-100`.
+   - **What is wrong:** after a cancel, recognition of later pages depends on the native binding clearing its `cancel_ocr` flag at the start of each `getHOCRText`. tess-two's `initStateVariables` does, and tesseract4android is believed to keep it. This was not checked against 4.9.0.
+   - **Scenario:** if the flag stays set, every later page comes back empty, shown as "no text", in that engine process.
+   - **Fix:** add a step to `OcrOnDeviceTest`: start recognition, cancel it from the progress callback, then recognise the same page again and assert the words.
+10. **OCR-10 (Low): Tesseract's memory is kept for the life of the engine process.** `TesseractRecognizer.kt:41`, `engine/remote/EngineService.kt:43-47`.
+    - **What is wrong:** `close()` is never called. The model and Tesseract's working memory stay in `:engine` until the process dies, and they count towards the RSS cap of later Merge and Compress jobs in that process.
+    - **Fix:** call `close()` when no OCR request has come for a minute or so, or before tool jobs.
+11. **OCR-11 (Note): the hOCR text is built and thrown away on every page.** `TesseractRecognizer.kt:58`.
+    - **What is wrong:** each page's hOCR string, several times the size of the plain text, is built and then dropped.
+    - **Fix:** none needed for correctness. It is the cost of the binding's only call with a monitor. Mention it in the KDoc.
+12. **OCR-12 (Note): the engine's reply file is read and checked twice.** `RemoteEngine.kt` (`ocrPage`) and `PdfReader.kt` (`ocr`).
+    - **What is wrong:** both read the same file, up to 600 KB, and run the same strict UTF-8 check: double work per page.
+    - **Fix:** none needed; the second check is defence in depth. A comment saying so would help.
+13. **OCR-13 (Note): the About screen credits MuPDF but not Tesseract.** `ui/about/AboutScreen.kt`.
+    - **What is wrong:** the licences do not require a credit line. Apache-2.0, BSD-2, IJG (its "based in part on the work of the Independent JPEG Group" sentence is present) and libpng are met by `THIRD_PARTY_NOTICES.md`, which About shows. Tesseract and Tesseract4Android ship no NOTICE file, so nothing more is owed. All of these licences can be combined with the AGPL.
+    - **Fix:** a line "Text recognition: Tesseract (Apache 2.0)" next to the MuPDF credit would match the README.
+
+**Checks that held:**
+- `OcrPageOp` against `RenderPageOp`, line by line: the same `openForReader` with the same `ScanMemo` key and password, the page index, `checkPageAnnots`, `RenderImageGate` (memoised and shared), the same bounds and `pageDimsOf`, the same cookie and watcher, and the same classification of failures.
+- `scaleFor`: double arithmetic, then shrunk until the ceil-ed size is within 12 M pixels and 30,000 px a side. No overflow from tiny, huge or very elongated pages. Rotation comes from `Page.getBounds`.
+- Tesseract gets `stride == width` bytes, with the size checked against `w × h`.
+- The document, page and pixmap are freed before recognition. `out` is deleted on every `Err` on both sides.
+- `EngineServer.checkPaths` covers both paths. The reply size is checked before the read. UTF-8 is decoded strictly. Units are compared.
+- `clear()` runs in `finally`, so no result survives into the next page or document. With LSTM only, no adaptive state carries over between pages.
+- `OcrModel.install`: an atomic rename from a hashed temporary file, which is deleted in every case. Only one `:engine` process exists, so two installs cannot race.
+- `OcrLimits.clean` and `DocxWriter`: surrogate pairs are never split, at the 16,384-character split or at the cut. Text is escaped in every position. The zip parts and content types are correct.
+- The share file name: a `..` name falls back to `document.txt`. `/ \ :` are removed. The directory is a random UUID under `cache/shared/` only.
+- The borrowed document is never closed. The owned one is closed in `abandon` on every path, including `onCleared`, a new pick, reset and cancelling the password. The hand-off slot is taken once (`LaunchedEffect(vm)` survives rotation and finds it empty).
+- "Open with" while the tool is on top pushes a second reader and leaves the first reader's document open.
+- No saved state is used. Copy and inline share stay at or under 100,000 characters. Save streams. The preview shows at most 10,000 characters per page in a lazy list.
+
+### Docs statements to correct
+
+| Where | Statement | Problem | Corrected wording |
+| --- | --- | --- | --- |
+| `PRIVACY.md` (and the asset and HTML copies) | "The app reads the PDF once and keeps a copy in its private cache, as the reader does, and deletes that copy at the same times." | Wrong for the reader entry, which makes no copy. The tool's deletion times also differ from the reader's: the copy is deleted when you choose another PDF, before the new one opens (OCR-8). | "When you choose a PDF in Extract text, the app reads it once and keeps a copy in its private cache. The copy is deleted when you leave Extract text, choose another PDF or tap Extract from another PDF. When you start Extract text from the reader, it uses the reader's copy, which the reader deletes as usual." |
+| `PRIVACY.md` | "The text of each page passes through a file in the app's private cache that is deleted at once." | Imprecise. The file is deleted once it has been read, on every outcome; one left by a crash goes with the document's folder. | "…passes through a file in the app's private cache that is deleted as soon as it has been read." |
+| `PRIVACY.md` | "kept only in memory while its result screen is open" | The text stays in memory while Extract text remains in the back stack: in the background, or under a reader opened from another app. | "kept only in memory until you leave Extract text" |
+| `docs/play-listing.md` | "Offkit must stay open until it is done." | Unproven. The run is tied to the screen. Leaving the screen stops it; switching apps does not, but Android may then kill the process. | "Leaving Extract text stops it; if you switch to another app, Android may stop it." |
+| `security/engine-audit.md`, "Cancel" | "Tesseract stops at its next check." | Incomplete (OCR-4). | Add: "The monitor runs only during word recognition; a cancel during thresholding or layout analysis waits for it, and after `cancelGraceMs` (2 s) the client kills the engine." |
+| `security/engine-audit.md`, "Model install" | "checked on each install call, that is once per engine process" | True only when set-up succeeds. | Add: "…and again on every request while initialisation keeps failing (OCR-5)." |
+| `security/platform-audit.md`, "Not verified" | "The Extract text screen, the reader's menu entry, the 'not added to Recent files' rule and the per-run limit: not on `ocr` at `99d4061`." | Now on `ocr`. | "Checked at `2b8db5c` by reading: `saveDocx` records nothing in Recent files; the run stops at 5,000,000 characters (`ExtractLimits.MAX_TOTAL_CHARS`)." |
+| `README.md` | "Pages that carry their own text use it" | Hides the 50-character rule (OCR-1). | "Pages that carry at least a few lines of their own text use it" (or state the rule once OCR-1 is decided). |
+
+`cmp PRIVACY.md app/src/main/assets/PRIVACY.md` and `cmp THIRD_PARTY_NOTICES.md app/src/main/assets/THIRD_PARTY_NOTICES.md`: identical.
+
+### Most valuable missing tests
+
+1. A JVM test of `OcrModel.install`: first install; reuse; a corrupted target is replaced; a truncated asset, a too-long asset or a wrong hash leaves no `.tmp` and no target; a read-only directory gives `IOException`.
+2. `OcrPageOpTest`: a page over the image gate and a page over the per-page annotation bound, refused with `OutOfMemory` and the recogniser never called. Today the parity with `RenderPageOp` holds only by reading.
+3. A device test that cancels and then recognises again (OCR-9), plus one real recognition in a release (R8) build.
+4. ViewModel tests: a new pick from Ready that fails or is cancelled (OCR-8); `shareFailed`; `COPY_FAILED`; Back during Save; process death with the OCR route on top of a reader.
+5. A view-model test for a scan with a footer text layer (OCR-1), once the rule is decided.
+
+Everything else important is tested against the real host MuPDF. The recogniser is always the fake.
+
+### Not verified
+
+- Review areas from the brief not covered in depth because of the turn limit:
+  - accessibility of the new screens;
+  - the Home card and the icons;
+  - every test file except the names of the OCR tests;
+  - `EngineWire` decoding beyond the diff;
+  - the full licence texts in `THIRD_PARTY_NOTICES.md` (only spot-checked: the IJG sentence, and no NOTICE files);
+  - `docs/privacy/index.html` against `PRIVACY.md` (the HTML was not compared);
+  - the clipboard on each API level 26 to 36.
+- Tesseract, Leptonica and the JNI binding on any device or emulator, in debug or release (R8). The native cancel-flag reset (OCR-9). Memory and time on a phone.
+- WhatsApp's message length limit (OCR-2) and the behaviour of real share targets, clipboard and save providers.
+- Whether the prebuilt `.so` files match the tagged source. No CVE query for Tesseract 5.5.1, Leptonica 1.85.0, libjpeg 9f or libpng 1.6.48.
+- That `.docx` files open in Word, LibreOffice or Google Docs. By reading, the package is a valid minimal WordprocessingML package.
+- Accessibility with TalkBack.
+
+### Risks
+
+- The scanned-page heuristic (OCR-1) decides most of the feature's perceived quality.
+- One engine thread serves the reader and OCR. A 180 s OCR page blocks the reader below it, which is invisible while the tool is on top.
+- Tesseract's native code is a second large native code base in `:engine`. It is reached only with raw pixels from MuPDF, but it was never fuzzed, and the model file is code-like input (pinned by hash).
