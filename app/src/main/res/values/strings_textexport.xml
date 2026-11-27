@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Extract text (OCR): label of the text put on the clipboard (shown by some keyboards and clipboard managers) -->
+    <string name="textexport_clip_label">Extracted text</string>
+</resources>
