@@ -33,6 +33,9 @@ const val TAG_READER_SAVE_COPY = "reader_save_copy"
 /** Test tag of the "Compress" menu entry. */
 const val TAG_READER_COMPRESS = "reader_compress"
 
+/** Test tag of the "Extract text" menu entry. */
+const val TAG_READER_EXTRACT_TEXT = "reader_extract_text"
+
 /**
  * One entry of the reader's overflow menu. [tag] is its test tag (and stable id), [label] its text
  * and spoken description; a disabled entry is shown greyed out and cannot be clicked.
@@ -45,7 +48,8 @@ data class ReaderMenuItem(
 )
 
 /**
- * The reader's overflow menu entries, in order: Go to page, Save a copy, Compress, Print, Open another PDF. Search and
+ * The reader's overflow menu entries, in order: Go to page, Save a copy, Compress, Extract text,
+ * Print, Open another PDF. Search and
  * Share are buttons of the top bar ([ReaderTopBarButtons]), not entries. Add a new entry here
  * (and its callback as a parameter, wired in `ReaderDocument`); the layout in
  * [ReaderOverflowMenu] does not change. Only features that exist are listed: no placeholders.
@@ -59,6 +63,7 @@ internal fun readerMenuItems(
     saveCopyEnabled: Boolean = true,
     onCompress: (() -> Unit)? = null,
     compressEnabled: Boolean = true,
+    onExtractText: (() -> Unit)? = null,
 ): List<ReaderMenuItem> = listOfNotNull(
     ReaderMenuItem(TAG_READER_GO_TO_PAGE, stringResource(R.string.reader_go_to_page), onClick = onGoToPage),
     onSaveCopy?.let {
@@ -67,6 +72,7 @@ internal fun readerMenuItems(
     onCompress?.let {
         ReaderMenuItem(TAG_READER_COMPRESS, stringResource(R.string.reader_compress), enabled = compressEnabled, onClick = it)
     },
+    onExtractText?.let { ReaderMenuItem(TAG_READER_EXTRACT_TEXT, stringResource(R.string.reader_extract_text), onClick = it) },
     actions?.let { ReaderMenuItem(TAG_READER_PRINT, stringResource(R.string.reader_print), onClick = it::print) },
     ReaderMenuItem(TAG_READER_OPEN_ANOTHER, stringResource(R.string.reader_open_another), onClick = onOpenAnother),
 )

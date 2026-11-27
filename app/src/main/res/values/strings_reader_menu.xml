@@ -3,6 +3,8 @@
     <!-- Reader top bar: the overflow (three dots) button and its menu -->
     <string name="reader_more_cd">More options</string>
     <string name="reader_go_to_page">Go to page</string>
+    <!-- Opens the Extract text (OCR) tool on the open document -->
+    <string name="reader_extract_text">Extract text</string>
     <!-- Go to page dialog -->
     <string name="reader_go_to_page_field">Page number</string>
     <!-- After the page field: "of 12" -->

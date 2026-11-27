@@ -8,6 +8,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.core.ReaderCopyHandoff
+import app.venkat.offkit.core.ReaderDocument
 import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -48,12 +49,16 @@ object Routes {
 class ViewRequest(val uri: Uri, val id: Long, val typeVerified: Boolean = true, val fromOtherApp: Boolean = false)
 
 /**
- * The reader's document handed to the Compress tool (the reader's "Compress"): posted by the
- * reader just before it opens Compress, taken once by Compress. Activity-scoped and in memory
- * only (gone after process death, when Compress shows its empty state); never in navigation state.
+ * The reader's document handed to a tool opened from the reader's menu: posted by the reader just
+ * before it opens the tool, taken once by that tool. Two separate slots: the reader's private copy
+ * for Compress ([post]/[take]) and the open [ReaderDocument] itself for Extract text
+ * ([postDocument]/[takeDocument]; the reader keeps owning it, the tool never closes it).
+ * Activity-scoped and in memory only (gone after process death, when the tool shows its empty
+ * state); never in navigation state or saved state.
  */
 class ToolHandoffs : ViewModel() {
     private var pending: ReaderCopyHandoff? = null
+    private var pendingDocument: ReaderDocument? = null
 
     fun post(handoff: ReaderCopyHandoff) {
         pending = handoff
@@ -61,6 +66,13 @@ class ToolHandoffs : ViewModel() {
 
     /** The handed-off document, once; null afterwards. */
     fun take(): ReaderCopyHandoff? = pending.also { pending = null }
+
+    fun postDocument(document: ReaderDocument) {
+        pendingDocument = document
+    }
+
+    /** The handed-off open document, once; null afterwards. */
+    fun takeDocument(): ReaderDocument? = pendingDocument.also { pendingDocument = null }
 }
 
 /**
@@ -154,6 +166,14 @@ fun AppNavHost(
                         navController.navigate(Routes.COMPRESS)
                     }
                 },
+                // Extract text goes on top the same way, on the reader's open document itself (no
+                // copy): the reader below keeps it open and closes it only when it is popped.
+                onExtractText = { document ->
+                    if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        handoffs.postDocument(document)
+                        navController.navigate(Routes.OCR)
+                    }
+                },
                 onBack = dropUnlessResumed { navController.popBackStack() },
                 // Not gated on RESUMED: a cancelled picker reports before the activity resumes.
                 // Idempotent: does nothing once this reader is no longer the top entry.
@@ -170,8 +190,8 @@ fun AppNavHost(
             )
         }
         composable(Routes.OCR) {
-            // T4 passes the reader's open document here (its "Extract text" menu entry).
-            OcrScreen(onBack = dropUnlessResumed { navController.popBackStack() }, takeReaderDocument = { null })
+            // From the reader's "Extract text": its open document; from home: nothing (Empty).
+            OcrScreen(onBack = dropUnlessResumed { navController.popBackStack() }, takeReaderDocument = handoffs::takeDocument)
         }
         composable(Routes.ABOUT) { entry ->
             AboutScreen(

@@ -194,6 +194,13 @@ class ReaderActions(
         return ReaderCopyHandoff(doc.file, doc.name)
     }
 
+    /**
+     * The open document for the reader's "Extract text", or null when none is open. Unlike
+     * [compressSource] a protected document is handed over too: it carries its password in
+     * memory. The reader keeps owning it (the tool never closes it) and stays below the tool.
+     */
+    fun extractTextSource(): ReaderDocument? = current()
+
     private var printJob: Job? = null
     private var printDoc: ReaderDocument? = null
     private val _printPreparing = MutableStateFlow(false)
