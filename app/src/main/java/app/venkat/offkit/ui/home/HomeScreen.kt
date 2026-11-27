@@ -129,6 +129,9 @@ fun recentRowRemoveTag(index: Int): String = "recent_row_${index}_remove"
 /** Test tag of the full-width "Read a PDF" card below the tool grid. */
 const val TAG_TOOL_READ = "tool_read"
 
+/** Test tag of the full-width "Extract text" card below "Read a PDF". */
+const val TAG_TOOL_OCR = "tool_ocr"
+
 /** A tool card of the home grid: the design's [OffkitTool], the route it opens and its test tag. */
 private data class HomeTool(val tool: OffkitTool, val route: String, val testTag: String)
 
@@ -237,7 +240,9 @@ private fun HomeContent(
             Spacer(Modifier.height(20.dp))
             ToolGrid(onOpenTool)
             Spacer(Modifier.height(OffkitDimens.itemGap))
-            ReadCard(onClick = { onOpenTool(Routes.READER) })
+            WideCard(R.drawable.ic_tool_read_badge, R.string.tool_read_title, R.string.tool_read_desc, TAG_TOOL_READ) { onOpenTool(Routes.READER) }
+            Spacer(Modifier.height(OffkitDimens.itemGap))
+            WideCard(R.drawable.ic_tool_ocr_badge, R.string.tool_ocr_title, R.string.tool_ocr_desc, TAG_TOOL_OCR) { onOpenTool(Routes.OCR) }
             Spacer(Modifier.height(OffkitDimens.sectionGap))
             RecentSection(recents, onOpen, onShare, onRemove, onClear)
             Spacer(Modifier.height(OffkitDimens.itemGap))
@@ -366,31 +371,37 @@ private fun ToolCard(tool: HomeTool, onClick: () -> Unit, modifier: Modifier = M
     }
 }
 
-/** The full-width "Read a PDF" card: the tool cards' look, laid out as one row. */
+/** A full-width card ("Read a PDF", "Extract text"): the tool cards' look, laid out as one row. */
 @Composable
-private fun ReadCard(onClick: () -> Unit) {
+private fun WideCard(
+    @androidx.annotation.DrawableRes badge: Int,
+    @androidx.annotation.StringRes title: Int,
+    @androidx.annotation.StringRes description: Int,
+    testTag: String,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .homeCard()
             .clickable(role = Role.Button, onClick = onClick)
-            .testTag(TAG_TOOL_READ)
+            .testTag(testTag)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(
-            painterResource(R.drawable.ic_tool_read_badge),
+            painterResource(badge),
             contentDescription = null,
             modifier = Modifier.size(OffkitDimens.iconContainer),
         )
         Column(modifier = Modifier.padding(start = 16.dp).weight(1f)) {
             Text(
-                text = stringResource(R.string.tool_read_title),
+                text = stringResource(title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = stringResource(R.string.tool_read_desc),
+                text = stringResource(description),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

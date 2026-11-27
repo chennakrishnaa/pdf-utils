@@ -17,6 +17,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.venkat.offkit.feature.addimages.AddImagesScreen
 import app.venkat.offkit.feature.compress.CompressScreen
+import app.venkat.offkit.feature.ocr.OcrScreen
 import app.venkat.offkit.feature.imagestopdf.ImagesToPdfScreen
 import app.venkat.offkit.feature.merge.MergeScreen
 import app.venkat.offkit.feature.reader.ReaderScreen
@@ -32,6 +33,7 @@ object Routes {
     const val MERGE = "merge"
     const val ADD_IMAGES = "add-images"
     const val READER = "reader"
+    const val OCR = "ocr"
     const val ABOUT = "about"
     const val SUPPORT = "support"
 }
@@ -166,6 +168,10 @@ fun AppNavHost(
                 onReturnToCaller = { if (popThis()) onReturnToCaller() },
                 launcherReturns = launcherReturns,
             )
+        }
+        composable(Routes.OCR) {
+            // T4 passes the reader's open document here (its "Extract text" menu entry).
+            OcrScreen(onBack = dropUnlessResumed { navController.popBackStack() }, takeReaderDocument = { null })
         }
         composable(Routes.ABOUT) { entry ->
             AboutScreen(

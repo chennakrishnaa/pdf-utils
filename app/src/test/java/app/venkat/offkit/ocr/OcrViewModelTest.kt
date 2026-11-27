@@ -1,0 +1,367 @@
+package app.venkat.offkit.ocr
+
+import android.app.Application
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import app.venkat.offkit.FakePdfEngine
+import app.venkat.offkit.PdfUtilApp
+import app.venkat.offkit.TestPageTexts
+import app.venkat.offkit.core.CoreTestSupport
+import app.venkat.offkit.core.PdfJobs
+import app.venkat.offkit.core.PdfReader
+import app.venkat.offkit.core.ReaderDocument
+import app.venkat.offkit.core.ReaderOpenResult
+import app.venkat.offkit.engine.PageDims
+import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.PdfEngine
+import app.venkat.offkit.engine.PdfError
+import app.venkat.offkit.engine.PdfPageRenderer
+import app.venkat.offkit.engine.PdfPageText
+import app.venkat.offkit.feature.ocr.ExtractLimits
+import app.venkat.offkit.feature.ocr.OcrState
+import app.venkat.offkit.feature.ocr.OcrViewModel
+import app.venkat.offkit.feature.ocr.RangeProblem
+import app.venkat.offkit.feature.reader.PasswordProblem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.Executors
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class OcrViewModelTest {
+    private lateinit var app: Application
+    private lateinit var fake: FakePdfEngine
+    private lateinit var engineDispatcher: ExecutorCoroutineDispatcher
+    private lateinit var reader: PdfReader
+    private val store = ViewModelStore()
+
+    @Before
+    fun setUp() {
+        app = ApplicationProvider.getApplicationContext()
+        fake = FakePdfEngine()
+        (app as PdfUtilApp).engine = fake
+        engineDispatcher = Executors.newSingleThreadExecutor { Thread(it, "engine-test") }.asCoroutineDispatcher()
+        reader = PdfReader(app, PdfJobs(app, engineDispatcher, Dispatchers.IO, Dispatchers.Main))
+    }
+
+    @After
+    fun tearDown() {
+        fake.beforeOcr = {}
+        store.clear()
+        engineDispatcher.close()
+    }
+
+    private fun newVm(): OcrViewModel = ViewModelProvider(
+        store,
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = OcrViewModel(app, reader) as T
+        },
+    )["ocr-${System.nanoTime()}", OcrViewModel::class.java]
+
+    private fun pdf(name: String = "scan.pdf") = CoreTestSupport.contentUri(app, name, "%PDF-1.7".toByteArray())
+
+    private fun readerDirs() = File(app.cacheDir, "jobs").listFiles().orEmpty().filter { it.name.startsWith("reader-") }
+
+    private fun pages(n: Int) {
+        fake.readerPages = List(n) { PageDims(595f, 842f) }
+    }
+
+    private val longLine = "The quick brown fox jumps over the lazy dog again and again and again"
+
+    private fun openReady(vm: OcrViewModel, name: String = "scan.pdf"): OcrState.Ready {
+        vm.open(pdf(name))
+        CoreTestSupport.idleUntil(message = "ready") { vm.state.value !is OcrState.Opening }
+        return vm.state.value as OcrState.Ready
+    }
+
+    private fun runToEnd(vm: OcrViewModel): OcrState {
+        vm.run()
+        CoreTestSupport.idleUntil(message = "run ends") { vm.state.value !is OcrState.Running }
+        return vm.state.value
+    }
+
+    private fun ocrPages() = fake.ocrCalls.map { it.second }
+
+    @Test
+    fun textLayerPageIsNotRecognisedAndShortPageIs() {
+        pages(2)
+        fake.readerTexts[0] = TestPageTexts.grid(longLine)
+        fake.readerTexts[1] = TestPageTexts.grid("Page 2")
+        fake.ocrTexts[1] = "Recognised words"
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf(1), ocrPages())
+        assertEquals(listOf(longLine, "Recognised words"), done.result.pages)
+        assertEquals(listOf(1, 2), done.result.pageNumbers)
+        assertEquals(2, done.result.pagesWithText)
+        assertFalse(done.result.textLeftOut)
+    }
+
+    @Test
+    fun mixedDocumentKeepsPageOrderAndRange() {
+        pages(5)
+        fake.readerTexts[1] = TestPageTexts.grid(longLine)
+        fake.readerTexts[3] = TestPageTexts.grid(longLine + "!")
+        for (p in 0 until 5) fake.ocrTexts[p] = "ocr $p"
+        val vm = newVm()
+        openReady(vm)
+        vm.setRange("2", "5")
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf(2, 4), ocrPages())
+        assertEquals(listOf(longLine, "ocr 2", "$longLine!", "ocr 4"), done.result.pages)
+        assertEquals(listOf(2, 3, 4, 5), done.result.pageNumbers)
+    }
+
+    @Test
+    fun failedPageContinuesAndIsCounted() {
+        pages(3)
+        fake.ocrTexts[0] = "a"
+        fake.ocrErrors[1] = PdfError.Corrupt
+        fake.ocrTexts[2] = "c"
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf("a", "", "c"), done.result.pages)
+        assertEquals(1, done.result.failedPages)
+        assertEquals(listOf(0, 1, 2), ocrPages())
+    }
+
+    @Test
+    fun singleTimeoutContinuesButTwoInARowStop() {
+        pages(4)
+        fake.ocrErrors[0] = PdfError.TimedOut
+        fake.ocrTexts[1] = "ok"
+        fake.ocrErrors[2] = PdfError.TimedOut
+        val vm = newVm()
+        openReady(vm)
+        assertTrue(runToEnd(vm) is OcrState.Done)
+
+        fake.ocrErrors[3] = PdfError.TimedOut
+        fake.ocrCalls.clear()
+        vm.retryFromDone()
+        val stopped = runToEnd(vm) as OcrState.Failed
+        assertEquals(PdfError.TimedOut, stopped.error)
+        assertEquals(listOf(0, 1, 2, 3), ocrPages())
+    }
+
+    private fun OcrViewModel.retryFromDone() {
+        reset()
+        open(pdf())
+        CoreTestSupport.idleUntil(message = "ready again") { state.value is OcrState.Ready }
+    }
+
+    @Test
+    fun twoOutOfMemoryInARowStopAndCrashStopsAtOnce() {
+        for ((errors, expected, calls) in listOf(
+            Triple(mapOf(0 to PdfError.OutOfMemory, 1 to PdfError.OutOfMemory), PdfError.OutOfMemory, listOf(0, 1)),
+            Triple(mapOf(1 to PdfError.EngineCrashed), PdfError.EngineCrashed, listOf(0, 1)),
+            Triple(mapOf(0 to PdfError.EngineUnavailable), PdfError.EngineUnavailable, listOf(0)),
+        )) {
+            pages(3)
+            fake.ocrErrors.clear()
+            fake.ocrErrors.putAll(errors)
+            fake.ocrCalls.clear()
+            val vm = newVm()
+            openReady(vm)
+            val s = runToEnd(vm) as OcrState.Failed
+            assertEquals(expected, s.error)
+            assertEquals(calls, ocrPages())
+            vm.retry()
+            assertTrue(vm.state.value is OcrState.Ready)
+        }
+    }
+
+    @Test
+    fun failedTextCallStillTriesRecognition() {
+        pages(1)
+        fake.readerTexts[0] = TestPageTexts.grid(longLine)
+        (app as PdfUtilApp).engine = object : PdfEngine by fake, PdfPageRenderer by fake {
+            override fun pageText(pdf: File, page: Int, out: File, job: JobControl): PdfPageText = PdfPageText.Err(PdfError.Corrupt)
+            override fun pageText(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfPageText =
+                PdfPageText.Err(PdfError.Corrupt)
+        }
+        val vm = newVm()
+        openReady(vm)
+        fake.ocrTexts[0] = "from ocr"
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf("from ocr"), done.result.pages)
+    }
+
+    @Test
+    fun totalTextIsCappedAndTheRunStops() {
+        pages(30)
+        val big = "x".repeat(199_999) // the engine's limit per page is 200,000
+        for (p in 0 until 30) fake.ocrTexts[p] = big
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(26, done.result.pages.size)
+        assertEquals(ExtractLimits.MAX_TOTAL_CHARS, done.result.pages.sumOf { it.length })
+        assertEquals(25, done.result.pages.last().length)
+        assertTrue(done.result.textLeftOut)
+        assertEquals((0 until 26).toList(), ocrPages())
+    }
+
+    @Test
+    fun truncatedPageSaysTextWasLeftOut() {
+        pages(1)
+        fake.ocrTexts[0] = "cut"
+        fake.ocrTruncated += 0
+        val vm = newVm()
+        openReady(vm)
+        assertTrue((runToEnd(vm) as OcrState.Done).result.textLeftOut)
+    }
+
+    @Test
+    fun cancelMidRunStopsTheEngineCallAndReturnsToReady() {
+        pages(3)
+        fake.ocrTexts[0] = "first"
+        fake.ocrDelayMs[1] = 10_000
+        val vm = newVm()
+        openReady(vm)
+        vm.setRange("1", "3")
+        vm.run()
+        CoreTestSupport.idleUntil(message = "page 2 started") { ocrPages().contains(1) }
+        val t0 = System.currentTimeMillis()
+        vm.cancel()
+        assertEquals(OcrState.Ready("scan.pdf", 3, "1", "3", null), vm.state.value)
+        // The engine call notices the cancel (it polls every 10 ms) long before its 10 s delay ends.
+        runBlocking { kotlinx.coroutines.withContext(engineDispatcher) { } }
+        assertTrue(System.currentTimeMillis() - t0 < 5_000)
+        CoreTestSupport.idleUntil { true }
+        assertEquals(listOf(0, 1), ocrPages())
+        assertTrue(vm.state.value is OcrState.Ready)
+    }
+
+    @Test
+    fun rangeValidation() {
+        pages(10)
+        val vm = newVm()
+        val ready = openReady(vm)
+        assertEquals("1", ready.from)
+        assertEquals("10", ready.to)
+        assertEquals(10, ready.rangePages)
+        val cases = mapOf(
+            ("" to "3") to RangeProblem.NOT_A_NUMBER,
+            ("a" to "3") to RangeProblem.NOT_A_NUMBER,
+            ("0" to "3") to RangeProblem.OUT_OF_RANGE,
+            ("1" to "11") to RangeProblem.OUT_OF_RANGE,
+            ("5" to "4") to RangeProblem.FROM_AFTER_TO,
+            ("4" to "4") to null,
+            (" 2 " to "9") to null,
+        )
+        for ((range, problem) in cases) {
+            vm.setRange(range.first, range.second)
+            assertEquals("$range", problem, (vm.state.value as OcrState.Ready).problem)
+        }
+        vm.setRange("5", "4")
+        vm.run()
+        assertTrue(vm.state.value is OcrState.Ready)
+        vm.setRange("2", "9")
+        assertEquals(8, (vm.state.value as OcrState.Ready).rangePages)
+    }
+
+    @Test
+    fun passwordWrongThenRightAndCancelDiscards() {
+        pages(1)
+        fake.readerPassword = "secret"
+        fake.ocrTexts[0] = "hello"
+        val vm = newVm()
+        vm.open(pdf("locked.pdf"))
+        CoreTestSupport.idleUntil(message = "locked") { vm.state.value is OcrState.Locked }
+        assertEquals("locked.pdf", (vm.state.value as OcrState.Locked).prompt.name)
+        assertEquals(1, readerDirs().size)
+
+        vm.unlock("nope")
+        CoreTestSupport.idleUntil(message = "wrong") { (vm.state.value as? OcrState.Locked)?.prompt?.problem == PasswordProblem.WRONG }
+        assertEquals(1, (vm.state.value as OcrState.Locked).prompt.attempt)
+
+        vm.unlock("secret")
+        CoreTestSupport.idleUntil(message = "open") { vm.state.value is OcrState.Ready }
+        assertEquals("hello", (runToEnd(vm) as OcrState.Done).result.pages.single())
+
+        vm.reset()
+        CoreTestSupport.idleUntil(message = "closed") { readerDirs().isEmpty() }
+
+        vm.open(pdf("locked.pdf"))
+        CoreTestSupport.idleUntil(message = "locked again") { vm.state.value is OcrState.Locked }
+        vm.cancelPassword()
+        assertEquals(OcrState.Empty, vm.state.value)
+        CoreTestSupport.idleUntil(message = "locked copy discarded") { readerDirs().isEmpty() }
+    }
+
+    @Test
+    fun openingFailureIsShown() {
+        fake.readerError = PdfError.Corrupt
+        val vm = newVm()
+        vm.open(pdf("bad.pdf"))
+        CoreTestSupport.idleUntil { vm.state.value is OcrState.Failed }
+        assertEquals(PdfError.Corrupt, (vm.state.value as OcrState.Failed).error)
+        vm.retry()
+        assertEquals(OcrState.Empty, vm.state.value)
+        assertTrue(readerDirs().isEmpty())
+    }
+
+    private fun openInReader(): ReaderDocument = runBlocking {
+        (reader.open(pdf("book.pdf")) as ReaderOpenResult.Opened).document
+    }
+
+    @Test
+    fun borrowedReaderDocumentIsNeverClosed() {
+        pages(2)
+        fake.ocrTexts[0] = "zero"
+        fake.ocrTexts[1] = "one"
+        val doc = openInReader()
+        val dirs = readerDirs()
+        val vm = newVm()
+        vm.useReaderDocument(doc)
+        assertEquals(OcrState.Ready("book.pdf", 2, "1", "2", null), vm.state.value)
+        assertSame(doc, vm.currentDocument)
+        assertEquals(listOf("zero", "one"), (runToEnd(vm) as OcrState.Done).result.pages)
+        assertEquals("not copied again", dirs, readerDirs())
+
+        vm.reset() // "Extract from another PDF"
+        assertNull(vm.currentDocument)
+        store.clear()
+        CoreTestSupport.idleUntil { true }
+        assertEquals(dirs, readerDirs())
+        assertTrue(dirs.single().resolve("document.pdf").isFile)
+        reader.close(doc)
+    }
+
+    @Test
+    fun standaloneDocumentIsClosedOnClear() {
+        pages(1)
+        val vm = newVm()
+        openReady(vm)
+        assertEquals(1, readerDirs().size)
+        store.clear()
+        CoreTestSupport.idleUntil(message = "closed on clear") { readerDirs().isEmpty() }
+    }
+
+    @Test
+    fun noSavedStateIsUsed() {
+        // The ViewModel has no SavedStateHandle at all: its only constructors take the app (and a reader).
+        val ctors = OcrViewModel::class.java.constructors + OcrViewModel::class.java.declaredConstructors
+        assertTrue(ctors.none { c -> c.parameterTypes.any { it == SavedStateHandle::class.java } })
+    }
+}
