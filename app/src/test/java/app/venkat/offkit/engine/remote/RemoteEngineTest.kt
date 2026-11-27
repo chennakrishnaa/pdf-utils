@@ -1047,4 +1047,62 @@ class RemoteEngineTest {
         assertEquals(app.venkat.offkit.engine.PdfPageText.Ok(0, false), engine.pageText(input, 0, out)) // a fresh engine
         assertEquals(30_000L, EngineLimits().textTotalMs)
     }
+
+    /** Renderer whose ocrPage writes [bytes] to `out` (null: no file) and claims `Ok(units)`. */
+    private fun rogueOcr(units: Int, bytes: ByteArray?) = object : PdfPageRenderer {
+        override fun pageInfo(pdf: File, job: JobControl) = PdfPageInfo.Ok(listOf(PageDims(1f, 1f)))
+        override fun renderPage(pdf: File, request: RenderRequest, out: File, job: JobControl): PdfRender = error("unused")
+        override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): app.venkat.offkit.engine.PdfOcrText {
+            if (bytes != null) out.writeBytes(bytes)
+            return app.venkat.offkit.engine.PdfOcrText.Ok(units, false)
+        }
+    }
+
+    @Test
+    fun ocrReplyThatDoesNotFitItsFileIsIoAndDeleted() {
+        val (_, input, _) = jobDir()
+        val out = File(input.parentFile!!.parentFile, "ocr.txt")
+        val pair = "a\uD83D\uDE00".toByteArray(Charsets.UTF_8)
+        val cases = listOf(
+            rogueOcr(2, "ab".toByteArray()) to true,
+            rogueOcr(3, pair) to true, // UTF-16 length, not code points
+            rogueOcr(3, "ab".toByteArray()) to false, // units disagree
+            rogueOcr(0, null) to false, // no file
+            rogueOcr(2, byteArrayOf(0xC3.toByte(), 0x28)) to false, // invalid UTF-8
+            rogueOcr(2, byteArrayOf(0x61, 0x00)) to false, // U+0000
+            rogueOcr(2, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0x61)) to false, // BOM
+            rogueOcr(app.venkat.offkit.engine.OcrLimits.MAX_UNITS + 1, ByteArray(app.venkat.offkit.engine.OcrLimits.MAX_UNITS + 1) { 0x61 }) to false,
+            rogueOcr(0, ByteArray((app.venkat.offkit.engine.OcrLimits.MAX_FILE_BYTES + 1).toInt()) { 0x61 }) to false,
+        )
+        for ((renderer, honest) in cases) {
+            val engine = RemoteEngine(FakeConnector { EngineServer({ FakePdfEngine() }, root, myPid = { 4242 }, renderer = { renderer }) })
+            val r = engine.ocrPage(input, 0, out, null)
+            if (honest) {
+                assertTrue("$r", r is app.venkat.offkit.engine.PdfOcrText.Ok)
+                assertTrue(out.delete())
+            } else {
+                assertTrue("$r", (r as app.venkat.offkit.engine.PdfOcrText.Err).error is PdfError.Io)
+                assertFalse(out.exists())
+            }
+        }
+        val none = RemoteEngine(FakeConnector { error("must not connect") })
+        assertTrue((none.ocrPage(input, -1, out, null) as app.venkat.offkit.engine.PdfOcrText.Err).error is PdfError.Io)
+        assertTrue((none.ocrPage(input, 0, out, "x".repeat(200)) as app.venkat.offkit.engine.PdfOcrText.Err).error is PdfError.Io)
+        assertFalse(out.exists())
+    }
+
+    @Test
+    fun ocrTotalLimitKillsTheEngineAndNoStallLimitApplies() {
+        val conn = firstThenWorking(hangingService())
+        val engine = RemoteEngine(conn, limits = EngineLimits(stallMs = 100, totalMs = 60_000, ocrTotalMs = 500))
+        val (_, input, _) = jobDir()
+        val out = File(input.parentFile!!.parentFile, "ocr.txt").apply { writeText("partial") }
+        val t0 = System.nanoTime()
+        val r = engine.ocrPage(input, 0, out, null)
+        val ms = elapsedMs(t0)
+        assertEquals(app.venkat.offkit.engine.PdfOcrText.Err(PdfError.TimedOut), r)
+        assertTrue("took $ms ms", ms in 500..2_500)
+        assertFalse(out.exists())
+        assertEquals(180_000L, EngineLimits().ocrTotalMs)
+    }
 }

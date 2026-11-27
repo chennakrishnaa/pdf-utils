@@ -1,0 +1,75 @@
+package app.venkat.offkit.engine.remote
+
+import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.PdfError
+import app.venkat.offkit.engine.PdfOcrText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+
+/** EngineWire encoding of the OCR request and reply, and the engine's path check for it. */
+@RunWith(RobolectricTestRunner::class)
+class OcrWireTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun requestRoundTripMalformedAndRedacted() {
+        val r = EngineRequest.OcrPage("/j/in.pdf", 3, "/j/ocr.txt", "secret")
+        assertEquals(r, EngineWire.decodeRequest(EngineWire.encodeRequest(r)))
+        val plain = EngineRequest.OcrPage("/j/in.pdf", 0, "/j/ocr.txt")
+        assertEquals(plain, EngineWire.decodeRequest(EngineWire.encodeRequest(plain)))
+        assertEquals(listOf("/j/in.pdf", "/j/ocr.txt"), r.paths)
+        assertEquals("/j/ocr.txt", r.out)
+        assertFalse(r.toString(), r.toString().contains("secret"))
+        val b = EngineWire.encodeRequest(r)
+        for (bad in listOf(
+            b.deepCopy().apply { putInt("page", -1) },
+            b.deepCopy().apply { remove("page") },
+            b.deepCopy().apply { remove("out") },
+            b.deepCopy().apply { remove("pdf") },
+            b.deepCopy().apply { putString("password", "a\u0000b") },
+            b.deepCopy().apply { putString("password", "x".repeat(200)) },
+        )) {
+            assertTrue(runCatching { EngineWire.decodeRequest(bad) }.isFailure)
+        }
+    }
+
+    @Test
+    fun replyRoundTripAndMalformedReplies() {
+        for (v in listOf(PdfOcrText.Ok(0, false), PdfOcrText.Ok(OcrLimits.MAX_UNITS, true), PdfOcrText.Err(PdfError.WrongPassword), PdfOcrText.Err(PdfError.Cancelled))) {
+            assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeOcr(v)))
+            assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeAny(v)))
+        }
+        fun malformed(p: PdfOcrText) = p is PdfOcrText.Err && p.error is PdfError.Io
+        val ok = EngineWire.encodeOcr(PdfOcrText.Ok(5, false))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("units", OcrLimits.MAX_UNITS + 1) })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("units", -1) })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { remove("units") })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putInt("truncated", 2) })))
+        assertTrue(malformed(EngineWire.decodeOcr(ok.deepCopy().apply { putString("kind", "textOk") })))
+        // A page-text reply is not an OCR reply.
+        assertTrue(malformed(EngineWire.decodeOcr(EngineWire.encodePageText(app.venkat.offkit.engine.PdfPageText.Ok(1, false)))))
+    }
+
+    @Test
+    fun checkPathsCoversBothPathsOfTheRequest() {
+        val root = File(tmp.root, "cache/jobs").apply { mkdirs() }
+        val job = File(root, "reader-1").apply { mkdirs() }
+        val pdf = File(job, "in.pdf").apply { writeText("%PDF") }
+        EngineServer.checkPaths(root, EngineRequest.OcrPage(pdf.path, 0, File(job, "ocr.txt").path).paths)
+        for (req in listOf(
+            EngineRequest.OcrPage(pdf.path, 0, File(tmp.root, "outside.txt").path),
+            EngineRequest.OcrPage(File(tmp.root, "outside.pdf").path, 0, File(job, "ocr.txt").path),
+            EngineRequest.OcrPage(pdf.path, 0, File(job, "../../escape.txt").path),
+        )) {
+            assertTrue(req.toString(), runCatching { EngineServer.checkPaths(root, req.paths) }.exceptionOrNull() is SecurityException)
+        }
+    }
+}

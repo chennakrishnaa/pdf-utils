@@ -21,6 +21,7 @@ import com.artifex.mupdf.fitz.Pixmap
 import com.artifex.mupdf.fitz.Rect
 import java.io.File
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -110,7 +111,7 @@ class OcrPageOp(
                 val w = RenderLimits.scaledWidth(dims, scale).toInt()
                 val h = RenderLimits.scaledHeight(dims, scale).toInt()
                 val bytes = draw(page, bounds, scale, w, h, job) ?: return null
-                val dpi = (scale * 72f).toInt().coerceAtLeast(1)
+                val dpi = (scale * 72.0).roundToInt().coerceAtLeast(1)
                 return Rendered.Gray(bytes, w, h, dpi)
             } finally {
                 page.destroy()
