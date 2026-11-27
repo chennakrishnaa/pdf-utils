@@ -137,7 +137,7 @@ fun OcrScreen(
     /** Runs [then] at once, or after the discard dialog when the text was not copied, saved or shared. */
     val confirmDiscard: (then: () -> Unit) -> Unit = { then ->
         val s = state
-        if (s is OcrState.Done && !s.exported && !s.result.isBlank) askDiscard = then else then()
+        if (s is OcrState.Done && s.needsDiscardConfirm) askDiscard = then else then()
     }
     val another = { confirmDiscard { vm.reset(); picker() } }
 
@@ -163,6 +163,7 @@ fun OcrScreen(
                 onSave = { launchOrExplain(context) { saver.launch(vm.docxName()) } },
                 onShare = vm::share,
                 onAnother = another,
+                onShowUncertain = vm::setShowUncertain,
             )
         }
         is OcrState.Failed -> {

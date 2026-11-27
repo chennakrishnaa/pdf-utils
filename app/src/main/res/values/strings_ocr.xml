@@ -36,6 +36,11 @@
     </plurals>
     <string name="ocr_result_left_out">Some text was left out because it was too long</string>
     <string name="ocr_result_none">No text was found</string>
+    <string name="ocr_result_unclear">No clear text was found. Turn on Show uncertain text to see what was recognised</string>
+    <string name="ocr_show_uncertain">Show uncertain text</string>
+    <string name="ocr_show_uncertain_note">Marks that didn\'t look like text, such as signatures and logos, are hidden unless this is on.</string>
+    <string name="ocr_switch_on">On</string>
+    <string name="ocr_switch_off">Off</string>
     <string name="ocr_page_heading">Page %d</string>
     <string name="ocr_page_cut">The rest of this page is not shown here, but it is copied, saved and shared.</string>
     <string name="ocr_copy">Copy</string>

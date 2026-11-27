@@ -31,17 +31,11 @@ enum class RangeProblem {
     FROM_AFTER_TO,
 }
 
-/** What one run produced. Memory only: never saved, never written to disk except by an export. */
-data class OcrResult(
-    /** Text of every page read, in page order (empty for a blank page or one that could not be read). */
-    val pages: List<String>,
-    /** 1-based number of the page each entry of [pages] came from. */
-    val pageNumbers: List<Int>,
-    /** Pages whose recognition failed. */
-    val failedPages: Int,
-    /** Some text was left out: a page's text was cut by the engine, or the run reached [ExtractLimits.MAX_TOTAL_CHARS]. */
-    val textLeftOut: Boolean,
-) {
+/**
+ * One variant of the text of a run: [pages] in page order. The counts are worked out once, here,
+ * so switching between variants on the main thread costs nothing.
+ */
+class OcrText(val pages: List<String>) {
     /** Pages that gave some text. */
     val pagesWithText: Int = pages.count { it.isNotBlank() }
 
@@ -50,6 +44,47 @@ data class OcrResult(
 
     /** Length of [TextExport.joinPages] of [pages], without building it. */
     val joinedLength: Long = pages.sumOf { it.length.toLong() } + 2L * (pages.size - 1).coerceAtLeast(0)
+}
+
+/** What one run produced. Memory only: never saved, never written to disk except by an export. */
+data class OcrResult(
+    /**
+     * Text of every page read, in page order (empty for a blank page or one that could not be read),
+     * without the words recognition was unsure about. This is the default view.
+     */
+    val pages: List<String>,
+    /** 1-based number of the page each entry of [pages] came from. */
+    val pageNumbers: List<Int>,
+    /** Pages whose recognition failed. */
+    val failedPages: Int,
+    /** Some text was left out: a page's text was cut by the engine, or the run reached [ExtractLimits.MAX_TOTAL_CHARS]. */
+    val textLeftOut: Boolean,
+    /**
+     * Every recognised word of each page ("Show uncertain text"). An entry equal to the one in
+     * [pages] is the same String object, so nothing is held twice.
+     */
+    val fullPages: List<String> = pages,
+) {
+    /** The default variant. */
+    val filtered: OcrText = OcrText(pages)
+
+    /** The variant with every recognised word. */
+    val full: OcrText = if (fullPages === pages) filtered else OcrText(fullPages)
+
+    /** At least one page left out uncertain words: the "Show uncertain text" switch is offered. */
+    val hasUncertain: Boolean = full !== filtered && pages.indices.any { pages[it] != fullPages[it] }
+
+    /** The variant shown when the switch is [showUncertain]. */
+    fun text(showUncertain: Boolean): OcrText = if (showUncertain) full else filtered
+
+    /** Pages that gave some text, in the default variant. */
+    val pagesWithText: Int get() = filtered.pagesWithText
+
+    /** No page gave any text in the default variant. */
+    val isBlank: Boolean get() = filtered.isBlank
+
+    /** Joined length of the default variant. */
+    val joinedLength: Long get() = filtered.joinedLength
 }
 
 /** A long-running export started from the result. */
@@ -95,8 +130,34 @@ sealed interface OcrState {
     /** Reading page [current] (1-based position in the run) of [total]. */
     data class Running(val name: String, val current: Int, val total: Int) : OcrState
 
-    /** The run ended; [exported] once the text was copied, saved or shared. */
-    data class Done(val name: String, val result: OcrResult, val exported: Boolean = false) : OcrState
+    /**
+     * The run ended. [showUncertain] is the "Show uncertain text" switch (off for each new run).
+     * [exportedFiltered] and [exportedFull]: that variant was copied, saved or shared (both at
+     * once when the result has no uncertain text, as they are then the same).
+     */
+    data class Done(
+        val name: String,
+        val result: OcrResult,
+        val showUncertain: Boolean = false,
+        val exportedFiltered: Boolean = false,
+        val exportedFull: Boolean = false,
+    ) : OcrState {
+        /** The variant on screen, which Copy, Save as Word and Share use. */
+        val shown: OcrText get() = result.text(showUncertain)
+
+        /** The variant on screen was copied, saved or shared. */
+        val exported: Boolean get() = if (showUncertain) exportedFull else exportedFiltered
+
+        /**
+         * Back asks before discarding: the variant on screen has text and was not exported. So after
+         * an export, turning the switch asks again only until that other view is exported too, and
+         * turning it back to an exported view does not ask.
+         */
+        val needsDiscardConfirm: Boolean get() = !exported && !shown.isBlank
+
+        /** The default view is blank only because every word was uncertain: say so, point to the switch. */
+        val onlyUncertainText: Boolean get() = !showUncertain && result.filtered.isBlank && !result.full.isBlank
+    }
 
     /** Opening failed, or [error] stopped the run. [name] of the PDF, when known. */
     data class Failed(val error: PdfError, val name: String?) : OcrState

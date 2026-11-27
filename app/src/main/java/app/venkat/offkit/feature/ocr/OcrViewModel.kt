@@ -211,15 +211,19 @@ class OcrViewModel internal constructor(
     /** Reads [range] of [doc]; [onPage] with the position in the run before each page. */
     private suspend fun extract(doc: ReaderDocument, range: IntRange, onPage: (Int) -> Unit): RunOutcome {
         val pages = ArrayList<String>()
+        val fullPages = ArrayList<String>()
         val numbers = ArrayList<Int>()
         var failed = 0
         var leftOut = false
+        var anyUncertain = false
         var total = 0L
         var lastError: PdfError? = null
+        fun result(cutShort: Boolean) = OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages)
         for ((index, page) in range.withIndex()) {
             currentCoroutineContext().ensureActive()
             onPage(index)
             var text: String? = null
+            var full: String? = null
             var cut = false
             when (val r = reader.text(doc, page)) {
                 is ReaderText.Ok -> {
@@ -238,6 +242,8 @@ class OcrViewModel internal constructor(
                 when (val o = reader.ocr(doc, page)) {
                     is ReaderOcr.Ok -> {
                         text = o.text
+                        // Equal texts share one String, so a page with nothing left out is held once.
+                        full = if (o.fullText == o.text) o.text else o.fullText
                         cut = o.truncated
                     }
                     is ReaderOcr.Err -> {
@@ -250,6 +256,7 @@ class OcrViewModel internal constructor(
                         lastError = e
                         failed++
                         pages += ""
+                        fullPages += ""
                         numbers += page + 1
                         continue
                     }
@@ -257,18 +264,30 @@ class OcrViewModel internal constructor(
             }
             lastError = null
             leftOut = leftOut || cut
+            // The text layer has one text; the full variant is never shorter than the filtered one.
+            val whole = full ?: text
+            // The cap counts the full variant, the larger one, so neither view can exceed it.
             val room = ExtractLimits.MAX_TOTAL_CHARS - total
-            if (text.length > room) {
-                val kept = capText(text, room.toInt())
-                pages += kept
+            if (whole.length > room || text.length > room) {
+                val keptFull = capText(whole, room.toInt())
+                val kept = if (whole === text) keptFull else capText(text, room.toInt())
+                if (add(pages, fullPages, kept, keptFull)) anyUncertain = true
                 numbers += page + 1
-                return RunOutcome.Finished(OcrResult(pages, numbers, failed, textLeftOut = true))
+                return RunOutcome.Finished(result(cutShort = true))
             }
-            total += text.length
-            pages += text
+            total += whole.length
+            if (add(pages, fullPages, text, whole)) anyUncertain = true
             numbers += page + 1
         }
-        return RunOutcome.Finished(OcrResult(pages, numbers, failed, leftOut))
+        return RunOutcome.Finished(result(leftOut))
+    }
+
+    /** Adds one page to both variants; equal texts go in as one String. True when the two differ. */
+    private fun add(pages: MutableList<String>, fullPages: MutableList<String>, text: String, full: String): Boolean {
+        val differs = full !== text && full != text
+        pages += text
+        fullPages += if (differs) full else text
+        return differs
     }
 
     /** Stops the run at once (the engine call is cancelled) and returns to Ready; partial text is dropped. */
@@ -298,14 +317,26 @@ class OcrViewModel internal constructor(
         _state.value = OcrState.Empty
     }
 
-    /** Copies the text to the clipboard. */
+    /**
+     * Turns "Show uncertain text" on or off. Only picks which of the two texts already held is shown
+     * and exported: no recognition runs again and nothing is copied. Ignored unless Done, while
+     * saving or sharing, or when the result has no uncertain text.
+     */
+    fun setShowUncertain(show: Boolean) {
+        val s = _state.value as? OcrState.Done ?: return
+        if (_busy.value != null || !s.result.hasUncertain) return
+        _state.value = s.copy(showUncertain = show)
+    }
+
+    /** Copies the text on screen to the clipboard. */
     fun copy() {
         val s = _state.value as? OcrState.Done ?: return
-        if (s.result.isBlank) return
-        val outcome = if (s.result.joinedLength > TextExport.MAX_INLINE_CHARS) {
+        val text = s.shown
+        if (text.isBlank) return
+        val outcome = if (text.joinedLength > TextExport.MAX_INLINE_CHARS) {
             CopyOutcome.TooLarge
         } else {
-            TextExport.copy(getApplication(), TextExport.joinPages(s.result.pages))
+            TextExport.copy(getApplication(), TextExport.joinPages(text.pages))
         }
         when (outcome) {
             CopyOutcome.Copied -> {
@@ -323,11 +354,11 @@ class OcrViewModel internal constructor(
     /** Writes the text as a Word document to [dest] (from the system create-document picker). */
     fun saveDocx(dest: Uri) {
         val s = _state.value as? OcrState.Done ?: return
-        if (s.result.isBlank || _busy.value != null) return
+        if (s.shown.isBlank || _busy.value != null) return
         _busy.value = OcrBusy.SAVING
         exportJob = viewModelScope.launch {
             try {
-                val r = TextExport.saveDocx(getApplication(), s.result.pages, dest)
+                val r = TextExport.saveDocx(getApplication(), s.shown.pages, dest)
                 if (r.isSuccess) {
                     markExported(s)
                     _messages.trySend(OcrMessage.SAVED)
@@ -343,12 +374,13 @@ class OcrViewModel internal constructor(
     /** Prepares a share of the text; the chooser arrives on [shareIntents]. */
     fun share() {
         val s = _state.value as? OcrState.Done ?: return
-        if (s.result.isBlank || _busy.value != null) return
+        if (s.shown.isBlank || _busy.value != null) return
         _busy.value = OcrBusy.SHARING
         exportJob = viewModelScope.launch {
             try {
-                val intent = TextExport.prepareShare(getApplication(), s.result.pages, s.name)
+                val intent = TextExport.prepareShare(getApplication(), s.shown.pages, s.name)
                 markExported(s)
+                sharedView = s.showUncertain
                 _shareIntents.trySend(intent)
             } catch (e: CancellationException) {
                 throw e
@@ -360,15 +392,30 @@ class OcrViewModel internal constructor(
         }
     }
 
-    /** The share could not be started (no app can take it). */
+    /** The share could not be started (no app can take it): the view that was being shared is not exported. */
     fun shareFailed() {
         val s = _state.value as? OcrState.Done ?: return
-        _state.value = s.copy(exported = false)
+        val view = sharedView ?: s.showUncertain
+        sharedView = null
+        _state.value = withExported(s, view, false)
     }
 
+    /** The view ([OcrState.Done.showUncertain]) of the last share handed to the screen. */
+    private var sharedView: Boolean? = null
+
+    /**
+     * [s] (the state when the export started) was exported: marks the view it showed then, even if
+     * the switch moved since (saving takes a while and the switch is disabled meanwhile anyway).
+     */
     private fun markExported(s: OcrState.Done) {
         val now = _state.value as? OcrState.Done ?: return
-        if (now.result === s.result) _state.value = now.copy(exported = true)
+        if (now.result === s.result) _state.value = withExported(now, s.showUncertain, true)
+    }
+
+    private fun withExported(s: OcrState.Done, full: Boolean, value: Boolean): OcrState.Done = when {
+        !s.result.hasUncertain -> s.copy(exportedFiltered = value, exportedFull = value)
+        full -> s.copy(exportedFull = value)
+        else -> s.copy(exportedFiltered = value)
     }
 
     /** Stops opening and running; discards a locked copy; closes an owned document, detaches a borrowed one. */
