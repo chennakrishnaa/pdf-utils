@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -102,6 +103,7 @@ fun OcrScreen(
     val state by vm.state.collectAsState()
     val busy by vm.busy.collectAsState()
     val context = LocalContext.current
+    val res = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
     var askDiscard by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -118,12 +120,12 @@ fun OcrScreen(
     LaunchedEffect(vm) {
         vm.messages.collect { message ->
             val text = when (message) {
-                OcrMessage.COPIED -> if (Build.VERSION.SDK_INT >= 33) null else context.getString(R.string.reader_copied)
-                OcrMessage.COPY_TOO_LARGE -> context.getString(R.string.ocr_copy_too_large)
-                OcrMessage.COPY_FAILED -> context.getString(R.string.reader_copy_failed)
-                OcrMessage.SAVED -> context.getString(R.string.ocr_saved)
-                OcrMessage.SAVE_FAILED -> context.getString(R.string.ocr_save_failed)
-                OcrMessage.SHARE_FAILED -> context.getString(R.string.ocr_share_failed)
+                OcrMessage.COPIED -> if (Build.VERSION.SDK_INT >= 33) null else res.getString(R.string.reader_copied)
+                OcrMessage.COPY_TOO_LARGE -> res.getString(R.string.ocr_copy_too_large)
+                OcrMessage.COPY_FAILED -> res.getString(R.string.reader_copy_failed)
+                OcrMessage.SAVED -> res.getString(R.string.ocr_saved)
+                OcrMessage.SAVE_FAILED -> res.getString(R.string.ocr_save_failed)
+                OcrMessage.SHARE_FAILED -> res.getString(R.string.ocr_share_failed)
             }
             if (text != null) {
                 snackbar.currentSnackbarData?.dismiss()
