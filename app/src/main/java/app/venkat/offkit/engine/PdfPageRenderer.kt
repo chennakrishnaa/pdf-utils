@@ -74,9 +74,19 @@ interface PdfPageRenderer {
      * text past [OcrLimits.MAX_UNITS] UTF-16 units (each text on its own) is dropped (never inside
      * a surrogate pair) and the result is `truncated`. On any `Err`, [out] does not exist.
      *
+     * [engine] picks the recogniser and its confidence rule ([OcrEngineKind]); the default is
+     * Tesseract.
+     *
      * The default (renderers without OCR) is `Err(Io(UnsupportedOperationException))`.
      */
-    fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl = JobControl.None): PdfOcrText {
+    fun ocrPage(
+        pdf: File,
+        page: Int,
+        out: File,
+        password: String?,
+        job: JobControl = JobControl.None,
+        engine: OcrEngineKind = OcrEngineKind.TESSERACT,
+    ): PdfOcrText {
         out.delete()
         return PdfOcrText.Err(PdfError.Io(UnsupportedOperationException("no ocr")))
     }
@@ -236,6 +246,26 @@ sealed interface PdfOcrText {
 
     /** `out` does not exist. */
     data class Err(val error: PdfError) : PdfOcrText
+}
+
+/**
+ * The recogniser [PdfPageRenderer.ocrPage] uses. [wireName] is its stable name in the request
+ * bundle (never the enum name, so a rename cannot change the wire).
+ *
+ * - [TESSERACT]: Tesseract, words with their own confidence
+ *   ([app.venkat.offkit.engine.ocr.OcrConfidenceFilter]). The default ("Standard" in the UI).
+ * - [PADDLE]: PaddleOCR, every word carrying its line's score
+ *   ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter]). "Enhanced (experimental)" in the UI.
+ */
+enum class OcrEngineKind(val wireName: String) {
+    TESSERACT("tesseract"),
+    PADDLE("paddle"),
+    ;
+
+    companion object {
+        /** The kind named [name] on the wire, or null for an unknown name. */
+        fun fromWire(name: String): OcrEngineKind? = entries.firstOrNull { it.wireName == name }
+    }
 }
 
 /** Bounds of [PdfPageRenderer.ocrPage], enforced on both sides of the process boundary. */

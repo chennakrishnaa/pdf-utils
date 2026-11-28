@@ -11,8 +11,9 @@ import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.RenderLimits
 import app.venkat.offkit.engine.ScanMemo
 import app.venkat.offkit.engine.isOutOfMemoryFailure
-import app.venkat.offkit.engine.ocr.OcrConfidenceFilter
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.ocr.OcrRecognizer
+import app.venkat.offkit.engine.ocr.ocrTextRuleFor
 import com.artifex.mupdf.fitz.ColorSpace
 import com.artifex.mupdf.fitz.Cookie
 import com.artifex.mupdf.fitz.DrawDevice
@@ -39,28 +40,41 @@ import kotlin.math.sqrt
  * [OcrLimits.MAX_SIDE]), with a [Cookie] that a watcher thread aborts on cancel. The document,
  * page and pixmap are freed before recognition, so MuPDF's memory and Tesseract's do not add up.
  *
- * Recognition: [recognizer] on the packed gray bytes gives words with confidences; from them
- * [OcrConfidenceFilter] builds the full text and the filtered text (low-confidence words left
- * out). Each is cleaned with [OcrLimits.clean] (XML 1.0 characters only, '\n' line ends, cut at
+ * Recognition: the recogniser of the request's [OcrEngineKind] ([recognizers], asked inside the
+ * op's error handling, so a provider or recogniser that throws is an `Err`, never a crash) on the
+ * packed gray bytes gives words with confidences; from them that kind's rule ([ocrTextRuleFor]:
+ * [app.venkat.offkit.engine.ocr.OcrConfidenceFilter] for Tesseract,
+ * [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter] for Paddle) builds the full text and the
+ * filtered text (low-confidence words or lines left out). Each is cleaned with [OcrLimits.clean] (XML 1.0 characters only, '\n' line ends, cut at
  * [maxUnits]) and [out] receives, as UTF-8, the filtered text followed by the full text
  * ([OcrLimits.readTexts]). The filtered text's words are a subsequence of the full text's, so it
  * is never the longer one.
  *
  * Cancellation: polled before opening, before the render, during it (cookie), before and after
- * recognition (the recogniser also stops early when it can). With no [recognizer] the op answers
- * `Err(Io(UnsupportedOperationException))` before opening the file. On any non-Ok outcome [out]
- * is deleted.
+ * recognition (the recogniser also stops early when it can). With no recogniser for the kind the
+ * op answers `Err(Io(UnsupportedOperationException))` before opening the file. On any non-Ok
+ * outcome [out] is deleted.
  */
 class OcrPageOp(
-    private val recognizer: OcrRecognizer?,
+    private val recognizers: (OcrEngineKind) -> OcrRecognizer?,
     private val maxUnits: Int = OcrLimits.MAX_UNITS,
 ) {
-    fun run(pdf: File, page: Int, out: File, job: JobControl, password: String? = null): PdfOcrText {
+    /** One [recognizer] for every kind (tests). */
+    constructor(recognizer: OcrRecognizer?, maxUnits: Int = OcrLimits.MAX_UNITS) : this({ _: OcrEngineKind -> recognizer }, maxUnits)
+
+    fun run(
+        pdf: File,
+        page: Int,
+        out: File,
+        job: JobControl,
+        password: String? = null,
+        engine: OcrEngineKind = OcrEngineKind.TESSERACT,
+    ): PdfOcrText {
         val result = try {
             out.delete()
             EngineStack.run {
                 try {
-                    ocr(pdf, page, out, job, password)
+                    ocr(pdf, page, out, job, password, engine)
                 } catch (e: PdfInputException) {
                     PdfOcrText.Err(e.error)
                 }
@@ -74,8 +88,8 @@ class OcrPageOp(
         return result
     }
 
-    private fun ocr(pdf: File, index: Int, out: File, job: JobControl, password: String?): PdfOcrText {
-        val recognizer = recognizer ?: return PdfOcrText.Err(PdfError.Io(UnsupportedOperationException("no ocr")))
+    private fun ocr(pdf: File, index: Int, out: File, job: JobControl, password: String?, engine: OcrEngineKind): PdfOcrText {
+        val recognizer = recognizers(engine) ?: return PdfOcrText.Err(PdfError.Io(UnsupportedOperationException("no ocr")))
         if (index < 0) return invalid("page $index < 0")
         if (job.isCancelled()) return PdfOcrText.Err(PdfError.Cancelled)
         val image = render(pdf, index, job, password) ?: return PdfOcrText.Err(PdfError.Cancelled)
@@ -85,8 +99,9 @@ class OcrPageOp(
         val lines = recognizer.recognize(image.bytes, image.width, image.height, image.dpi, job)
         if (job.isCancelled()) return PdfOcrText.Err(PdfError.Cancelled)
         // The last line's '\n' is dropped first, so it never counts as text past the cap.
-        val (full, fullCut) = OcrLimits.clean(OcrConfidenceFilter.fullText(lines).trimEnd('\n'), maxUnits)
-        val (filtered, filteredCut) = OcrLimits.clean(OcrConfidenceFilter.filteredText(lines).trimEnd('\n'), maxUnits)
+        val rule = ocrTextRuleFor(engine)
+        val (full, fullCut) = OcrLimits.clean(rule.fullText(lines).trimEnd('\n'), maxUnits)
+        val (filtered, filteredCut) = OcrLimits.clean(rule.filteredText(lines).trimEnd('\n'), maxUnits)
         out.writeText(filtered + full, Charsets.UTF_8)
         return PdfOcrText.Ok(filtered.length, full.length, filteredCut || fullCut)
     }

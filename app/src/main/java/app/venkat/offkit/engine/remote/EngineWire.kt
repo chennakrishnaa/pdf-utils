@@ -6,6 +6,7 @@ import app.venkat.offkit.core.ImagePreparer
 import app.venkat.offkit.core.PreparedImage
 import app.venkat.offkit.engine.CompressionLevel
 import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.PageSize
 import app.venkat.offkit.engine.PdfEngine
@@ -98,9 +99,15 @@ sealed interface EngineRequest {
      * [PdfPageRenderer.ocrPage] of [page] of [pdf] into [out] (two UTF-8 texts); the reply is
      * [EngineWire.encodeOcr].
      */
-    data class OcrPage(val pdf: String, val page: Int, override val out: String, val password: String? = null) : EngineRequest {
+    data class OcrPage(
+        val pdf: String,
+        val page: Int,
+        override val out: String,
+        val password: String? = null,
+        val engine: OcrEngineKind = OcrEngineKind.TESSERACT,
+    ) : EngineRequest {
         override val paths get() = listOf(pdf, out)
-        override fun toString() = "OcrPage(pdf=$pdf, page=$page, out=$out, password=${redacted(password)})"
+        override fun toString() = "OcrPage(pdf=$pdf, page=$page, out=$out, password=${redacted(password)}, engine=${engine.wireName})"
     }
 
     /**
@@ -140,7 +147,7 @@ internal fun EngineRequest.execute(
     is EngineRequest.PageInfo -> renderer().pageInfo(File(pdf), password, job)
     is EngineRequest.RenderPage -> renderer().renderPage(File(pdf), request, File(out), password, job)
     is EngineRequest.PageText -> renderer().pageText(File(pdf), page, File(out), password, job)
-    is EngineRequest.OcrPage -> renderer().ocrPage(File(pdf), page, File(out), password, job)
+    is EngineRequest.OcrPage -> renderer().ocrPage(File(pdf), page, File(out), password, job, this.engine)
     is EngineRequest.DecryptCopy -> renderer().decryptCopy(File(pdf), File(out), password, job)
     else -> execute(engine(), job)
 }
@@ -186,6 +193,7 @@ object EngineWire {
     private const val HEIGHT = "height"
     private const val SIZES = "sizes"
     private const val PASSWORD = "password"
+    private const val OCR_ENGINE = "ocrEngine"
     private const val FLAGS = "flags"
     private const val FLAG_ENCRYPTED = 1
     private const val FLAG_NO_PRINT = 2
@@ -268,6 +276,7 @@ object EngineWire {
                 putString(PDF, r.pdf)
                 putString(OUT, r.out)
                 putInt(PAGE, r.page)
+                putString(OCR_ENGINE, r.engine.wireName)
                 r.password?.let { putString(PASSWORD, it) }
             }
             is EngineRequest.DecryptCopy -> {
@@ -331,7 +340,11 @@ object EngineWire {
             "ocrPage" -> {
                 val page = int(PAGE)
                 require(page >= 0) { "bad page $page" }
-                EngineRequest.OcrPage(str(PDF), page, str(OUT), password())
+                // A request without the field (an older client) is Tesseract; an unknown name is malformed.
+                val engine = b.getString(OCR_ENGINE)?.let { name ->
+                    requireNotNull(OcrEngineKind.fromWire(name)) { "unknown OCR engine" }
+                } ?: OcrEngineKind.TESSERACT
+                EngineRequest.OcrPage(str(PDF), page, str(OUT), password(), engine)
             }
             "decryptCopy" -> EngineRequest.DecryptCopy(str(PDF), str(OUT), password())
             "renderPage" -> {

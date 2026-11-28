@@ -1052,7 +1052,7 @@ class RemoteEngineTest {
     private fun rogueOcr(units: Int, bytes: ByteArray?, fullUnits: Int = 0) = object : PdfPageRenderer {
         override fun pageInfo(pdf: File, job: JobControl) = PdfPageInfo.Ok(listOf(PageDims(1f, 1f)))
         override fun renderPage(pdf: File, request: RenderRequest, out: File, job: JobControl): PdfRender = error("unused")
-        override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): app.venkat.offkit.engine.PdfOcrText {
+        override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: app.venkat.offkit.engine.OcrEngineKind): app.venkat.offkit.engine.PdfOcrText {
             if (bytes != null) out.writeBytes(bytes)
             return app.venkat.offkit.engine.PdfOcrText.Ok(units, fullUnits, false)
         }

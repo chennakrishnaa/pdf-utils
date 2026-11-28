@@ -14,6 +14,7 @@ import app.venkat.offkit.engine.PdfEstimate
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
@@ -255,8 +256,16 @@ class RemoteEngine(
      * (no BOM, no character [OcrLimits.isAllowed] refuses) that splits into the filtered text of
      * `units` and the full text of `fullUnits` UTF-16 units (`units <= fullUnits <=`
      * [OcrLimits.MAX_UNITS]), as [OcrLimits.readTexts] checks; else `Err(Io)`. [out] is deleted on every `Err`.
+     * [engine] travels in the request ([EngineRequest.OcrPage.engine]).
      */
-    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText {
+    override fun ocrPage(
+        pdf: File,
+        page: Int,
+        out: File,
+        password: String?,
+        job: JobControl,
+        engine: OcrEngineKind,
+    ): PdfOcrText {
         if (page < 0) {
             out.delete()
             return PdfOcrText.Err(PdfError.Io(IllegalArgumentException("page $page < 0")))
@@ -265,7 +274,7 @@ class RemoteEngine(
             out.delete()
             return PdfOcrText.Err(it)
         }
-        val result = when (val r = call(EngineRequest.OcrPage(pdf.path, page, out.path, password), job)) {
+        val result = when (val r = call(EngineRequest.OcrPage(pdf.path, page, out.path, password, engine), job)) {
             is Reply.Done -> when (val d = EngineWire.decodeOcr(r.bundle)) {
                 is PdfOcrText.Ok ->
                     if (OcrLimits.readTexts(out, d.units, d.fullUnits) != null) d

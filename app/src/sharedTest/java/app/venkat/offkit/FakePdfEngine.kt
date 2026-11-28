@@ -13,6 +13,7 @@ import app.venkat.offkit.engine.PdfEstimate
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.PageText
@@ -253,6 +254,15 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
     /** Every [ocrPage] call as (pdf, page, out), in order. */
     val ocrCalls: MutableList<Triple<File, Int, File>> = CopyOnWriteArrayList()
 
+    /** The engine kind of every [ocrPage] call, in the order of [ocrCalls]. */
+    val ocrEngines: MutableList<OcrEngineKind> = CopyOnWriteArrayList()
+
+    /**
+     * Engine kinds whose [ocrPage] fails every page with `Err(Io(UnsupportedOperationException))`,
+     * as the engine does for a recogniser that is not built (default: Paddle, as in the app today).
+     */
+    val ocrUnsupported: MutableSet<OcrEngineKind> = ConcurrentHashMap.newKeySet<OcrEngineKind>().apply { add(OcrEngineKind.PADDLE) }
+
     /** Canned [ocrPage] text per page index; a page without an entry has no text (`Ok(0, 0, false)`). */
     val ocrTexts: MutableMap<Int, String> = ConcurrentHashMap()
 
@@ -279,13 +289,14 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
     @Volatile
     var beforeOcr: (Int) -> Unit = {}
 
-    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText {
+    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: OcrEngineKind): PdfOcrText {
         fun fail(e: PdfError): PdfOcrText {
             out.delete()
             return PdfOcrText.Err(e)
         }
         passwordError(password)?.let { return fail(it) }
         ocrCalls += Triple(pdf, page, out)
+        ocrEngines += engine
         readerError?.let { return fail(it) }
         if (job.isCancelled()) return fail(PdfError.Cancelled)
         if (page !in readerPages.indices) return fail(PdfError.Io(IllegalArgumentException("page $page out of range")))
@@ -296,6 +307,7 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
         }
         beforeOcr(page)
         if (job.isCancelled()) return fail(PdfError.Cancelled)
+        if (engine in ocrUnsupported) return fail(PdfError.Io(UnsupportedOperationException("${engine.wireName} recogniser not built")))
         ocrErrors[page]?.let { return fail(it) }
         val text = ocrTexts[page] ?: ""
         val full = ocrFullTexts[page] ?: text

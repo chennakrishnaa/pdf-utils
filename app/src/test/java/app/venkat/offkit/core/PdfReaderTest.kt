@@ -529,7 +529,7 @@ class PdfReaderTest {
         val doc = openOk()
         for (bytes in listOf("abc".toByteArray(), byteArrayOf(0x61, 0x00, 0x62), byteArrayOf(0xC3.toByte()), "abcde".toByteArray())) {
             (app as PdfUtilApp).engine = object : PdfEngine by fake, PdfPageRenderer by fake {
-                override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfOcrText {
+                override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: app.venkat.offkit.engine.OcrEngineKind): PdfOcrText {
                     out.writeBytes(bytes)
                     return PdfOcrText.Ok(2, 2, false)
                 }
