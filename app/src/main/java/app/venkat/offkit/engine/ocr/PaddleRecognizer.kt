@@ -14,7 +14,7 @@ import java.nio.channels.FileChannel
 /**
  * The Enhanced engine: [PaddlePipeline] (PP-OCRv5 mobile detection + English recognition) on ONNX
  * Runtime. Only the `:engine` process creates one ([ocrRecognizerFor]); the UI process never
- * loads ONNX Runtime (no `ai.onnxruntime` name outside `engine/`, `scripts/verify.sh` checks
+ * loads ONNX Runtime (only `engine/ocr/paddle/OrtInference.kt` names its package; `scripts/verify.sh` checks
  * this). Only raw gray pixels reach it.
  *
  * Lazy: the first call memory-maps the two models from the APK (`assets/paddle/`, stored

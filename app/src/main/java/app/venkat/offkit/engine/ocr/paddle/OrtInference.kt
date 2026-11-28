@@ -12,7 +12,7 @@ import java.nio.FloatBuffer
 
 /**
  * [PaddleInference] over one ONNX Runtime session. This file is the only one that imports
- * `ai.onnxruntime` (`scripts/verify.sh` checks that nothing outside `engine/` names it), and it
+ * `ai.onnxruntime` (`scripts/verify.sh` checks that no other file under `src/main` names it), and it
  * runs only in the `:engine` process: [OrtPaddleModels.open] is called by
  * [app.venkat.offkit.engine.ocr.PaddleRecognizer] on the first Enhanced OCR request.
  *

@@ -6,7 +6,10 @@
 #   - the bundled OCR model assets/tessdata/eng.traineddata with its expected SHA-256,
 #   - the Enhanced OCR models and dictionary in assets/paddle/ with their expected SHA-256s,
 #     ONNX Runtime's libraries for exactly arm64-v8a and x86_64, and exactly the app's own
-#     components in the merged manifest (none from ONNX Runtime).
+#     components in the merged manifest (none from ONNX Runtime),
+#   - no telemetry class in any dex and no Microsoft telemetry endpoint in libonnxruntime.so.
+# Before building: the pinned ONNX Runtime AAR in app/libs/ (no Maven one), and the package-name
+# guards (MuPDF, Tesseract, ONNX Runtime only where allowed under app/src/main).
 set -euo pipefail
 
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
@@ -39,9 +42,11 @@ fail() {
     exit 1
 }
 
-for tool in "$AAPT2" "$APKANALYZER"; do
+DEXDUMP="$ANDROID_HOME/build-tools/36.0.0/dexdump"
+for tool in "$AAPT2" "$APKANALYZER" "$DEXDUMP"; do
     [[ -x "$tool" ]] || fail "required tool not found: $tool"
 done
+command -v strings >/dev/null || fail "strings (binutils) is required to read the native libraries"
 command -v python3 >/dev/null || fail "python3 is required to parse the manifest"
 command -v unzip >/dev/null || fail "unzip is required to list APK entries"
 
@@ -57,36 +62,49 @@ if grep -nE 'com\.microsoft\.onnxruntime:onnxruntime-android|name = "onnxruntime
 fi
 echo "==> ONNX Runtime AAR is $ORT_AAR, SHA-256 $ORT_AAR_SHA256"
 
-# MuPDF is used only by the engine (which runs in the :engine process): no source outside engine/
-# may import it.
-MUPDF_IMPORTS="$(grep -rlE '^import com\.artifex\.mupdf' "$ROOT/app/src/main/java" | grep -v '/app/venkat/offkit/engine/' || true)"
-[[ -z "$MUPDF_IMPORTS" ]] || fail "com.artifex.mupdf imported outside engine/: $MUPDF_IMPORTS"
-echo "==> No com.artifex.mupdf import outside engine/"
+# Native libraries load only in the :engine process. The guards below search every file under
+# app/src/main except the licence/privacy texts in assets/, for the package name anywhere in a line
+# (import, fully qualified use, string, comment), not only on import lines.
+# main_refs PATTERN: files under app/src/main (relative to the repo) naming PATTERN.
+main_refs() {
+    grep -rlE "$1" "$ROOT/app/src/main" --exclude-dir=assets | sed "s|^$ROOT/||" | LC_ALL=C sort || true
+}
 
-# Tesseract / Leptonica (OCR) likewise load only in the :engine process: no source outside engine/
-# may name them (import or fully qualified).
-TESS_REFS="$(grep -rlE 'com\.googlecode\.(tesseract|leptonica)' "$ROOT/app/src/main/java" | grep -v '/app/venkat/offkit/engine/' || true)"
-[[ -z "$TESS_REFS" ]] || fail "com.googlecode.tesseract / leptonica used outside engine/: $TESS_REFS"
-echo "==> No com.googlecode.tesseract / com.googlecode.leptonica use outside engine/"
+# MuPDF: no file outside engine/ may name it.
+MUPDF_REFS="$(main_refs 'com\.artifex\.mupdf' | grep -v '^app/src/main/java/app/venkat/offkit/engine/' || true)"
+[[ -z "$MUPDF_REFS" ]] || fail "com.artifex.mupdf named outside engine/: $MUPDF_REFS"
+echo "==> No com.artifex.mupdf name outside engine/"
+
+# Tesseract / Leptonica (OCR): no file outside engine/ may name them.
+TESS_REFS="$(main_refs 'com\.googlecode\.(tesseract|leptonica)' | grep -v '^app/src/main/java/app/venkat/offkit/engine/' || true)"
+[[ -z "$TESS_REFS" ]] || fail "com.googlecode.tesseract / leptonica named outside engine/: $TESS_REFS"
+echo "==> No com.googlecode.tesseract / com.googlecode.leptonica name outside engine/"
 grep -qF "$OCR_MODEL_SHA256" "$ROOT/app/src/main/java/app/venkat/offkit/engine/ocr/OcrModel.kt" \
     || fail "OCR model hash in verify.sh and engine/ocr/OcrModel.kt differ"
 
-# ONNX Runtime (Enhanced OCR) likewise loads only in the :engine process: no source outside engine/
-# may name it, and exactly one source file (engine/ocr/paddle/OrtInference.kt) imports it.
-ORT_REFS="$(grep -rlE 'ai\.onnxruntime' "$ROOT/app/src/main/java" | grep -v '/app/venkat/offkit/engine/' || true)"
-[[ -z "$ORT_REFS" ]] || fail "ai.onnxruntime used outside engine/: $ORT_REFS"
-ORT_IMPORTS="$(grep -rlE '^import ai\.onnxruntime' "$ROOT/app/src/main/java" | sed "s|^$ROOT/||" || true)"
-[[ "$ORT_IMPORTS" == "app/src/main/java/app/venkat/offkit/engine/ocr/paddle/OrtInference.kt" ]] \
-    || fail "ai.onnxruntime must be imported only by engine/ocr/paddle/OrtInference.kt (found: ${ORT_IMPORTS:-none})"
-echo "==> ai.onnxruntime imported only by engine/ocr/paddle/OrtInference.kt"
+# ONNX Runtime (Enhanced OCR): exactly one file, engine/ocr/paddle/OrtInference.kt, names its
+# package; and nothing outside engine/ names the classes that load it.
+ORT_FILE="app/src/main/java/app/venkat/offkit/engine/ocr/paddle/OrtInference.kt"
+ORT_REFS="$(main_refs 'ai\.onnxruntime')"
+[[ "$ORT_REFS" == "$ORT_FILE" ]] \
+    || fail "ai.onnxruntime must be named only by $ORT_FILE (found: $(tr '\n' ' ' <<<"${ORT_REFS:-none}"))"
+PADDLE_REFS="$(main_refs 'PaddleRecognizer|OrtPaddleModels|OrtInference|engine\.ocr\.paddle' | grep -v '^app/src/main/java/app/venkat/offkit/engine/' || true)"
+[[ -z "$PADDLE_REFS" ]] || fail "the Enhanced OCR engine is named outside engine/: $PADDLE_REFS"
+echo "==> ai.onnxruntime named only by $ORT_FILE; Enhanced engine classes only in engine/"
 for entry in "${PADDLE_ASSETS[@]}"; do
     grep -qF "${entry#* }" "$ROOT/app/src/test/resources/paddle/README.md" \
         || fail "hash of ${entry% *} in verify.sh and app/src/test/resources/paddle/README.md differ"
 done
 
-echo "==> ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug"
-./gradlew --console=plain assembleDebug assembleRelease testDebugUnitTest lintDebug \
-    || fail "gradle build/test/lint failed"
+# VERIFY_APKS_ONLY=1 skips the build and checks the APKs already in app/build/outputs (for trying a
+# check quickly); it never prints VERIFY OK, because nothing was built or tested.
+if [[ "${VERIFY_APKS_ONLY:-}" == 1 ]]; then
+    echo "==> VERIFY_APKS_ONLY=1: build, tests and lint skipped"
+else
+    echo "==> ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug"
+    ./gradlew --console=plain assembleDebug assembleRelease testDebugUnitTest lintDebug \
+        || fail "gradle build/test/lint failed"
+fi
 
 # Reads a manifest XML on stdin; prints one fully-qualified name per exported component.
 list_exported() {
@@ -199,6 +217,31 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
     [[ "$(grep -cE '^lib/[^/]+/libonnxruntime(4j_jni)?\.so$' <<<"$entries")" == 4 ]] \
         || fail "$label APK: ONNX Runtime libraries for other ABIs: $(grep -E 'libonnxruntime' <<<"$entries" | tr '\n' ' ')"
 
+    # 3b. No telemetry code (PD-1): no class in any dex whose name contains "telemetry" (any case),
+    # and ONNX Runtime's native libraries hold no Microsoft telemetry endpoint.
+    local tmp dex classes ort_classes tele
+    tmp="$(mktemp -d)"
+    unzip -q -o "$apk" 'classes*.dex' -d "$tmp" || { rm -rf "$tmp"; fail "$label: cannot extract dex files"; }
+    classes=""
+    for dex in "$tmp"/classes*.dex; do
+        classes+="$("$DEXDUMP" "$dex" | sed -n "s/^  Class descriptor  : 'L\(.*\);'$/\1/p")"$'\n' \
+            || { rm -rf "$tmp"; fail "$label: dexdump failed on $(basename "$dex")"; }
+    done
+    ort_classes="$(grep -c '^ai/onnxruntime/' <<<"$classes" || true)"
+    echo "--- dex ($label): $(grep -c . <<<"$classes") classes, $ort_classes in ai/onnxruntime/"
+    [[ "$ort_classes" -gt 0 ]] || { rm -rf "$tmp"; fail "$label: no ai/onnxruntime class found in the dex (is the check reading the right files?)"; }
+    tele="$(grep -iE 'telemetry|TelemetryInitializer' <<<"$classes" || true)"
+    [[ -z "$tele" ]] || { rm -rf "$tmp"; fail "$label APK has telemetry classes: $(tr '\n' ' ' <<<"$tele")"; }
+    for abi in arm64-v8a x86_64; do
+        unzip -p "$apk" "lib/$abi/libonnxruntime.so" >"$tmp/libonnxruntime.so" \
+            || { rm -rf "$tmp"; fail "$label: cannot read lib/$abi/libonnxruntime.so"; }
+        if strings -a "$tmp/libonnxruntime.so" | grep -qiE 'events\.data\.microsoft\.com|OneCollector'; then
+            rm -rf "$tmp"; fail "$label APK: lib/$abi/libonnxruntime.so contains a Microsoft telemetry endpoint"
+        fi
+    done
+    rm -rf "$tmp"
+    echo "--- no telemetry class in the dex, no telemetry endpoint in libonnxruntime.so ($label)"
+
     # 4. The OCR model.
     local model_sha
     model_sha="$(unzip -p "$apk" assets/tessdata/eng.traineddata | sha256sum | cut -d' ' -f1)" \
@@ -232,4 +275,8 @@ print(json.load(open(sys.argv[1]))["elements"][0]["outputFile"])
 ' "$RELEASE_DIR/output-metadata.json")" || fail "cannot read $RELEASE_DIR/output-metadata.json"
 check_apk release "$RELEASE_DIR/$RELEASE_APK_NAME"
 
+if [[ "${VERIFY_APKS_ONLY:-}" == 1 ]]; then
+    echo "APK CHECKS OK (VERIFY_APKS_ONLY=1: not a full verify)"
+    exit 0
+fi
 echo "VERIFY OK"
