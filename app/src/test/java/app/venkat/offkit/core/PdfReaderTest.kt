@@ -1,5 +1,6 @@
 package app.venkat.offkit.core
 
+import app.venkat.offkit.engine.OcrEngineKind
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
@@ -548,6 +549,22 @@ class PdfReaderTest {
         val r = runBlocking { kotlinx.coroutines.withTimeoutOrNull(300) { reader.ocr(doc, 0) } }
         assertEquals(null, r)
         assertTrue((System.nanoTime() - t0) / 1_000_000 < 5_000)
+        assertEquals(listOf(doc.file), doc.dir.listFiles()!!.toList())
+    }
+
+    @Test
+    fun ocrPassesTheEngineKind() {
+        val doc = openOk()
+        fake.ocrTexts[0] = "zero"
+        assertEquals(ReaderOcr.Ok("zero", "zero", false), runBlocking { reader.ocr(doc, 0) })
+        val paddle = runBlocking { reader.ocr(doc, 0, OcrEngineKind.PADDLE) }
+        assertTrue("$paddle", paddle is ReaderOcr.Err && paddle.error is PdfError.Io)
+        fake.ocrUnsupported.clear()
+        assertEquals(ReaderOcr.Ok("zero", "zero", false), runBlocking { reader.ocr(doc, 0, OcrEngineKind.PADDLE) })
+        assertEquals(
+            listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE, OcrEngineKind.PADDLE),
+            fake.ocrEngines,
+        )
         assertEquals(listOf(doc.file), doc.dir.listFiles()!!.toList())
     }
 }

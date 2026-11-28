@@ -1,5 +1,7 @@
 package app.venkat.offkit.reader
 
+import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_ENHANCED
 import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.setContent
@@ -191,6 +193,17 @@ class ReaderExtractTextTest {
         assertEquals("no second copy on disk", listOf(doc.dir), readerDirs())
         // Taken once: nothing is left in the holder.
         assertNull(ViewModelProvider(rule.activity)[ToolHandoffs::class.java].takeDocument())
+    }
+
+    @Test
+    fun theEngineCanBeChosenOnTheReadersDocumentBeforeTheRun() {
+        openReader("report.pdf")
+        val vm = extractTextFromMenu()
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        assertTrue("still Ready: nothing ran", vm.state.value is OcrState.Ready)
+        assertTrue(fake.ocrCalls.isEmpty())
     }
 
     @Test

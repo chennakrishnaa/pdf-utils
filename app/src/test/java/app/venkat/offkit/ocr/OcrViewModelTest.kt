@@ -14,6 +14,7 @@ import app.venkat.offkit.core.PdfJobs
 import app.venkat.offkit.core.PdfReader
 import app.venkat.offkit.core.ReaderDocument
 import app.venkat.offkit.core.ReaderOpenResult
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.PdfEngine
@@ -525,5 +526,122 @@ class OcrViewModelTest {
         // The ViewModel has no SavedStateHandle at all: its only constructors take the app (and a reader).
         val ctors = OcrViewModel::class.java.constructors + OcrViewModel::class.java.declaredConstructors
         assertTrue(ctors.none { c -> c.parameterTypes.any { it == SavedStateHandle::class.java } })
+    }
+
+    @Test
+    fun defaultEngineIsStandardAndChoosingSendsItToTheReader() {
+        pages(2)
+        fake.ocrTexts[0] = "zero"
+        fake.ocrTexts[1] = "one"
+        val vm = newVm()
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        openReady(vm)
+        val first = runToEnd(vm) as OcrState.Done
+        assertEquals(OcrEngineKind.TESSERACT, first.engine)
+        assertTrue(first.result.recognised)
+        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.TESSERACT), fake.ocrEngines)
+
+        // Chosen on Ready, kept for the next PDF.
+        fake.ocrUnsupported.clear()
+        fake.ocrEngines.clear()
+        openReady(vm, "other.pdf")
+        vm.setEngine(OcrEngineKind.PADDLE)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        val second = runToEnd(vm) as OcrState.Done
+        assertEquals(OcrEngineKind.PADDLE, second.engine)
+        assertEquals(listOf("zero", "one"), second.result.pages)
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+    }
+
+    @Test
+    fun enhancedFailsEveryRecognisedPageWithoutCrashingAndTextLayersStillCome() {
+        pages(2)
+        fake.readerTexts[0] = TestPageTexts.grid(longLine)
+        fake.ocrTexts[1] = "scan"
+        val vm = newVm()
+        openReady(vm)
+        vm.setEngine(OcrEngineKind.PADDLE)
+        // The fake answers Paddle as the stub-backed engine does: Err(Io(UnsupportedOperationException)).
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf(longLine, ""), done.result.pages)
+        assertEquals(1, done.result.failedPages)
+        assertEquals(OcrEngineKind.PADDLE, done.engine)
+        // Standard still works afterwards.
+        vm.tryOtherEngine()
+        CoreTestSupport.idleUntil(message = "rerun ends") { vm.state.value !is OcrState.Running }
+        val again = vm.state.value as OcrState.Done
+        assertEquals(listOf(longLine, "scan"), again.result.pages)
+        assertEquals(0, again.result.failedPages)
+        assertEquals(OcrEngineKind.TESSERACT, again.engine)
+    }
+
+    @Test
+    fun tryOtherEngineRerunsTheSameRangeWithTheOtherEngine() {
+        pages(4)
+        for (p in 0 until 4) fake.ocrTexts[p] = "p$p"
+        fake.ocrUnsupported.clear()
+        val vm = newVm()
+        openReady(vm)
+        vm.setRange("2", "3")
+        val first = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf("p1", "p2"), first.result.pages)
+        fake.ocrCalls.clear()
+        fake.ocrEngines.clear()
+        vm.tryOtherEngine()
+        CoreTestSupport.idleUntil(message = "rerun ends") { vm.state.value !is OcrState.Running }
+        val second = vm.state.value as OcrState.Done
+        assertEquals(OcrEngineKind.PADDLE, second.engine)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        assertEquals(listOf(1, 2), ocrPages())
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+        // A new result: nothing exported, so leaving it asks again.
+        assertTrue(second.needsDiscardConfirm)
+        vm.tryOtherEngine()
+        CoreTestSupport.idleUntil(message = "rerun ends") { vm.state.value !is OcrState.Running }
+        assertEquals(OcrEngineKind.TESSERACT, (vm.state.value as OcrState.Done).engine)
+    }
+
+    @Test
+    fun engineCannotChangeWhileRunningAndTryOtherIsIgnoredOutsideDone() {
+        pages(1)
+        fake.ocrDelayMs[0] = 5_000L
+        val vm = newVm()
+        openReady(vm)
+        vm.tryOtherEngine() // Ready: ignored
+        assertTrue(vm.state.value is OcrState.Ready)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        vm.run()
+        CoreTestSupport.idleUntil(message = "ocr starts") { fake.ocrCalls.isNotEmpty() }
+        vm.setEngine(OcrEngineKind.PADDLE)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        vm.cancel()
+        vm.setEngine(OcrEngineKind.PADDLE)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+    }
+
+    @Test
+    fun textLayerOnlyResultIsNotMarkedRecognised() {
+        pages(1)
+        fake.readerTexts[0] = TestPageTexts.grid(longLine)
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertFalse(done.result.recognised)
+        assertTrue(fake.ocrCalls.isEmpty())
+    }
+
+    @Test
+    fun readerDocumentRunsWithTheChosenEngine() {
+        pages(1)
+        fake.ocrTexts[0] = "zero"
+        fake.ocrUnsupported.clear()
+        val doc = openInReader()
+        val vm = newVm()
+        vm.useReaderDocument(doc)
+        vm.setEngine(OcrEngineKind.PADDLE)
+        assertEquals(OcrEngineKind.PADDLE, (runToEnd(vm) as OcrState.Done).engine)
+        assertEquals(listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+        vm.reset()
+        reader.close(doc)
     }
 }

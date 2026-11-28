@@ -1119,4 +1119,23 @@ class RemoteEngineTest {
         assertFalse(out.exists())
         assertEquals(180_000L, EngineLimits().ocrTotalMs)
     }
+
+    @Test
+    fun ocrEngineKindReachesTheEngineProcess() {
+        val fake = FakePdfEngine().apply { ocrTexts[0] = "text" }
+        val engine = RemoteEngine(FakeConnector { server(fake) })
+        val (_, input, _) = jobDir()
+        val out = File(input.parentFile!!.parentFile, "ocr.txt")
+        assertTrue(engine.ocrPage(input, 0, out, null) is app.venkat.offkit.engine.PdfOcrText.Ok)
+        // The fake answers Paddle as the stub-backed engine does today.
+        val paddle = engine.ocrPage(input, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE)
+        assertTrue("$paddle", (paddle as app.venkat.offkit.engine.PdfOcrText.Err).error is PdfError.Io)
+        assertFalse(out.exists())
+        fake.ocrUnsupported.clear()
+        assertTrue(engine.ocrPage(input, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE) is app.venkat.offkit.engine.PdfOcrText.Ok)
+        assertEquals(
+            listOf(app.venkat.offkit.engine.OcrEngineKind.TESSERACT, app.venkat.offkit.engine.OcrEngineKind.PADDLE, app.venkat.offkit.engine.OcrEngineKind.PADDLE),
+            fake.ocrEngines,
+        )
+    }
 }
