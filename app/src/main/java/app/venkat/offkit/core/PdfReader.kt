@@ -13,6 +13,7 @@ import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
@@ -398,14 +399,14 @@ class PdfReader internal constructor(
      * dispatcher ([OcrLimits.readText]: valid UTF-8, XML-legal characters, length equal to the
      * reply) and deleted in every case; a mismatch is `Err(Io)`, a closed document `Err(Cancelled)`.
      * Cancelling the caller cancels the engine call (unlike [render], which runs to its end); the
-     * [CancellationException] is rethrown.
+     * [CancellationException] is rethrown. [engine] picks the recogniser (default Tesseract).
      */
-    suspend fun ocr(document: ReaderDocument, page: Int): ReaderOcr {
+    suspend fun ocr(document: ReaderDocument, page: Int, engine: OcrEngineKind = OcrEngineKind.TESSERACT): ReaderOcr {
         if (document.closed) return ReaderOcr.Err(PdfError.Cancelled)
         if (page !in document.pages.indices) {
             return ReaderOcr.Err(PdfError.Io(IllegalArgumentException("page $page out of range")))
         }
-        val engine = renderer() ?: return ReaderOcr.Err(PdfError.Io(IOException("Engine cannot recognise text")))
+        val renderer = renderer() ?: return ReaderOcr.Err(PdfError.Io(IOException("Engine cannot recognise text")))
         val out = document.newOcrFile()
         try {
             val result = withContext(jobs.engineDispatcher) {
@@ -414,7 +415,7 @@ class PdfReader internal constructor(
                 } else {
                     // Unlike a render, OCR can run for minutes: cancelling the caller cancels it.
                     val call = coroutineContext.job
-                    engine.ocrPage(document.file, page, out, document.password, cancelWhen { document.closed || !call.isActive })
+                    renderer.ocrPage(document.file, page, out, document.password, cancelWhen { document.closed || !call.isActive }, engine)
                 }
             }
             return when (result) {

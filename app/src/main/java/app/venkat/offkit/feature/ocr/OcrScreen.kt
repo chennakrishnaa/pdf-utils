@@ -57,13 +57,16 @@ import app.venkat.offkit.ui.components.OffkitFileSlot
 import app.venkat.offkit.ui.components.OffkitInfoNote
 import app.venkat.offkit.ui.components.OffkitNavIcon
 import app.venkat.offkit.ui.components.OffkitOutlinedButton
+import app.venkat.offkit.ui.components.OffkitOption
 import app.venkat.offkit.ui.components.OffkitPrimaryButton
+import app.venkat.offkit.ui.components.OffkitRadioGroup
 import app.venkat.offkit.ui.components.OffkitScaffold
 import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.components.launchOrExplain
 import app.venkat.offkit.ui.components.pdfErrorBody
 import app.venkat.offkit.ui.components.pdfErrorTitle
 import app.venkat.offkit.ui.components.rememberPdfPicker
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.PdfError
 
 const val TAG_OCR_ROOT = "ocr_root"
@@ -80,6 +83,11 @@ const val TAG_OCR_RUNNING = "ocr_running"
 const val TAG_OCR_PROGRESS = "ocr_progress"
 const val TAG_OCR_CANCEL = "ocr_cancel"
 const val TAG_OCR_ERROR_ROOT = "ocr_error_root"
+const val TAG_OCR_ENGINE_STANDARD = "ocr_engine_standard"
+const val TAG_OCR_ENGINE_ENHANCED = "ocr_engine_enhanced"
+
+/** The engines in the order the Ready screen lists them. */
+private val ENGINE_OPTIONS = listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE)
 
 /** Colours of the tool's tile, as the other tools' (`OffkitTool`) container and content colours. */
 internal val OcrContainer = Color(0xFFF3E0E6)
@@ -102,6 +110,7 @@ fun OcrScreen(
     LaunchedEffect(vm) { take()?.let(vm::useReaderDocument) }
     val state by vm.state.collectAsState()
     val busy by vm.busy.collectAsState()
+    val engine by vm.engine.collectAsState()
     val context = LocalContext.current
     val res = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
@@ -147,7 +156,15 @@ fun OcrScreen(
             OcrPickScreen(opening = s == OcrState.Opening, onBack = onBack, onChoose = picker)
             if (s is OcrState.Locked) PasswordPrompt(s.prompt, onUnlock = vm::unlock, onCancel = vm::cancelPassword)
         }
-        is OcrState.Ready -> OcrReadyScreen(s, onBack = onBack, onChoose = picker, onRange = vm::setRange, onRun = vm::run)
+        is OcrState.Ready -> OcrReadyScreen(
+            s,
+            engine = engine,
+            onBack = onBack,
+            onChoose = picker,
+            onRange = vm::setRange,
+            onEngine = vm::setEngine,
+            onRun = vm::run,
+        )
         is OcrState.Running -> {
             BackHandler { vm.cancel() }
             OcrRunningScreen(s, onCancel = vm::cancel)
@@ -164,6 +181,7 @@ fun OcrScreen(
                 onShare = vm::share,
                 onAnother = another,
                 onShowUncertain = vm::setShowUncertain,
+                onTryOtherEngine = { confirmDiscard(vm::tryOtherEngine) },
             )
         }
         is OcrState.Failed -> {
@@ -227,13 +245,18 @@ private fun OcrPickScreen(opening: Boolean, onBack: () -> Unit, onChoose: () -> 
     }
 }
 
-/** Ready: the PDF, the page range and Extract text. */
+/**
+ * Ready: the PDF, the page range, the recognition engine and Extract text. A PDF handed over by
+ * the reader also lands here, so the engine can be chosen before its run too.
+ */
 @Composable
 private fun OcrReadyScreen(
     state: OcrState.Ready,
+    engine: OcrEngineKind,
     onBack: () -> Unit,
     onChoose: () -> Unit,
     onRange: (String, String) -> Unit,
+    onEngine: (OcrEngineKind) -> Unit,
     onRun: () -> Unit,
 ) {
     OffkitScaffold(
@@ -295,6 +318,25 @@ private fun OcrReadyScreen(
                 modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag(TAG_OCR_RANGE_ERROR),
             )
         }
+        OffkitSectionHeader(stringResource(R.string.ocr_section_engine))
+        OffkitRadioGroup(
+            options = ENGINE_OPTIONS.map {
+                when (it) {
+                    OcrEngineKind.TESSERACT -> OffkitOption(
+                        label = stringResource(R.string.ocr_engine_standard),
+                        description = stringResource(R.string.ocr_engine_standard_note),
+                        testTag = TAG_OCR_ENGINE_STANDARD,
+                    )
+                    OcrEngineKind.PADDLE -> OffkitOption(
+                        label = stringResource(R.string.ocr_engine_enhanced),
+                        description = stringResource(R.string.ocr_engine_enhanced_note),
+                        testTag = TAG_OCR_ENGINE_ENHANCED,
+                    )
+                }
+            },
+            selectedIndex = ENGINE_OPTIONS.indexOf(engine),
+            onSelect = { onEngine(ENGINE_OPTIONS[it]) },
+        )
         if (state.rangePages > ExtractLimits.LONG_RANGE_PAGES) {
             OffkitInfoNote(stringResource(R.string.ocr_long_note), Modifier.padding(top = 16.dp), testTag = TAG_OCR_LONG_NOTE)
         }

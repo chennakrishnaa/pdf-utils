@@ -30,7 +30,7 @@ data class OcrLine(val words: List<OcrWord>, val newParagraph: Boolean = false)
  * Blank words (Tesseract reports some empty words in figures) are skipped in both texts. No word
  * list or language knowledge is used.
  */
-object OcrConfidenceFilter {
+object OcrConfidenceFilter : OcrTextRule {
     /** Words at or above this confidence are always kept. */
     const val MIN_WORD_CONFIDENCE = 40f
 
@@ -41,10 +41,10 @@ object OcrConfidenceFilter {
     const val MIN_LINE_CONTEXT = 80f
 
     /** Every non-blank word. Lines end in '\n'; a blank line separates paragraphs. */
-    fun fullText(lines: List<OcrLine>): String = build(lines) { line -> line.words.filter { it.text.isNotBlank() } }
+    override fun fullText(lines: List<OcrLine>): String = build(lines) { line -> line.words.filter { it.text.isNotBlank() } }
 
     /** [fullText] without the words and lines the rule leaves out (the default view). */
-    fun filteredText(lines: List<OcrLine>): String = build(lines, ::keptWords)
+    override fun filteredText(lines: List<OcrLine>): String = build(lines, ::keptWords)
 
     /** The words of [line] that the rule keeps, in order (empty: the whole line is left out). */
     fun keptWords(line: OcrLine): List<OcrWord> {
@@ -59,7 +59,13 @@ object OcrConfidenceFilter {
         return if (kept.any { w -> w.text.any { it.isLetterOrDigit() } }) kept else emptyList()
     }
 
-    private inline fun build(lines: List<OcrLine>, words: (OcrLine) -> List<OcrWord>): String {
+    /**
+     * The text of [lines], each line holding the [words] picked from it: kept words joined by one
+     * space, lines ending in '\n', a blank line before a line that starts a paragraph. A line with
+     * no word picked disappears; its paragraph start carries over to the next line that has words.
+     * Shared with [PaddleConfidenceFilter], so both engines lay text out the same way.
+     */
+    internal inline fun build(lines: List<OcrLine>, words: (OcrLine) -> List<OcrWord>): String {
         val sb = StringBuilder()
         var paragraphBreak = false
         for (line in lines) {

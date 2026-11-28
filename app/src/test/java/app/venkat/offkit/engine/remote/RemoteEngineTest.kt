@@ -1052,7 +1052,7 @@ class RemoteEngineTest {
     private fun rogueOcr(units: Int, bytes: ByteArray?, fullUnits: Int = 0) = object : PdfPageRenderer {
         override fun pageInfo(pdf: File, job: JobControl) = PdfPageInfo.Ok(listOf(PageDims(1f, 1f)))
         override fun renderPage(pdf: File, request: RenderRequest, out: File, job: JobControl): PdfRender = error("unused")
-        override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl): app.venkat.offkit.engine.PdfOcrText {
+        override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: app.venkat.offkit.engine.OcrEngineKind): app.venkat.offkit.engine.PdfOcrText {
             if (bytes != null) out.writeBytes(bytes)
             return app.venkat.offkit.engine.PdfOcrText.Ok(units, fullUnits, false)
         }
@@ -1118,5 +1118,24 @@ class RemoteEngineTest {
         assertTrue("took $ms ms", ms in 500..2_500)
         assertFalse(out.exists())
         assertEquals(180_000L, EngineLimits().ocrTotalMs)
+    }
+
+    @Test
+    fun ocrEngineKindReachesTheEngineProcess() {
+        val fake = FakePdfEngine().apply { ocrTexts[0] = "text" }
+        val engine = RemoteEngine(FakeConnector { server(fake) })
+        val (_, input, _) = jobDir()
+        val out = File(input.parentFile!!.parentFile, "ocr.txt")
+        assertTrue(engine.ocrPage(input, 0, out, null) is app.venkat.offkit.engine.PdfOcrText.Ok)
+        // The fake answers Paddle as the stub-backed engine does today.
+        val paddle = engine.ocrPage(input, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE)
+        assertTrue("$paddle", (paddle as app.venkat.offkit.engine.PdfOcrText.Err).error is PdfError.Io)
+        assertFalse(out.exists())
+        fake.ocrUnsupported.clear()
+        assertTrue(engine.ocrPage(input, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE) is app.venkat.offkit.engine.PdfOcrText.Ok)
+        assertEquals(
+            listOf(app.venkat.offkit.engine.OcrEngineKind.TESSERACT, app.venkat.offkit.engine.OcrEngineKind.PADDLE, app.venkat.offkit.engine.OcrEngineKind.PADDLE),
+            fake.ocrEngines,
+        )
     }
 }

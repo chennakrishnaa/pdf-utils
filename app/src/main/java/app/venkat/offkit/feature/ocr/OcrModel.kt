@@ -1,6 +1,7 @@
 package app.venkat.offkit.feature.ocr
 
 import app.venkat.offkit.core.textexport.TextExport
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.feature.reader.ReaderDocState
 
@@ -64,6 +65,8 @@ data class OcrResult(
      * [pages] is the same String object, so nothing is held twice.
      */
     val fullPages: List<String> = pages,
+    /** At least one page went to recognition (not only text layers): the engine mattered. */
+    val recognised: Boolean = false,
 ) {
     /** The default variant. */
     val filtered: OcrText = OcrText(pages)
@@ -141,6 +144,8 @@ sealed interface OcrState {
         val showUncertain: Boolean = false,
         val exportedFiltered: Boolean = false,
         val exportedFull: Boolean = false,
+        /** The recognition engine of the run (named in the summary when [OcrResult.recognised]). */
+        val engine: OcrEngineKind = OcrEngineKind.TESSERACT,
     ) : OcrState {
         /** The variant on screen, which Copy, Save as Word and Share use. */
         val shown: OcrText get() = result.text(showUncertain)
@@ -173,6 +178,12 @@ fun rangeProblem(from: String, to: String, pageCount: Int): RangeProblem? {
         f > t -> RangeProblem.FROM_AFTER_TO
         else -> null
     }
+}
+
+/** The engine "Try the other engine" switches to. */
+fun OcrEngineKind.other(): OcrEngineKind = when (this) {
+    OcrEngineKind.TESSERACT -> OcrEngineKind.PADDLE
+    OcrEngineKind.PADDLE -> OcrEngineKind.TESSERACT
 }
 
 /** Number of characters in [s] that are not whitespace. */

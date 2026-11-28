@@ -248,4 +248,45 @@ class OcrPageOpTest {
         assertErr(r, out) { e -> e == (render as PdfRender.Err).error }
         assertEquals(0, fake.calls)
     }
+
+    @Test
+    fun recogniserAndTextRuleArePickedByEngineKind() {
+        // One line: two words at 70 (Tesseract keeps them: >= 40), and Paddle drops the line (< 80).
+        val line = listOf(OcrLine(listOf(OcrWord("faded", 70f), OcrWord("words", 70f))))
+        val tesseract = Fake().apply { lines = line }
+        val paddle = Fake().apply { lines = line }
+        val asked = ArrayList<OcrEngineKind>()
+        val engine = MuPdfEngine(ocr = { kind ->
+            asked += kind
+            if (kind == OcrEngineKind.TESSERACT) tesseract else paddle
+        })
+        val f = pdf("k.pdf")
+        val t = out().let { o -> o to engine.ocrPage(f, 0, o, null) }
+        assertEquals("faded words" to "faded words", texts(t.first, t.second))
+        val p = out().let { o -> o to engine.ocrPage(f, 0, o, null, JobControl.None, OcrEngineKind.PADDLE) }
+        assertEquals("" to "faded words", texts(p.first, p.second))
+        engine.ocrPage(f, 0, out(), null, JobControl.None, OcrEngineKind.PADDLE)
+        assertEquals(1, tesseract.calls)
+        assertEquals(2, paddle.calls)
+        assertEquals("each provider asked once", listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE), asked)
+    }
+
+    @Test
+    fun paddleStubAndThrowingProviderAreIoAndTheEngineCarriesOn() {
+        val f = pdf("s.pdf")
+        val fake = Fake()
+        var throwOnce = true
+        val engine = MuPdfEngine(ocr = { kind ->
+            when (kind) {
+                OcrEngineKind.TESSERACT -> fake
+                OcrEngineKind.PADDLE -> app.venkat.offkit.engine.ocr.PaddleRecognizerNotBuilt
+            }
+        })
+        out().let { o -> assertErr(engine.ocrPage(f, 0, o, null, JobControl.None, OcrEngineKind.PADDLE), o) { e -> e is PdfError.Io && e.cause is UnsupportedOperationException } }
+        out().let { o -> assertTrue(engine.ocrPage(f, 0, o, null) is PdfOcrText.Ok) }
+        // A provider that throws is an Err, and is asked again next time.
+        val flaky = MuPdfEngine(ocr = { if (throwOnce) { throwOnce = false; throw IllegalStateException("cannot load") } else fake })
+        out().let { o -> assertErr(flaky.ocrPage(f, 0, o, null), o) { e -> e is PdfError.Io } }
+        out().let { o -> assertTrue(flaky.ocrPage(f, 0, o, null) is PdfOcrText.Ok) }
+    }
 }

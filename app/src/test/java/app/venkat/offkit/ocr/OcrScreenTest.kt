@@ -1,5 +1,6 @@
 package app.venkat.offkit.ocr
 
+import app.venkat.offkit.TestPageTexts
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -37,6 +38,7 @@ import app.venkat.offkit.ViewRequests
 import app.venkat.offkit.core.CoreTestSupport
 import app.venkat.offkit.core.RecentFilesStore
 import app.venkat.offkit.core.textexport.DocxWriter
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.feature.ocr.OcrScreen
@@ -44,6 +46,8 @@ import app.venkat.offkit.feature.ocr.OcrState
 import app.venkat.offkit.feature.ocr.OcrViewModel
 import app.venkat.offkit.feature.ocr.TAG_OCR_CHOOSE
 import app.venkat.offkit.feature.ocr.TAG_OCR_COPY
+import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_ENHANCED
+import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_STANDARD
 import app.venkat.offkit.feature.ocr.TAG_OCR_ERROR_ROOT
 import app.venkat.offkit.feature.ocr.TAG_OCR_FILE
 import app.venkat.offkit.feature.ocr.TAG_OCR_LONG_NOTE
@@ -54,6 +58,7 @@ import app.venkat.offkit.feature.ocr.TAG_OCR_RUN
 import app.venkat.offkit.feature.ocr.TAG_OCR_SAVE
 import app.venkat.offkit.feature.ocr.TAG_OCR_SHARE
 import app.venkat.offkit.feature.ocr.TAG_OCR_SUMMARY
+import app.venkat.offkit.feature.ocr.TAG_OCR_TRY_OTHER_ENGINE
 import app.venkat.offkit.feature.ocr.TAG_OCR_UNCERTAIN
 import app.venkat.offkit.feature.reader.TAG_PASSWORD_DIALOG
 import app.venkat.offkit.ui.components.TAG_LEAVE_CONFIRM
@@ -421,5 +426,80 @@ class OcrScreenTest {
         rule.onNodeWithTag(TAG_TOOL_OCR).performClick()
         waitUntil("ocr route") { nav.currentDestination?.route == Routes.OCR }
         waitUntil("screen") { exists(TAG_OCR_CHOOSE) }
+    }
+
+    @Test
+    fun readyOffersTheTwoEnginesStandardFirstAndChosen() {
+        fake.readerPages = List(1) { PageDims(595f, 842f) }
+        open()
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+        assertTrue(textShown(string(R.string.ocr_section_engine)))
+        assertTrue(textShown(string(R.string.ocr_engine_standard_note)))
+        assertTrue(textShown(string(R.string.ocr_engine_enhanced_note)))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performClick()
+        rule.waitForIdle()
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+    }
+
+    @Test
+    fun enhancedTodayEndsWithPagesThatCouldNotBeReadAndNoCrash() {
+        fake.readerPages = List(2) { PageDims(595f, 842f) }
+        fake.ocrTexts[0] = "a"
+        fake.ocrTexts[1] = "b"
+        open()
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().performClick()
+        rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("result") { exists(TAG_OCR_RESULT) }
+        val summary = rule.onNodeWithTag(TAG_OCR_SUMMARY).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
+        assertTrue(summary, summary.contains(app.resources.getQuantityString(R.plurals.ocr_result_failed, 2, 2)))
+        assertTrue(summary, summary.contains(app.getString(R.string.ocr_result_engine, string(R.string.ocr_result_engine_enhanced))))
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+    }
+
+    @Test
+    fun summaryNamesTheEngineAndTryTheOtherAsksBeforeDiscarding() {
+        toResult(mapOf(0 to "Some text"))
+        val summary = rule.onNodeWithTag(TAG_OCR_SUMMARY).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
+        assertTrue(summary, summary.contains(app.getString(R.string.ocr_result_engine, string(R.string.ocr_result_engine_standard))))
+        assertFalse("no library names on screen", textShown("Tesseract") || textShown("Paddle"))
+        rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
+        waitUntil("dialog") { exists(TAG_LEAVE_STAY) }
+        rule.onNodeWithTag(TAG_LEAVE_STAY).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(OcrEngineKind.TESSERACT), fake.ocrEngines)
+        assertEquals(OcrEngineKind.TESSERACT, (vm.state.value as OcrState.Done).engine)
+        fake.ocrUnsupported.clear()
+        rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
+        waitUntil("dialog") { exists(TAG_LEAVE_CONFIRM) }
+        rule.onNodeWithTag(TAG_LEAVE_CONFIRM).performClick()
+        waitUntil("rerun result") { (vm.state.value as? OcrState.Done)?.engine == OcrEngineKind.PADDLE }
+        rule.waitForIdle()
+        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        assertEquals(0, backCalls)
+    }
+
+    @Test
+    fun tryTheOtherEngineAfterAnExportDoesNotAsk() {
+        toResult(mapOf(0 to "Copied text"))
+        rule.onNodeWithTag(TAG_OCR_COPY).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
+        waitUntil("rerun result") { (vm.state.value as? OcrState.Done)?.engine == OcrEngineKind.PADDLE }
+        assertFalse(exists(TAG_LEAVE_STAY))
+    }
+
+    @Test
+    fun textLayerOnlyResultHasNoEngineLineAndNoTryOther() {
+        fake.readerPages = List(1) { PageDims(595f, 842f) }
+        fake.readerTexts[0] = TestPageTexts.grid("The quick brown fox jumps over the lazy dog again and again and again")
+        open()
+        rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("result") { exists(TAG_OCR_RESULT) }
+        assertFalse(exists(TAG_OCR_TRY_OTHER_ENGINE))
+        assertFalse(textShown(app.getString(R.string.ocr_result_engine, string(R.string.ocr_result_engine_standard))))
     }
 }

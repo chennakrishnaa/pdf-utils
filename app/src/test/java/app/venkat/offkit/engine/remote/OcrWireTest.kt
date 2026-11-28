@@ -1,5 +1,6 @@
 package app.venkat.offkit.engine.remote
 
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfOcrText
@@ -76,5 +77,22 @@ class OcrWireTest {
         )) {
             assertTrue(req.toString(), runCatching { EngineServer.checkPaths(root, req.paths) }.exceptionOrNull() is SecurityException)
         }
+    }
+
+    @Test
+    fun engineKindTravelsMissingIsTesseractUnknownIsMalformed() {
+        val paddle = EngineRequest.OcrPage("/j/in.pdf", 2, "/j/ocr.txt", null, OcrEngineKind.PADDLE)
+        val b = EngineWire.encodeRequest(paddle)
+        assertEquals("paddle", b.getString("ocrEngine"))
+        assertEquals(paddle, EngineWire.decodeRequest(b))
+        assertEquals("tesseract", EngineWire.encodeRequest(EngineRequest.OcrPage("/j/in.pdf", 0, "/j/ocr.txt")).getString("ocrEngine"))
+        assertEquals(OcrEngineKind.TESSERACT, (EngineWire.decodeRequest(b.deepCopy().apply { remove("ocrEngine") }) as EngineRequest.OcrPage).engine)
+        for (bad in listOf("PADDLE", "Tesseract", "", "easyocr")) {
+            assertTrue(bad, runCatching { EngineWire.decodeRequest(b.deepCopy().apply { putString("ocrEngine", bad) }) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(paddle.toString().contains("engine=paddle"))
+        // Stable names.
+        assertEquals(listOf("tesseract", "paddle"), OcrEngineKind.entries.map { it.wireName })
+        assertEquals(OcrEngineKind.PADDLE, OcrEngineKind.fromWire("paddle"))
     }
 }
