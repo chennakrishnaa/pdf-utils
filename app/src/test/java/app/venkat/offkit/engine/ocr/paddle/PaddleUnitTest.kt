@@ -193,6 +193,64 @@ class PaddleUnitTest {
         assertTrue(ReadingOrder.order(emptyList()).isEmpty())
     }
 
+    // ---- ReadingOrder.paragraphStarts ----
+
+    private fun starts(boxes: List<TextBox>) =
+        ReadingOrder.paragraphStarts(boxes, ReadingOrder.order(boxes).flatten()).toList()
+
+    @Test
+    fun looselySpacedLinesAreOneParagraphThoughEachIsABlock() {
+        // Line height 20, pitch 30: a 10 px gap between rows, so XY-cut makes every row a block.
+        val boxes = (0 until 5).map { r -> box(50.0, 100.0 + r * 30, 450.0, 120.0 + r * 30) }
+        assertEquals(5, ReadingOrder.order(boxes).size)
+        assertEquals(listOf(false, false, false, false, false), starts(boxes))
+    }
+
+    @Test
+    fun aPitchWellOverTheMedianStartsAParagraph() {
+        // Line height 20, pitch 30; then a pitch of 50 (1.67x the median, gap 30 >= 10): a break.
+        val ys = listOf(100.0, 130.0, 160.0, 210.0, 240.0, 270.0)
+        assertEquals(listOf(false, false, false, true, false, false), starts(ys.map { y -> box(50.0, y, 450.0, y + 20) }))
+        // A pitch of 39 (1.3x the median) is no break.
+        val near = listOf(100.0, 130.0, 160.0, 199.0, 229.0)
+        assertEquals(listOf(false, false, false, false, false), starts(near.map { y -> box(50.0, y, 450.0, y + 20) }))
+        // Double-spaced text (pitch 60) with one empty line more (pitch 90): only that is a break.
+        val dbl = listOf(100.0, 160.0, 220.0, 310.0, 370.0)
+        assertEquals(listOf(false, false, false, true, false), starts(dbl.map { y -> box(50.0, y, 450.0, y + 20) }))
+    }
+
+    @Test
+    fun withFewRowsOnlyALargeGapStartsAParagraph() {
+        // Two rows: the only pitch is the median. A 30 px gap after a 40 px heading is no break...
+        val heading = listOf(box(50.0, 100.0, 450.0, 140.0), box(50.0, 170.0, 450.0, 190.0))
+        assertEquals(listOf(false, false), starts(heading))
+        // ...a gap of more than 1.5 line heights is.
+        val far = listOf(box(50.0, 100.0, 450.0, 120.0), box(50.0, 151.0, 450.0, 171.0))
+        assertEquals(listOf(false, true), starts(far))
+    }
+
+    @Test
+    fun aColumnChangeStartsAParagraph() {
+        val boxes = ArrayList<TextBox>()
+        for (r in 0 until 3) boxes.add(box(50.0, 100.0 + r * 30, 450.0, 120.0 + r * 30))
+        for (r in 0 until 3) boxes.add(box(490.0, 100.0 + r * 30, 890.0, 120.0 + r * 30))
+        assertEquals(listOf(false, false, false, true, false, false), starts(boxes))
+        // Rows that do not overlap horizontally, even going down, are a new column or block.
+        val apart = listOf(box(50.0, 100.0, 200.0, 120.0), box(300.0, 130.0, 450.0, 150.0))
+        assertEquals(listOf(false, true), ReadingOrder.paragraphStarts(apart, listOf(listOf(0), listOf(1))).toList())
+    }
+
+    @Test
+    fun skewDoesNotAddAGap() {
+        // A 2 degree page: long rows whose axis-aligned extents overlap; pitch 30 along the slope.
+        val dy = 400 * Math.tan(Math.toRadians(2.0))
+        val boxes = (0 until 4).map { r -> box(50.0, 100.0 + r * 30, 450.0, 120.0 + r * 30, slopeDy = dy) }
+        val rows = boxes.indices.map { listOf(it) }
+        assertEquals(listOf(false, false, false, false), ReadingOrder.paragraphStarts(boxes, rows).toList())
+        assertTrue(ReadingOrder.paragraphStarts(emptyList(), emptyList()).isEmpty())
+        assertEquals(listOf(false), ReadingOrder.paragraphStarts(boxes, listOf(listOf(0))).toList())
+    }
+
     // ---- PaddlePipeline ----
 
     private val dict = PaddleFixtures.dictionary()
@@ -220,8 +278,8 @@ class PaddleUnitTest {
     }
 
     @Test
-    fun wordsCarryTheLineScoreAndBlocksStartParagraphs() {
-        // Two lines close together, then one far below: two blocks.
+    fun wordsCarryTheLineScoreAndARealGapStartsAParagraph() {
+        // Two lines close together, then one far below: one paragraph break.
         val det = PaddleInference { _, s ->
             val m = FloatArray(s[2] * s[3])
             rect(m, s[3], 160.0, 40.0, 240.0, 10.0, 0.0, 0.9f)
