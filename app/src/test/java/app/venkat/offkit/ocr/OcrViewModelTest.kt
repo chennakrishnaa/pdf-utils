@@ -561,7 +561,8 @@ class OcrViewModelTest {
         val vm = newVm()
         openReady(vm)
         vm.setEngine(OcrEngineKind.PADDLE)
-        // The fake answers Paddle as the stub-backed engine does: Err(Io(UnsupportedOperationException)).
+        fake.ocrUnsupported.add(OcrEngineKind.PADDLE)
+        // The fake answers Paddle as an engine whose models cannot be loaded: Err(Io(UnsupportedOperationException)).
         val done = runToEnd(vm) as OcrState.Done
         assertEquals(listOf(longLine, ""), done.result.pages)
         assertEquals(1, done.result.failedPages)
