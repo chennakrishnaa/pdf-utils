@@ -27,16 +27,5 @@ fun ocrTextRuleFor(kind: OcrEngineKind): OcrTextRule = when (kind) {
  */
 fun ocrRecognizerFor(kind: OcrEngineKind, context: Context): OcrRecognizer = when (kind) {
     OcrEngineKind.TESSERACT -> TesseractRecognizer(context)
-    // Replaced by the PaddleOCR recogniser once it is built.
-    OcrEngineKind.PADDLE -> PaddleRecognizerNotBuilt
-}
-
-/**
- * Stand-in for the PaddleOCR recogniser until it is built: every call throws
- * [UnsupportedOperationException], which [app.venkat.offkit.engine.ops.OcrPageOp] answers as
- * `Err(Io)` (in the UI: the page could not be read); the engine process carries on.
- */
-object PaddleRecognizerNotBuilt : OcrRecognizer {
-    override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): List<OcrLine> =
-        throw UnsupportedOperationException("paddle recogniser not built")
+    OcrEngineKind.PADDLE -> PaddleRecognizer(context)
 }

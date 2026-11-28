@@ -1,0 +1,114 @@
+package app.venkat.offkit.engine.ocr
+
+import android.content.Context
+import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.ocr.paddle.OrtPaddleModels
+import app.venkat.offkit.engine.ocr.paddle.PaddlePipeline
+import java.io.Closeable
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+
+/**
+ * The Enhanced engine: [PaddlePipeline] (PP-OCRv5 mobile detection + English recognition) on ONNX
+ * Runtime. Only the `:engine` process creates one ([ocrRecognizerFor]); the UI process never
+ * loads ONNX Runtime (no `ai.onnxruntime` name outside `engine/`, `scripts/verify.sh` checks
+ * this). Only raw gray pixels reach it.
+ *
+ * Lazy: the first call memory-maps the two models from the APK (`assets/paddle/`, stored
+ * uncompressed), creates the sessions ([OrtPaddleModels]) and the pipeline, and keeps them for
+ * the life of the process. No copy of a model is written to disk and none is held on the Java
+ * heap (a model that cannot be mapped is read once into a direct buffer instead). A failed load
+ * throws [IOException] (the op answers `Err(Io)`, the per-page error) and is tried again on the
+ * next call. Not thread-safe: the engine runs one request at a time.
+ *
+ * Cancellation: the pipeline checks [JobControl] between model calls; one model call cannot be
+ * interrupted. [dpi] is not used (the pipeline scales the page for detection itself).
+ */
+class PaddleRecognizer(
+    private val openModel: (String) -> ByteBuffer,
+    private val readDictionary: () -> List<String>,
+) : OcrRecognizer, Closeable {
+    constructor(context: Context) : this(
+        { name -> mapAsset(context, name) },
+        { context.assets.open(DICTIONARY).use(::dictionaryLines) },
+    )
+
+    private var models: OrtPaddleModels? = null
+    private var pipeline: PaddlePipeline? = null
+
+    override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl): List<OcrLine> {
+        require(width > 0 && height > 0 && gray.size.toLong() == width.toLong() * height) { "bad image ${width}x$height" }
+        if (job.isCancelled()) return emptyList()
+        val p = pipeline ?: init()
+        return p.recognize(gray, width, height, job)
+    }
+
+    private fun init(): PaddlePipeline {
+        val m = try {
+            OrtPaddleModels.open(openModel(DET_MODEL), openModel(REC_MODEL))
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException("Enhanced OCR models could not be loaded", e)
+        }
+        try {
+            val dict = readDictionary()
+            if (dict.isEmpty() || dict.any { it.isEmpty() }) throw IOException("bad OCR dictionary")
+            if (m.recClasses >= 0 && m.recClasses != dict.size + 2L) {
+                throw IOException("OCR dictionary has ${dict.size} entries, model has ${m.recClasses} classes")
+            }
+            val p = PaddlePipeline(m.det, m.rec, dict)
+            models = m
+            pipeline = p
+            return p
+        } catch (e: Throwable) {
+            m.close()
+            throw e
+        }
+    }
+
+    /** Frees both sessions. The next [recognize] loads them again. */
+    override fun close() {
+        pipeline = null
+        models?.let {
+            models = null
+            try {
+                it.close()
+            } catch (ignored: Throwable) {
+                // Best effort.
+            }
+        }
+    }
+
+    companion object {
+        const val DET_MODEL = "paddle/ch_PP-OCRv5_det_mobile.onnx"
+        const val REC_MODEL = "paddle/en_PP-OCRv5_rec_mobile.onnx"
+        const val DICTIONARY = "paddle/en_dict.txt"
+
+        /** One dictionary entry per line, UTF-8 (a final newline does not add an entry). */
+        fun dictionaryLines(input: InputStream): List<String> = input.reader(Charsets.UTF_8).readLines()
+
+        /**
+         * The asset [name] as a read-only mapping of the APK (it must be stored uncompressed:
+         * `noCompress += "onnx"`), or, when it cannot be mapped, read once into a direct buffer.
+         */
+        private fun mapAsset(context: Context, name: String): ByteBuffer {
+            try {
+                context.assets.openFd(name).use { fd ->
+                    fd.createInputStream().channel.use { ch ->
+                        return ch.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
+                    }
+                }
+            } catch (e: FileNotFoundException) {
+                // Compressed in the APK (openFd refuses those) or missing: read it instead.
+            }
+            context.assets.open(name).use { input ->
+                val bytes = input.readBytes()
+                return ByteBuffer.allocateDirect(bytes.size).put(bytes).also { it.flip() }
+            }
+        }
+    }
+}

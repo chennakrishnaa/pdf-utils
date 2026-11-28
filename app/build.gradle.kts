@@ -89,6 +89,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    androidResources {
+        // The PaddleOCR models are memory-mapped straight from the APK (AssetManager.openFd),
+        // which needs them stored uncompressed.
+        noCompress += "onnx"
+    }
+
     buildFeatures {
         compose = true
         aidl = true
@@ -136,6 +142,9 @@ dependencies {
     implementation(libs.mupdf.fitz)
     // OCR (Tesseract 5); used only by engine/ocr in the :engine process.
     implementation(libs.tesseract4android)
+    // Enhanced OCR (PaddleOCR PP-OCRv5 models on ONNX Runtime); used only by engine/ocr/paddle in
+    // the :engine process. The stock AAR is a test-build choice; see HANDOFF-NEXT.md.
+    implementation(libs.onnxruntime.android)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -148,6 +157,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    // The real models through OrtInference on the host (same ai.onnxruntime API, desktop natives).
+    testImplementation(libs.onnxruntime.jvm)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)

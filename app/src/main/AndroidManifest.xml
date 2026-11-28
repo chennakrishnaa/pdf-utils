@@ -9,6 +9,14 @@
     <uses-permission
         android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         tools:node="remove" />
+    <!-- ONNX Runtime's AAR (Enhanced OCR) asks for network access for its telemetry uploader. The
+         app never goes online: strip both (without INTERNET no socket can be opened at all). -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
 
     <application
         android:name=".PdfUtilApp"
@@ -65,6 +73,16 @@
              The class is only on the runtime classpath, hence the MissingClass suppression. -->
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:ignore="MissingClass"
+            tools:node="remove" />
+
+        <!-- ONNX Runtime's AAR merges in a provider that would start at app launch in the UI
+             process, load libonnxruntime.so there and set up its telemetry HTTP client. Removed:
+             ONNX Runtime is created only by engine/ocr/paddle in the :engine process, with
+             telemetry switched off. The class is only on the runtime classpath. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
             tools:ignore="MissingClass"
             tools:node="remove" />
     </application>
