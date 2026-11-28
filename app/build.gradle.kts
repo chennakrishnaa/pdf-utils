@@ -90,9 +90,9 @@ android {
     }
 
     androidResources {
-        // The PaddleOCR models are memory-mapped straight from the APK
+        // The PaddleOCR models (ORT format) are memory-mapped straight from the APK
         // (AssetManager.openFd), which needs them stored uncompressed.
-        noCompress += "onnx"
+        noCompress += "ort"
     }
 
     buildFeatures {

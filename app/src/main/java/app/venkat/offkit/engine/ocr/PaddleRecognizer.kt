@@ -84,8 +84,8 @@ class PaddleRecognizer(
     }
 
     companion object {
-        const val DET_MODEL = "paddle/ch_PP-OCRv5_det_mobile.onnx"
-        const val REC_MODEL = "paddle/en_PP-OCRv5_rec_mobile.onnx"
+        const val DET_MODEL = "paddle/ch_PP-OCRv5_det_mobile.ort"
+        const val REC_MODEL = "paddle/en_PP-OCRv5_rec_mobile.ort"
         const val DICTIONARY = "paddle/en_dict.txt"
 
         /** One dictionary entry per line, UTF-8 (a final newline does not add an entry). */
@@ -93,7 +93,7 @@ class PaddleRecognizer(
 
         /**
          * The asset [name] as a read-only mapping of the APK (it must be stored uncompressed:
-         * `noCompress += "onnx"`), or, when it cannot be mapped, read once into a direct buffer.
+         * `noCompress += "ort"`), or, when it cannot be mapped, read once into a direct buffer.
          */
         private fun mapAsset(context: Context, name: String): ByteBuffer {
             try {

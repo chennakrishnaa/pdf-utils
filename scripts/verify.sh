@@ -20,11 +20,12 @@ APKANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
 ALLOWED_EXPORTED="app.venkat.offkit.MainActivity"
 # tessdata_fast 4.1.0 eng.traineddata (must match engine/ocr/OcrModel.kt).
 OCR_MODEL_SHA256="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
-# PP-OCRv5 models (RapidOCR 3.10.0 ONNX) and the English character list, as shipped in the APK
+# PP-OCRv5 models (RapidOCR 3.10.0 ONNX, converted to ORT format for the minimal runtime) and the
+# English character list, as shipped in the APK
 # (must match app/src/test/resources/paddle/README.md).
 PADDLE_ASSETS=(
-    "assets/paddle/ch_PP-OCRv5_det_mobile.onnx 4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
-    "assets/paddle/en_PP-OCRv5_rec_mobile.onnx c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
+    "assets/paddle/ch_PP-OCRv5_det_mobile.ort e69ee8240f9878f7ab8d4077c2789c90f8fb829054d27ec05251e62cbee015ba"
+    "assets/paddle/en_PP-OCRv5_rec_mobile.ort 273dd7a1b7597d3ba1f90d53b3cbf39b2ec51506b2b3e0268d8e3f01b9fa157b"
     "assets/paddle/en_dict.txt e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6"
 )
 # Every component of the merged manifest (anything new, for example from a library AAR, fails).
@@ -213,7 +214,7 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
         [[ "$got" == "$want" ]] || fail "$label APK: $name has SHA-256 $got, expected $want"
     done
     # The models are memory-mapped from the APK (AssetManager.openFd): they must be stored.
-    for name in assets/paddle/ch_PP-OCRv5_det_mobile.onnx assets/paddle/en_PP-OCRv5_rec_mobile.onnx; do
+    for name in assets/paddle/ch_PP-OCRv5_det_mobile.ort assets/paddle/en_PP-OCRv5_rec_mobile.ort; do
         unzip -Zv "$apk" "$name" | grep -qE 'compression method: +none \(stored\)' \
             || fail "$label APK: $name is compressed (needs noCompress)"
     done

@@ -19,6 +19,32 @@ Models (RapidOCR 3.10.0 ONNX conversions of PaddleOCR PP-OCRv5, Apache-2.0):
 - `en_PP-OCRv5_rec_mobile.onnx` SHA-256 `c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8`
   (https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx)
 
+These `.onnx` files are the sources. Since R1b the app ships them **converted to ORT format**
+(`src/main/assets/paddle/`), because the app's minimal ONNX Runtime build (`app/libs/`,
+`scripts/build-onnxruntime.sh`) reads only ORT-format models and contains only the kernels these two
+models need:
+
+- `ch_PP-OCRv5_det_mobile.ort` SHA-256 `e69ee8240f9878f7ab8d4077c2789c90f8fb829054d27ec05251e62cbee015ba` (4,987,536 bytes)
+- `en_PP-OCRv5_rec_mobile.ort` SHA-256 `273dd7a1b7597d3ba1f90d53b3cbf39b2ec51506b2b3e0268d8e3f01b9fa157b` (8,032,232 bytes)
+
+Conversion (the "models" step of `scripts/build-onnxruntime.sh`; Python 3.12 venv with onnxruntime
+1.32.0, flatbuffers 25.9.23, onnx 1.23.2, protobuf 7.36.2; the two `.onnx` files in `models/`):
+
+```sh
+python -I -m onnxruntime.tools.convert_onnx_models_to_ort --output_dir ortm \
+  --optimization_style Fixed --enable_type_reduction --target_platform arm models
+```
+
+It also writes `required_operators_and_types.config`, committed as
+`scripts/onnxruntime/required_operators_and_types.config`: a model change means converting again,
+committing the new config and rebuilding the runtime. The recorded fixtures below were made with the
+`.onnx` files on the full onnxruntime wheel; `PaddleOrtEndToEndTest` runs the shipped `.ort` files
+on the desktop `com.microsoft.onnxruntime:onnxruntime:1.32.0` (a full build). When the runtime was
+built (R1a), a linux x86_64 build with the app's exact minimal configuration ran the `.ort` files
+against the full runtime on the `.onnx` files: largest output difference 1.3e-4 (detection) and
+1.1e-4 (recognition), 95 of 95 crops gave identical text, 0 of 16,906 argmax steps differed. That host
+build is not part of the repository; the arm64 library has not been run anywhere.
+
 Environment: CPython 3.12, onnxruntime 1.32.0 (CPU, 1 thread), numpy 2.5.5, pillow 13.0.0, scipy 1.18.1
 (labelling only), font `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf` (Debian/Ubuntu `fonts-dejavu-core`).
 
