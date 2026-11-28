@@ -93,6 +93,26 @@ class OcrOnDeviceTest {
         assertFalse(bad.exists())
     }
 
+    /** PA3: the Enhanced engine (PP-OCRv5 on ONNX Runtime) in the `:engine` process. */
+    @Test
+    fun enhancedEngineInTheEngineProcessFindsTheWords() {
+        val engine = (context.applicationContext as PdfUtilApp).engine as PdfPageRenderer
+        val pdf = textPdf("enhanced.pdf")
+        val out = File(dir, "ocr-enhanced.txt")
+        val r = engine.ocrPage(pdf, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE)
+        assertTrue("got $r", r is PdfOcrText.Ok)
+        val (text, _) = OcrLimits.readTexts(out, (r as PdfOcrText.Ok).units, r.fullUnits)!!
+        val words = words(text)
+        for (w in listOf("quick", "brown", "fox", "jumps", "lazy", "dog", "offline", "recognition")) {
+            assertTrue("'$w' not in: $text", w in words)
+        }
+        // Three tightly set lines: one paragraph.
+        assertFalse("no blank line expected in: $text", text.trim().contains("\n\n"))
+        // The sessions are kept: a second page works too, and Standard still works afterwards.
+        assertTrue(engine.ocrPage(pdf, 0, File(dir, "ocr-enhanced2.txt"), null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE) is PdfOcrText.Ok)
+        assertTrue(engine.ocrPage(pdf, 0, File(dir, "ocr-standard.txt"), null, JobControl.None) is PdfOcrText.Ok)
+    }
+
     private fun words(text: String): List<String> =
         text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
 

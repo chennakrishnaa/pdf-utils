@@ -351,6 +351,19 @@ libpng (built as libpngx.so) — 1.6.48 — PNG Reference Library License versio
 
 tessdata_fast English model (assets/tessdata/eng.traineddata) — tag 4.1.0 — Apache-2.0 (H) — Copyright Google Inc. and the Tesseract contributors (https://github.com/tesseract-ocr/tessdata_fast)
 
+6. ENHANCED OCR ENGINE: ONNX RUNTIME AND THE PP-OCRV5 MODELS
+------------------------------------------------------------
+
+The native libraries libonnxruntime.so and libonnxruntime4j_jni.so and their Java binding (ai.onnxruntime) come from the package com.microsoft.onnxruntime:onnxruntime-android:1.32.0 (https://github.com/microsoft/onnxruntime, tag v1.32.0). They are loaded only in the app's separate :engine process, which recognises text in page images that MuPDF rendered there; the app hands them raw pixels only. The library's telemetry is switched off and its telemetry component is removed from the app, which has no network access. ONNX Runtime is built from many third-party components (listed in ThirdPartyNotices.txt in its source repository at that tag); this list does not yet name them one by one.
+
+Each entry below reads: name — version — licence — copyright.
+
+ONNX Runtime (Java/JNI binding and native library) — 1.32.0 — MIT (V) — Copyright (c) Microsoft Corporation
+
+PP-OCRv5 mobile text detection model (assets/paddle/ch_PP-OCRv5_det_mobile.onnx) — PP-OCRv5; ONNX conversion from RapidOCR 3.10.0 — Apache-2.0 (H) — Copyright PaddlePaddle Authors (https://github.com/PaddlePaddle/PaddleOCR); converted by the RapidOCR project (https://github.com/RapidAI/RapidOCR)
+
+PP-OCRv5 mobile English recognition model and its character list (assets/paddle/en_PP-OCRv5_rec_mobile.onnx, assets/paddle/en_dict.txt) — PP-OCRv5; ONNX conversion from RapidOCR 3.10.0 — Apache-2.0 (H) — Copyright PaddlePaddle Authors (https://github.com/PaddlePaddle/PaddleOCR); converted by the RapidOCR project (https://github.com/RapidAI/RapidOCR)
+
 LICENCE TEXTS
 =============
 
@@ -4061,3 +4074,28 @@ without fee, and encourage the use of this source code as a component
 to supporting the PNG file format in commercial products.  If you use
 this source code in a product, acknowledgment is not required but would
 be appreciated.
+
+(V) MIT License (ONNX Runtime)
+------------------------------
+
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
