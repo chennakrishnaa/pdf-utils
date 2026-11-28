@@ -18,8 +18,10 @@ import kotlin.concurrent.thread
 
 /**
  * The Enhanced engine end to end on the host: the real PP-OCRv5 models as shipped in
- * `src/main/assets/paddle/`, through [PaddleRecognizer] and [OrtInference] (the desktop ONNX
- * Runtime artifact provides the same `ai.onnxruntime` API with a linux-x64 native library).
+ * `src/main/assets/paddle/` (ORT format, the only format the app's minimal runtime reads), through
+ * [PaddleRecognizer] and [OrtInference]. The desktop ONNX Runtime artifact (a full build of the
+ * same release) provides the same `ai.onnxruntime` API with a linux-x64 native library and reads
+ * ORT-format files too; it is not the app's runtime, whose own host build agrees with it (README.md).
  *
  * Pages: the recorded 840 x 420 fixture (exact text) and three synthetic A4 pages at 300 dpi
  * (`src/test/resources/paddle/pages`, README.md there): paragraphs with real gaps, two columns,
@@ -69,6 +71,16 @@ class PaddleOrtEndToEndTest {
     }
 
     private fun run(p: PaddleFixtures.Gray): List<OcrLine> = recognizer.recognize(p.px, p.w, p.h, 300, JobControl.None)
+
+    /** The shipped models are ORT-format flatbuffers (file identifier "ORTM" at bytes 4-7), not ONNX. */
+    @Test
+    fun shippedModelsAreOrtFormat() {
+        for (name in listOf(PaddleRecognizer.DET_MODEL, PaddleRecognizer.REC_MODEL)) {
+            assertTrue("$name ends in .ort", name.endsWith(".ort"))
+            val head = File(assets, name).inputStream().use { it.readNBytes(8) }
+            assertEquals("$name file identifier", "ORTM", String(head, 4, 4, Charsets.US_ASCII))
+        }
+    }
 
     @Test
     fun recordedPageReadsExactly() {
