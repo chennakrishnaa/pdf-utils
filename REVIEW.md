@@ -947,3 +947,130 @@ Everything else important is tested against the real host MuPDF. The recogniser 
 - **Tuning (desktop Tesseract 5.5.0, the app's `eng` model; never measured on a phone).** Clean print: 0 of 1,008 words dropped on one page, 3 of 497 on another; the three were two words with an apostrophe that Tesseract scored near 0 and one Markdown link fragment. On the sample scan (six pages) 60 of 401 words were left out. Logo text that Tesseract scores at medium confidence still gets through, and some real handwritten or superscript text is removed from the default view. The sample is small: one scan and two clean pages.
 - **Not reviewed.** F1 has had no independent review. The findings of T6 other than OCR-11 still stand; OCR-9 now has a device test in `OcrOnDeviceTest` that has not been run.
 - **Docs.** F3 applied the eight "Docs statements to correct" above, after checking each against the code at `112c5fb`, and described F1 in `README.md`, `docs/play-listing.md`, `PRIVACY.md` (with its two copies) and `security/engine-audit.md`.
+
+## Review (Enhanced OCR engine, branch ocr-paddle)
+
+2026-11-28. An independent review of branch `ocr-paddle` at `d253f0c` (`git diff df56ba0..d253f0c`: 63 files, +4,036/-53). It adds the "Enhanced" engine: PP-OCRv5 mobile on ONNX Runtime 1.32.0, in `:engine`. The reviewer did not write any of it and changed no product code. The scratch tests behind the measurements below have been deleted.
+
+**Summary.** Gate: `./scripts/verify.sh` on `d253f0c` (this worktree) ends **`VERIFY OK`** (`BUILD SUCCESSFUL in 8m 28s`). The pure-Kotlin pipeline matches the Python prototype on six more synthetic pages, and it held up against every hostile input tried. Isolation holds: ORT is only in `engine/`, and the provider and permissions are removed in both APKs, with verify.sh checks that bite. Nothing found breaks a standing rule *today*. Two problems keep this from being releasable as built: the stock AAR carries a complete telemetry stack that is only switched off (PD-1), and the notices are incomplete (PD-2). The engine has never run on a device. Counts: 0 High, 4 Medium (PD-1, PD-2, PD-5, PD-10), 9 Low (PD-3, PD-4, PD-6 to PD-9, PD-11 to PD-13). IDs follow the order in which the findings were found, so read the Medium ones first.
+
+### Findings
+
+**PD-1 (Medium): the stock AAR ships a complete telemetry stack (Java uploader, native 1DS client, SQLite offline store). Only the manifest removal and the missing INTERNET permission keep it off.**
+Evidence: the AAR's `classes.jar` (SHA-256 `8e8dbb41…`, the same file as the prototype's download) holds `ai.onnxruntime.TelemetryInitializer` and `ai.onnxruntime.telemetry.{HttpClient, HttpClientRequest$Factory$AndroidUrlConnection, ConnectivityCallback, PowerInfoReceiver, Request}`. `javap -p -c` shows `HttpClient` reading `Settings.Secure` `android_id` (`calculateID`), the locale, the time zone and the device class. It registers a network callback and a `BATTERY_CHANGED` receiver, and it calls the native `setCacheFilePath` with a path under `java.io.tmpdir`. `libonnxruntime.so` (arm64-v8a) exports `Java_ai_onnxruntime_telemetry_HttpClient_*`. It contains `https://mobile.events.data.microsoft.com/OneCollector/1.0`, `telemetry_1ds.cc` and an SQLite events table (`CREATE TABLE IF NOT EXISTS events (record_id TEXT,tenant_token TEXT NOT NULL,…payload BLOB)`). It also contains the message "Android telemetry is unavailable because the 1DS Java HttpClient was not initialized". It imports no `socket`/`connect`/`getaddrinfo`: the upload goes through Java `HttpURLConnection`. Only `TelemetryInitializer.onCreate` constructs `HttpClient`. No other class in the jar references the telemetry package or `TelemetryInitializer`. `libonnxruntime4j_jni.so` names no telemetry class. So with the provider removed, nothing in our code path reaches the Java uploader. The native client then has neither an HTTP transport nor a cache path.
+Why it matters: privacy is the app's main promise. The guarantee rests on three things: a `tools:node="remove"` line, the absence of INTERNET, and strings-level reading of a 36 MB closed build. A future AAR bump, a manifest-merge change or an added library could revive it. `env.setTelemetry(false)` exists (`OrtEnvironment.setTelemetry(Z)` calls native `setTelemetry(JJZ)`, which calls `DisableTelemetryEvents`). It is called after `getEnvironment()`, though, so any event raised while the environment is created is not covered by it.
+Fix: before any release, build ONNX Runtime from source as a minimal build without telemetry (HANDOFF-NEXT already says so), or strip `ai/onnxruntime/telemetry/**` and `TelemetryInitializer` from the jar at build time. Add a verify.sh check that the dex has no `Lai/onnxruntime/telemetry/` class.
+
+**PD-2 (Medium): third-party notices for ONNX Runtime are incomplete.**
+Evidence: `THIRD_PARTY_NOTICES.md` §6 says "this list does not yet name them one by one". The AAR's `classes.jar` carries `META-INF/LICENSE-1DS` (Apache-2.0, the Microsoft 1DS SDK), and our notices do not mention it. The desktop jar of the same release carries `ThirdPartyNotices.txt` (341,120 bytes): protobuf, abseil, Eigen (MPL-2.0), flatbuffers, re2, onnx, SafeInt, nlohmann/json, Boost, among others. The .so also embeds SQLite and Dawn/Tint strings.
+Why it matters: BSD/MIT/Apache components ask for their notices in a binary distribution, and MPL-2.0 (Eigen) asks that recipients be told where the source is. Shipping as is would not comply.
+Fix: bundle ORT's `ThirdPartyNotices.txt` for v1.32.0 and `LICENSE-1DS` in `assets/`, and reference them from §6. A minimal source build would shrink the list.
+
+**PD-3 (Low): verify.sh's isolation check can be passed by a fully qualified name.**
+Evidence: `scripts/verify.sh` (new block after the Tesseract check) fails only on `ai.onnxruntime` outside `engine/`. Inside it, the check catches only an `import` line (`^import ai\.onnxruntime`). A call such as `ai.onnxruntime.OrtEnvironment.getEnvironment()` in `engine/MuPdfEngine.kt` passes. Nothing checks that UI code avoids `PaddleRecognizer` or `OrtPaddleModels`, which load ORT.
+Fix: grep for `ai\.onnxruntime` in every file under `src/main` except `OrtInference.kt`. Also fail on `PaddleRecognizer`/`engine.ocr.paddle` references outside `engine/`.
+
+**PD-4 (Low): "Better on faded text and handwriting" is stronger than the measurement.**
+Evidence: `strings_ocr.xml` `ocr_engine_enhanced_note`. The prototype's RESULTS.md counts 9–11 of 36 handwritten words read (Tesseract: 0), and README.md:12 says handwriting is not read reliably.
+Fix: "Often better on faded or low-quality scans; slower".
+
+**PD-5 (Medium): the release APK grew from 50.2 MB to 144.5 MB. The telemetry classes ship in it.**
+Evidence: `app/build/outputs/apk/release/app-release-unsigned.apk` is 144,540,077 bytes (T6 measured 50,210,568), and `app-debug.apk` is 149,059,181 bytes. `libonnxruntime.so` alone is 36,307,784 (arm64-v8a) plus 44,970,184 (x86_64) bytes, stored uncompressed. The release dex has 12 `Lai/onnxruntime/telemetry/` class references: R8 is off, so nothing is stripped.
+Why it matters: +94 MB for an optional, experimental engine roughly triples the download, and it contradicts the listing's "a small set of PDF tools".
+Fix: the minimal ORT build from PD-1, plus ABI splits or an App Bundle (arm64-v8a alone is +36 MB with the stock library). Or ship Enhanced as a separate download, which conflicts with "no network": an owner decision.
+
+**PD-6 (Low): the paragraph rule merges a heading into its first paragraph, and it never breaks on indentation alone.**
+Evidence: `ReadingOrder.paragraphStarts` (`ReadingOrder.kt`) breaks only when the pitch is over 1.4x the median *and* the gap is at least 0.5x the *taller* row's height. Take a 60-px heading 20 px above 40-px body lines (pitch 50). The pitch is 70 = 1.4x the median, which is not "over 1.4x", and the gap (20) is under 0.5 x 60. No break. Results of the scratch test are below.
+Fix: compare the gap with the *shorter* row's height (or the median line height), and treat a row whose height differs from its neighbour's by more than 1.3x as a break.
+
+**PD-7 (Low): XY-cut stops cutting after 40 levels, and its peeling order makes that reachable.**
+Evidence: `ReadingOrder.xycut` takes the first of equal widest gaps, so uniformly spaced rows are peeled one per level, and `MAX_DEPTH = 40` makes everything below the 40th cut a single leaf. If the leaf holds a two-column part, `rows()` merges the columns line by line.
+Fix: when several gaps tie, cut at all of them in one step (as the rows-only branch already does), or recurse on the larger side iteratively.
+
+**PD-8 (Low): the engine choice is lost on process death and is not part of the restored state.**
+Evidence: `OcrViewModel` doc: the engine "is never saved (a new process starts with Standard)"; `_engine = MutableStateFlow(TESSERACT)`. A user who chose Enhanced, went to another app and came back after process death sees Standard selected without notice. Text is deliberately not saved, so no result is restored with a wrong engine label. A rotation keeps the choice (the ViewModel survives).
+Fix: keep the engine (not text) in `SavedStateHandle`. It is not sensitive.
+
+**PD-9 (Low): the line-level filter drops whole correct lines.**
+Evidence: `PaddleConfidenceFilter.MIN_LINE_CONFIDENCE = 80`; every word carries its line's mean score (`PaddlePipeline.recognize`). The prototype's RESULTS.md records that one whole printed sentence was lost at 0.8 because a handwritten numeral in it pulled the line score down.
+Fix: score each word from its own characters' probabilities (`Decoded.probs` is already per character; split on the space class), and filter words as for Tesseract.
+
+### Item 1 in plain words (network and telemetry)
+
+In the built APKs (debug and unsigned release) no permission is declared (`aapt2 dump permissions` prints only the package). The only components are MainActivity, EngineService, FileProvider and InitializationProvider (`aapt2 dump xmltree`). verify.sh would fail if INTERNET came back (`verify.sh` §1 fails on any `uses-permission`), and if the telemetry provider came back (§2c compares the exact component list). The provider removal sits in `src/main`, so every variant inherits it. The androidTest APK was not inspected.
+
+The code that can still run is ONNX Runtime's native library and its JNI binding, in `:engine` only. The Java telemetry uploader (`ai.onnxruntime.telemetry.HttpClient`) is in the APK, but only the removed provider constructs it. That uploader is the part that reads `android_id`, registers a battery receiver and a network callback, and gives the native side a cache file path. Without it, the native 1DS client has no transport and no storage path, and it says so in its own log string. The .so imports no socket functions, and the app has no INTERNET permission, so the kernel would refuse a socket anyway. Nothing writes identifiers or queue files on this path, as far as static reading shows.
+
+Residual risk: (a) the conclusion about the native side comes from strings and symbols, not from running it. That covers the 1DS client staying inert without a Java client, and whether it makes an in-memory or on-disk SQLite store with a default path. A device run should list `:engine`'s files (`run-as … find`) after an Enhanced OCR. (b) `setTelemetry(false)` runs after the environment is created. (c) The whole guarantee hangs on one manifest line and one missing permission (PD-1).
+
+**PD-10 (Medium): the time limit and the memory on a phone have never been measured; the 180 s limit is a guess.**
+Evidence: HANDOFF-NEXT ("Never run on a device"). Host times through the real models, from a scratch JVM test: 1.8–3.6 s per page (degraded-300 2.2 s, clean-300 2.9 s, twocol-150 3.6 s with 124 boxes). Recognition costs about 0.03 s per box on the host. A dense page or a hostile one (4,000 boxes means 667 recognition calls of 6 crops) could plausibly pass `EngineLimits.ocrTotalMs` = 180 s on a phone 3–10x slower than the host. That is an estimate: the page would become an Err after three minutes. Memory in `:engine`, also an estimate: the 300 dpi page gray is 8.7 MB. The detection input is a Java `FloatArray` (22 MB for A4), and `FloatBuffer.wrap` on a heap array makes ORT copy it into native memory (another 22 MB). Then come the 1600x1216 output (7.8 MB), the label `IntArray` (7.8 MB) and ORT's CPU arena for the detection activations (likely 100–300 MB native, kept after the call because the arena is not shrunk). Tesseract's ~40–80 MB stays loaded once used. Total: plausibly 250–450 MB in `:engine`, and a low-memory phone may kill it.
+Fix: run `OcrOnDeviceTest` and a timing run on a low-end arm64 phone before exposing the option. Pass a direct buffer allocated once to `OnnxTensor.createTensor`. Consider arena shrinkage (run option `memory.enable_memory_arena_shrinkage`), or close the sessions when the OCR screen is left.
+
+**PD-11 (Low): docs that would be wrong if this shipped.**
+- README.md:3 "it requests no permissions, never connects to the internet, and has no ads, accounts or tracking": still true of behaviour, but the APK now contains disabled tracking code (PD-1). That is worth one honest sentence in PRIVACY.md.
+- README.md:12 "the page is recognised on the phone with Tesseract OCR (English only)": there are now two engines.
+- README.md:40 names only the Tesseract model hash. verify.sh now also checks the three `assets/paddle/` hashes and ORT's libraries.
+- README.md:44: the licence paragraph omits ONNX Runtime (MIT) and the PP-OCRv5 models (Apache-2.0).
+- PRIVACY.md:48 and docs/privacy/index.html:78 "with an English language model that comes with the app. The first time, the model is copied from the app into its private storage": wrong for Enhanced. Its two models are memory-mapped from the APK and never copied. ONNX Runtime and its disabled telemetry are not mentioned.
+- docs/play-listing.md:13 "a small set of PDF tools" against a 145 MB APK (PD-5); line 22 says nothing of the engine choice. Lines 28–30 are still true.
+- THIRD_PARTY_NOTICES.md §6: incomplete (PD-2).
+
+**PD-12 (Low): tests that assert too little.**
+- `PaddleOrtEndToEndTest` checks CER bounds and paragraph breaks on three pages only. No test compares the pipeline with the prototype on the degraded, serif, table or clean pages; this review did that by hand (below).
+- No test feeds NaN/Inf maps, a recognition output of the wrong size or a detection output of the wrong shape, though the code handles them (scratch results below).
+- No test covers `PaddleRecognizer` when the asset is missing or an `Error` (`UnsatisfiedLinkError`) is thrown at load. Reading the code: `init()` wraps only `Exception` (`PaddleRecognizer.kt`, `catch (e: Exception)`), so an `Error` escapes. `OcrPageOp.run` catches `Throwable` (`classifyRenderFailure(t)`), so the page still ends as a clean `Err`. The next page retries; after a failed static initialiser that becomes a `NoClassDefFoundError` each time, which is still a clean per-page error.
+- The new verify.sh checks were not exercised with a failing case. This review traced them (§1 permissions, §2c components, the ABI count of 4, the `stored` check). Each would fail if INTERNET, the provider, a third ABI or a compressed model came back.
+
+**PD-13 (Low): the OCR-1 50-character rule hides engine differences.**
+Evidence: a page whose text layer has 50 or more non-space characters reaches neither engine, and `OcrResult.recognised` stays false, so "Try the other engine" is hidden (`OcrResultScreen.kt`, `if (result.recognised)`). That is right for real text pages. A scan with a scanner footer (OCR-1), though, gives the same text under both engines with no button, and the user cannot tell why Enhanced changed nothing.
+Fix: part of fixing OCR-1. Say in the summary when a page used its own text layer.
+
+### Robustness (item 3), scratch JVM test with fake inference
+
+- **Sizes.** `PaddlePipeline.detSize`: 30000x40 → 1600x32, 40x30000 → 32x1600, 1x1 → 32x32, 4000x3000 → 1600x1216. All products fit in `Int`, and the largest detection tensor is 3x1600x1600 floats. `recognize` checks `gray.size` against `width.toLong() * height`. The crop width is capped at 3,200 (`BoxSampler.MAX_WIDTH`), so a batch is at most 6x3x48x3200 floats. Sampling indices are clamped (`maxX = rw - 1.001`, `xj = min(xi + 1, rw - 1)`). In the box-average branch `rw = regW / f`, so `bx0 + f <= rx1 <= pw`. No out-of-range read was found.
+- **Worst case.** A 1600x1600 map with 53,200 separate blobs, on a 4960x4960 page: the cap keeps 4,000 boxes. Labelling plus post-processing took 296 ms, the full recognise with a fake model 464 ms (667 recognition calls), reading order alone 12 ms. Nothing quadratic shows at this size: `ReadingOrder.rows` is O(n x rows), and the rows-only branch's `cuts.count` is at most 16 M steps.
+- **Hostile model output.** Detection maps with NaN, +Inf, -Inf or 1e30 in every 7th pixel, and recognition outputs of the same values: no exception and no lines, because NaN fails `>` and the argmax keeps the blank. A recognition output shorter than its shape throws `IllegalArgumentException("recognition output [1, 10, 438] for 1 crops")`, which `OcrPageOp` turns into a per-page Err. A detection shape mismatch is caught by the `require` in `detect`.
+- **Cancellation.** Checked around each model call, every 32 rows while labelling and between post-processing passes. The lag is one uninterruptible model call: 0.3–0.65 s on the host, per HANDOFF-NEXT, and an estimated several seconds on a phone.
+- **State and threads.** The sessions are kept for the life of `:engine`. `PaddleRecognizer.close()` frees them but production never calls it; process death frees them. `EngineServer` runs every request on one `newSingleThreadExecutor` worker, so two OCR requests never overlap and the non-thread-safe `pipeline` field is safe. The pipeline holds no buffers between calls.
+- **Missing asset.** `mapAsset` falls back to `assets.open`, which throws `FileNotFoundException`, an `IOException` that is rethrown as is: the page ends as `Err(Io)`.
+
+### Kotlin versus Python (item 4)
+
+Both ran on the same machine with the shipped models, the en dictionary, det side 1600, oriented boxes and 4 threads: `paddle_min.py` with `eval_ocr.xycut`, against `PaddlePipeline` in a scratch JVM test. Six synthetic pages not used by the tests: degraded-300, serif-300, table-300, clean-300, twocol-150, degraded-150.
+
+Box counts (30/30/154/59/124/30), the set of box texts and the word sequence in reading order are **identical** on all six. Box extents agree to 1 px, and scores agree to 4 decimals. The only difference in the line text is a double space in one table row in Python (an empty box joined with a space), which Kotlin collapses. The constants match the prototype: mean/std, 1/255, DB 0.3/0.6/1.5, min size 3, recognition height 48, minimum width 320, batch 6, labels blank + dictionary + space. Both misread the same table cell (`…lgpl-3.0.erBtml`): a model limit, not a port bug.
+
+New paragraph rule: 2 breaks on each prose page, 1 on twocol-150, 0 on the table. Every line passed the 80 filter on these clean synthetic pages, so the filter was not exercised.
+
+Paragraph rule on hand-built layouts (`ReadingOrder.paragraphStarts`):
+- A 60-px heading 20 px above body text: **no break** (PD-6).
+- 2+2 lines with a blank line between: a correct break.
+- Body text followed by a table at 1.5x pitch: no break between them.
+- A paragraph marked only by indentation: no break.
+- A right-aligned line after left-aligned lines: a break. The rows do not overlap, so the rule reads it as a column change. A signature line becoming its own paragraph is acceptable.
+
+### Engine choice and UI (item 5)
+
+- **Default:** unchanged, `TESSERACT` in `EngineRequest.OcrPage`, `PdfReader.ocr` and `OcrViewModel`.
+- **On the wire:** a missing `ocrEngine` field means Tesseract, and an unknown name is a malformed request (`EngineWire.kt`, `requireNotNull(OcrEngineKind.fromWire(name))`).
+- **Filter:** each engine has its own rule (`ocrTextRuleFor`).
+- **"Try the other engine":** asks before discarding unexported text (`OcrScreen.kt`, `onTryOtherEngine = { confirmDiscard(vm::tryOtherEngine) }`). It is ignored while busy, and it takes the result's engine rather than the radio button's, so it always switches.
+- **Rotation and process death:** a rotation keeps the engine; process death resets it (PD-8).
+- **Text-layer pages:** identical under both engines, because neither runs.
+- **Strings:** fine apart from PD-4.
+
+### Not verified
+
+- Anything on a device: the AAR's native libraries on arm64, `AssetManager.openFd` mapping, the removed provider at runtime, files written by `:engine` (the native 1DS/SQLite path: check with `run-as app.venkat.offkit find .` after an Enhanced OCR), speed, native memory, cancellation lag, `OcrOnDeviceTest`, emulator and isolation smokes (no KVM).
+- A disassembly of `libonnxruntime.so` (strings and symbols only). Whether `getEnvironment()` emits an event before `setTelemetry(false)` runs.
+- The androidTest APK's merged manifest. R8 with `-keep class ai.onnxruntime.**` (R8 is off).
+- Whether PaddleOCR or RapidOCR ship a NOTICE file that Apache-2.0 §4(d) would require reproducing (no network here). The Apache text (H) is present, and the models are unmodified.
+- The unit test totals of this gate run: only `VERIFY OK` and exit 0 were read.
+
+### Decisions for the owner
+
+1. Ship Enhanced only on a minimal from-source ONNX Runtime without telemetry (PD-1, PD-5)? Or accept the stock AAR, with telemetry code present but unreachable, and say so in PRIVACY.md?
+2. Is +94 MB (+36 MB arm64-only) acceptable for an experimental option, or should Enhanced wait for a smaller build or ABI splits?
+3. A line-level or a word-level filter for Enhanced (PD-9)?
+4. Keep "Enhanced (experimental)" visible in a release before any device timing (PD-10)?
