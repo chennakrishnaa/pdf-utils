@@ -31,7 +31,9 @@ import app.venkat.offkit.R
 import app.venkat.offkit.ui.components.OffkitLazyScaffold
 import app.venkat.offkit.ui.components.OffkitNavIcon
 import app.venkat.offkit.ui.components.OffkitOutlinedButton
+import app.venkat.offkit.ui.components.OffkitTextButton
 import app.venkat.offkit.ui.components.OffkitTonalButton
+import app.venkat.offkit.engine.OcrEngineKind
 
 const val TAG_OCR_RESULT = "ocr_result"
 const val TAG_OCR_SUMMARY = "ocr_summary"
@@ -41,6 +43,7 @@ const val TAG_OCR_SAVE = "ocr_save"
 const val TAG_OCR_SHARE = "ocr_share"
 const val TAG_OCR_ANOTHER = "ocr_another"
 const val TAG_OCR_UNCERTAIN = "ocr_uncertain"
+const val TAG_OCR_TRY_OTHER_ENGINE = "ocr_try_other_engine"
 
 /** Test tag of the preview block of page [number] (1-based). */
 fun ocrPageTag(number: Int): String = "ocr_page_$number"
@@ -50,7 +53,9 @@ fun ocrPageTag(number: Int): String = "ocr_page_$number"
  * [ExtractLimits.PREVIEW_PAGE_CHARS] chars, the export uses all of it), Copy / Save as Word /
  * Share, and "Extract from another PDF". When recognition left out uncertain words, a "Show
  * uncertain text" switch under the summary picks the view shown, counted and exported. The actions
- * are disabled when the view shown has no text, and while saving or sharing.
+ * are disabled when the view shown has no text, and while saving or sharing. When a page was
+ * recognised, the summary names the engine and "Try the other engine" reads the same pages again
+ * with the other one ([onTryOtherEngine]; the caller asks before discarding unexported text).
  */
 @Composable
 internal fun OcrResultScreen(
@@ -63,6 +68,7 @@ internal fun OcrResultScreen(
     onShare: () -> Unit,
     onAnother: () -> Unit,
     onShowUncertain: (Boolean) -> Unit = {},
+    onTryOtherEngine: () -> Unit = {},
 ) {
     val result = state.result
     val text = state.shown
@@ -110,6 +116,17 @@ internal fun OcrResultScreen(
             modifier = Modifier.fillMaxSize().testTag(TAG_OCR_PREVIEW),
         ) {
             item(key = "summary") { Summary(state) }
+            // Only when a page was recognised: text layers come out the same with either engine.
+            if (result.recognised) {
+                item(key = "otherEngine") {
+                    OffkitTextButton(
+                        stringResource(R.string.ocr_try_other_engine),
+                        onTryOtherEngine,
+                        enabled = busy == null,
+                        testTag = TAG_OCR_TRY_OTHER_ENGINE,
+                    )
+                }
+            }
             if (result.hasUncertain) {
                 item(key = "uncertain") { UncertainSwitch(state.showUncertain, enabled = busy == null, onChange = onShowUncertain) }
             }
@@ -166,6 +183,13 @@ private fun Summary(state: OcrState.Done) {
         }
         if (result.failedPages > 0) add(pluralStringResource(R.plurals.ocr_result_failed, result.failedPages, result.failedPages))
         if (result.textLeftOut) add(stringResource(R.string.ocr_result_left_out))
+        if (result.recognised) {
+            val engine = when (state.engine) {
+                OcrEngineKind.TESSERACT -> R.string.ocr_result_engine_standard
+                OcrEngineKind.PADDLE -> R.string.ocr_result_engine_enhanced
+            }
+            add(stringResource(R.string.ocr_result_engine, stringResource(engine)))
+        }
     }
     Text(
         lines.joinToString(". ", postfix = "."),

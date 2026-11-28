@@ -20,6 +20,11 @@
     <string name="ocr_range_from_after_to">The first page must come before the last.</string>
     <string name="ocr_long_note">Reading many scanned pages can take several minutes. Keep Offkit open until it finishes.</string>
     <string name="action_extract">Extract text</string>
+    <string name="ocr_section_engine">Recognition engine</string>
+    <string name="ocr_engine_standard">Standard</string>
+    <string name="ocr_engine_standard_note">Best for clean printed pages</string>
+    <string name="ocr_engine_enhanced">Enhanced (experimental)</string>
+    <string name="ocr_engine_enhanced_note">Better on faded text and handwriting; slower</string>
 
     <!-- Running -->
     <string name="ocr_reading">Reading the text</string>
@@ -36,6 +41,11 @@
     </plurals>
     <string name="ocr_result_left_out">Some text was left out because it was too long</string>
     <string name="ocr_result_none">No text was found</string>
+    <!-- %1$s: ocr_result_engine_standard or ocr_result_engine_enhanced -->
+    <string name="ocr_result_engine">Recognition engine: %1$s</string>
+    <string name="ocr_result_engine_standard">Standard</string>
+    <string name="ocr_result_engine_enhanced">Enhanced</string>
+    <string name="ocr_try_other_engine">Try the other engine</string>
     <string name="ocr_result_unclear">No clear text was found. Turn on Show uncertain text to see what was recognised</string>
     <string name="ocr_show_uncertain">Show uncertain text</string>
     <string name="ocr_show_uncertain_note">Marks that didn\'t look like text, such as signatures and logos, are hidden unless this is on.</string>

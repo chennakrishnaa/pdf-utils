@@ -14,6 +14,7 @@ import app.venkat.offkit.core.ReaderText
 import app.venkat.offkit.core.UriIo
 import app.venkat.offkit.core.textexport.CopyOutcome
 import app.venkat.offkit.core.textexport.TextExport
+import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.ReaderPassword
 import app.venkat.offkit.feature.reader.PasswordProblem
@@ -36,6 +37,10 @@ import kotlin.coroutines.cancellation.CancellationException
  * gives its text layer, or, when that has fewer than [ExtractLimits.MIN_TEXT_LAYER_CHARS] non-whitespace
  * characters, the engine's recognition. The text lives in this ViewModel only: never in saved state,
  * never on disk except through an export the user chose. A restored process starts [OcrState.Empty].
+ *
+ * The recognition engine ([engine], "Standard" or "Enhanced") is held here, beside the state: it
+ * outlives a configuration change with the ViewModel, carries over to the next PDF, and is never
+ * saved (a new process starts with Standard).
  */
 class OcrViewModel internal constructor(
     app: Application,
@@ -45,6 +50,11 @@ class OcrViewModel internal constructor(
 
     private val _state = MutableStateFlow<OcrState>(OcrState.Empty)
     val state: StateFlow<OcrState> = _state.asStateFlow()
+
+    private val _engine = MutableStateFlow(OcrEngineKind.TESSERACT)
+
+    /** The recognition engine the next run uses (Standard by default). */
+    val engine: StateFlow<OcrEngineKind> = _engine.asStateFlow()
 
     private val _busy = MutableStateFlow<OcrBusy?>(null)
 
@@ -179,6 +189,27 @@ class OcrViewModel internal constructor(
         _state.value = s.copy(from = from, to = to, problem = rangeProblem(from, to, s.pageCount))
     }
 
+    /** Picks the recognition engine of the next run. Ignored while a run is going. */
+    fun setEngine(kind: OcrEngineKind) {
+        if (_state.value is OcrState.Running) return
+        _engine.value = kind
+    }
+
+    /**
+     * "Try the other engine": reads the same document and range again with the engine the result
+     * did not use, which becomes the chosen one. The screen asks first when the text on screen was
+     * not exported ([OcrState.Done.needsDiscardConfirm]). Ignored unless Done, or while saving or
+     * sharing.
+     */
+    fun tryOtherEngine() {
+        val s = _state.value as? OcrState.Done ?: return
+        if (_busy.value != null) return
+        if (document == null) return
+        _engine.value = s.engine.other()
+        _state.value = readyAgain()
+        run()
+    }
+
     /** Starts reading the range. No-op unless Ready with a valid range. */
     fun run() {
         val s = _state.value as? OcrState.Ready ?: return
@@ -187,18 +218,19 @@ class OcrViewModel internal constructor(
         val first = s.from.trim().toInt() - 1
         val last = s.to.trim().toInt() - 1
         val total = last - first + 1
+        val kind = _engine.value
         val gen = ++generation
         readyBeforeRun = s
         _state.value = OcrState.Running(s.name, 1, total)
         runJob = viewModelScope.launch {
-            val outcome = extract(doc, first..last) { index ->
+            val outcome = extract(doc, first..last, kind) { index ->
                 if (gen == generation) _state.value = OcrState.Running(s.name, index + 1, total)
             }
             if (gen != generation) return@launch
             runJob = null
             _state.value = when (outcome) {
                 is RunOutcome.Stopped -> OcrState.Failed(outcome.error, s.name)
-                is RunOutcome.Finished -> OcrState.Done(s.name, outcome.result)
+                is RunOutcome.Finished -> OcrState.Done(s.name, outcome.result, engine = kind)
             }
         }
     }
@@ -208,8 +240,8 @@ class OcrViewModel internal constructor(
         data class Stopped(val error: PdfError) : RunOutcome
     }
 
-    /** Reads [range] of [doc]; [onPage] with the position in the run before each page. */
-    private suspend fun extract(doc: ReaderDocument, range: IntRange, onPage: (Int) -> Unit): RunOutcome {
+    /** Reads [range] of [doc], recognising with [kind]; [onPage] with the position in the run before each page. */
+    private suspend fun extract(doc: ReaderDocument, range: IntRange, kind: OcrEngineKind, onPage: (Int) -> Unit): RunOutcome {
         val pages = ArrayList<String>()
         val fullPages = ArrayList<String>()
         val numbers = ArrayList<Int>()
@@ -218,7 +250,8 @@ class OcrViewModel internal constructor(
         var anyUncertain = false
         var total = 0L
         var lastError: PdfError? = null
-        fun result(cutShort: Boolean) = OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages)
+        var recognised = false
+        fun result(cutShort: Boolean) = OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised)
         for ((index, page) in range.withIndex()) {
             currentCoroutineContext().ensureActive()
             onPage(index)
@@ -239,7 +272,8 @@ class OcrViewModel internal constructor(
                 }
             }
             if (text == null) {
-                when (val o = reader.ocr(doc, page)) {
+                recognised = true
+                when (val o = reader.ocr(doc, page, kind)) {
                     is ReaderOcr.Ok -> {
                         text = o.text
                         // Equal texts share one String, so a page with nothing left out is held once.
