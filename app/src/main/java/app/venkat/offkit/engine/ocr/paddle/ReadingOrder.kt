@@ -19,6 +19,10 @@ import kotlin.math.min
  *   to right.
  *
  * The result is blocks, each a list of rows, each a list of indices into the input.
+ *
+ * Paragraphs ([paragraphStarts]) are not the blocks: on loosely spaced text almost every row is
+ * its own block (every row gap is a horizontal cut). A row starts a paragraph only after a real
+ * gap or a column change; see there.
  */
 internal object ReadingOrder {
     private const val MAX_DEPTH = 40
@@ -39,6 +43,74 @@ internal object ReadingOrder {
         val g = boxes.map(::geom)
         val out = ArrayList<List<List<Int>>>()
         xycut(boxes, g, boxes.indices.toList(), 0, out, cancelled)
+        return out
+    }
+
+    /** A row pitch over this many times the page's median pitch is a paragraph gap... */
+    const val PARAGRAPH_PITCH = 1.4
+
+    /** ...when the empty space is also at least this many line heights. */
+    const val PARAGRAPH_MIN_GAP = 0.5
+
+    /** With fewer than [MIN_PITCHES] pitches, empty space over this many line heights is a gap. */
+    const val PARAGRAPH_GAP = 1.5
+
+    /** Pitches needed for a median worth comparing with. */
+    const val MIN_PITCHES = 3
+
+    /**
+     * For [rows] in reading order (each a list of indices into [boxes]), whether each row starts
+     * a new paragraph. The first row never does. A later row does when
+     *
+     * - it starts a new column: its centre lies above the previous row's centre, or the two
+     *   rows do not overlap horizontally; or
+     * - its pitch (centre distance to the previous row, measured along the previous row's
+     *   slope, so a skewed page measures the same) is over [PARAGRAPH_PITCH] times the median
+     *   pitch of the page's rows (column changes left out) and the empty space between the two
+     *   rows (pitch minus half of each row's height) is at least [PARAGRAPH_MIN_GAP] times the
+     *   taller row's height; on a page with fewer than [MIN_PITCHES] such pitches, when that
+     *   empty space is over [PARAGRAPH_GAP] times the taller row's height instead.
+     *
+     * Pitch rather than box gaps alone: detected boxes are about as tall as the line pitch of
+     * ordinary text, so an empty line between paragraphs leaves a gap of less than one box height,
+     * while mixed font sizes leave gaps of half a box height inside a paragraph (measured on the
+     * synthetic pages in src/test/resources/paddle/pages). A row's centre is the mean of its
+     * boxes' centres and its height the median of their heights.
+     */
+    fun paragraphStarts(boxes: List<TextBox>, rows: List<List<Int>>): BooleanArray {
+        val out = BooleanArray(rows.size)
+        if (rows.size < 2) return out
+        val g = boxes.map(::geom)
+        fun xc(r: List<Int>) = r.sumOf { g[it].xc } / r.size
+        fun yc(r: List<Int>) = r.sumOf { g[it].yc } / r.size
+        fun h(r: List<Int>) = median(DoubleArray(r.size) { g[r[it]].h })
+        val pitch = DoubleArray(rows.size)
+        val gap = DoubleArray(rows.size)
+        val tall = DoubleArray(rows.size)
+        val pitches = ArrayList<Double>()
+        for (k in 1 until rows.size) {
+            val prev = rows[k - 1]
+            val cur = rows[k]
+            val ph = h(prev)
+            val ch = h(cur)
+            val overlap = min(prev.maxOf { boxes[it].x1 }, cur.maxOf { boxes[it].x1 }) -
+                max(prev.minOf { boxes[it].x0 }, cur.minOf { boxes[it].x0 })
+            // Compare centres at the same x along the previous row's widest box, so skew adds no gap.
+            val slope = g[prev.maxBy { boxes[it].x1 - boxes[it].x0 }].slope
+            pitch[k] = yc(cur) - (yc(prev) + slope * (xc(cur) - xc(prev)))
+            gap[k] = pitch[k] - (ph + ch) / 2
+            tall[k] = max(ph, ch)
+            if (pitch[k] < 0 || overlap <= 0) out[k] = true else pitches.add(pitch[k])
+        }
+        val median = if (pitches.isEmpty()) 0.0 else median(pitches.toDoubleArray())
+        for (k in 1 until rows.size) {
+            if (out[k]) continue
+            out[k] = if (pitches.size >= MIN_PITCHES) {
+                pitch[k] > PARAGRAPH_PITCH * median && gap[k] >= PARAGRAPH_MIN_GAP * tall[k]
+            } else {
+                gap[k] > PARAGRAPH_GAP * tall[k]
+            }
+        }
         return out
     }
 

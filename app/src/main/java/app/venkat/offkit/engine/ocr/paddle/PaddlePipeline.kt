@@ -31,8 +31,9 @@ class PaddlePipeline(
      * Text lines of the 8-bit gray page [gray] (`width * height` bytes, rows top to bottom,
      * 0 black, 255 white) in reading order. Each line is one text row; its words are the row's
      * text split on spaces, and every word of a detected box carries that box's recognition
-     * score (mean character probability) x 100 as its confidence. `newParagraph` marks the first
-     * line of each XY-cut block after the first. Rows with no text are left out.
+     * score (mean character probability) x 100 as its confidence. `newParagraph` marks a line
+     * after a real vertical gap or a column change ([ReadingOrder.paragraphStarts], measured
+     * between the rows that have text). Rows with no text are left out.
      *
      * When [job] is cancelled (checked around each model call and inside long loops) this
      * returns an empty list quickly. Exceptions from the inference objects propagate.
@@ -46,20 +47,21 @@ class PaddlePipeline(
         val texts = recognizeBoxes(gray, width, height, boxes, cancelled) ?: return emptyList()
         val blocks = ReadingOrder.order(boxes, cancelled)
         if (cancelled()) return emptyList()
-        val out = ArrayList<OcrLine>()
-        for (block in blocks) {
-            var first = true
-            for (row in block) {
-                val words = ArrayList<OcrWord>()
-                for (i in row) {
-                    val conf = (texts[i].score * 100).toFloat()
-                    for (w in texts[i].text.split(' ')) if (w.isNotEmpty()) words.add(OcrWord(w, conf))
-                }
-                if (words.isEmpty()) continue
-                out.add(OcrLine(words, newParagraph = first && out.isNotEmpty()))
-                first = false
+        val rows = ArrayList<List<Int>>()
+        val lineWords = ArrayList<List<OcrWord>>()
+        for (row in blocks.flatten()) {
+            val words = ArrayList<OcrWord>()
+            for (i in row) {
+                val conf = (texts[i].score * 100).toFloat()
+                for (w in texts[i].text.split(' ')) if (w.isNotEmpty()) words.add(OcrWord(w, conf))
             }
+            if (words.isEmpty()) continue
+            rows.add(row)
+            lineWords.add(words)
         }
+        val starts = ReadingOrder.paragraphStarts(boxes, rows)
+        val out = ArrayList<OcrLine>(rows.size)
+        for (k in rows.indices) out.add(OcrLine(lineWords[k], newParagraph = starts[k]))
         return out
     }
 

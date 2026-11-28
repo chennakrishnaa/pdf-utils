@@ -259,9 +259,9 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
 
     /**
      * Engine kinds whose [ocrPage] fails every page with `Err(Io(UnsupportedOperationException))`,
-     * as the engine does for a recogniser that is not built (default: Paddle, as in the app today).
+     * as the engine does for a recogniser whose model cannot be loaded (default: none).
      */
-    val ocrUnsupported: MutableSet<OcrEngineKind> = ConcurrentHashMap.newKeySet<OcrEngineKind>().apply { add(OcrEngineKind.PADDLE) }
+    val ocrUnsupported: MutableSet<OcrEngineKind> = ConcurrentHashMap.newKeySet()
 
     /** Canned [ocrPage] text per page index; a page without an entry has no text (`Ok(0, 0, false)`). */
     val ocrTexts: MutableMap<Int, String> = ConcurrentHashMap()
@@ -307,7 +307,7 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
         }
         beforeOcr(page)
         if (job.isCancelled()) return fail(PdfError.Cancelled)
-        if (engine in ocrUnsupported) return fail(PdfError.Io(UnsupportedOperationException("${engine.wireName} recogniser not built")))
+        if (engine in ocrUnsupported) return fail(PdfError.Io(UnsupportedOperationException("${engine.wireName} recogniser unavailable")))
         ocrErrors[page]?.let { return fail(it) }
         val text = ocrTexts[page] ?: ""
         val full = ocrFullTexts[page] ?: text

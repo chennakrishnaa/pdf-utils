@@ -446,6 +446,7 @@ class OcrScreenTest {
 
     @Test
     fun enhancedTodayEndsWithPagesThatCouldNotBeReadAndNoCrash() {
+        fake.ocrUnsupported.add(OcrEngineKind.PADDLE) // an Enhanced engine whose models cannot be loaded
         fake.readerPages = List(2) { PageDims(595f, 842f) }
         fake.ocrTexts[0] = "a"
         fake.ocrTexts[1] = "b"

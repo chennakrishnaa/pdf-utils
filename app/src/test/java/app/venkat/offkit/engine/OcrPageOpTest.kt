@@ -272,14 +272,18 @@ class OcrPageOpTest {
     }
 
     @Test
-    fun paddleStubAndThrowingProviderAreIoAndTheEngineCarriesOn() {
+    fun aRecogniserThatThrowsAndAThrowingProviderAreIoAndTheEngineCarriesOn() {
         val f = pdf("s.pdf")
         val fake = Fake()
         var throwOnce = true
         val engine = MuPdfEngine(ocr = { kind ->
             when (kind) {
                 OcrEngineKind.TESSERACT -> fake
-                OcrEngineKind.PADDLE -> app.venkat.offkit.engine.ocr.PaddleRecognizerNotBuilt
+                // As the Enhanced recogniser does when its models cannot be used.
+                OcrEngineKind.PADDLE -> object : app.venkat.offkit.engine.ocr.OcrRecognizer {
+                    override fun recognize(gray: ByteArray, width: Int, height: Int, dpi: Int, job: JobControl) =
+                        throw UnsupportedOperationException("no model")
+                }
             }
         })
         out().let { o -> assertErr(engine.ocrPage(f, 0, o, null, JobControl.None, OcrEngineKind.PADDLE), o) { e -> e is PdfError.Io && e.cause is UnsupportedOperationException } }

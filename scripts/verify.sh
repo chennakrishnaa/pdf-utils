@@ -3,7 +3,10 @@
 #   - no declared or requested permissions,
 #   - no exported component other than MainActivity,
 #   - native libs only for arm64-v8a / x86_64, with MuPDF and Tesseract present for arm64-v8a,
-#   - the bundled OCR model assets/tessdata/eng.traineddata with its expected SHA-256.
+#   - the bundled OCR model assets/tessdata/eng.traineddata with its expected SHA-256,
+#   - the Enhanced OCR models and dictionary in assets/paddle/ with their expected SHA-256s,
+#     ONNX Runtime's libraries for exactly arm64-v8a and x86_64, and exactly the app's own
+#     components in the merged manifest (none from ONNX Runtime).
 set -euo pipefail
 
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
@@ -17,6 +20,18 @@ APKANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
 ALLOWED_EXPORTED="app.venkat.offkit.MainActivity"
 # tessdata_fast 4.1.0 eng.traineddata (must match engine/ocr/OcrModel.kt).
 OCR_MODEL_SHA256="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+# PP-OCRv5 models (RapidOCR 3.10.0 ONNX) and the English character list, as shipped in the APK
+# (must match app/src/test/resources/paddle/README.md).
+PADDLE_ASSETS=(
+    "assets/paddle/ch_PP-OCRv5_det_mobile.onnx 4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
+    "assets/paddle/en_PP-OCRv5_rec_mobile.onnx c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
+    "assets/paddle/en_dict.txt e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6"
+)
+# Every component of the merged manifest (anything new, for example from a library AAR, fails).
+EXPECTED_COMPONENTS="activity app.venkat.offkit.MainActivity
+provider androidx.core.content.FileProvider
+provider androidx.startup.InitializationProvider
+service app.venkat.offkit.engine.remote.EngineService"
 
 fail() {
     echo "VERIFY FAIL: $*" >&2
@@ -42,6 +57,19 @@ TESS_REFS="$(grep -rlE 'com\.googlecode\.(tesseract|leptonica)' "$ROOT/app/src/m
 echo "==> No com.googlecode.tesseract / com.googlecode.leptonica use outside engine/"
 grep -qF "$OCR_MODEL_SHA256" "$ROOT/app/src/main/java/app/venkat/offkit/engine/ocr/OcrModel.kt" \
     || fail "OCR model hash in verify.sh and engine/ocr/OcrModel.kt differ"
+
+# ONNX Runtime (Enhanced OCR) likewise loads only in the :engine process: no source outside engine/
+# may name it, and exactly one source file (engine/ocr/paddle/OrtInference.kt) imports it.
+ORT_REFS="$(grep -rlE 'ai\.onnxruntime' "$ROOT/app/src/main/java" | grep -v '/app/venkat/offkit/engine/' || true)"
+[[ -z "$ORT_REFS" ]] || fail "ai.onnxruntime used outside engine/: $ORT_REFS"
+ORT_IMPORTS="$(grep -rlE '^import ai\.onnxruntime' "$ROOT/app/src/main/java" | sed "s|^$ROOT/||" || true)"
+[[ "$ORT_IMPORTS" == "app/src/main/java/app/venkat/offkit/engine/ocr/paddle/OrtInference.kt" ]] \
+    || fail "ai.onnxruntime must be imported only by engine/ocr/paddle/OrtInference.kt (found: ${ORT_IMPORTS:-none})"
+echo "==> ai.onnxruntime imported only by engine/ocr/paddle/OrtInference.kt"
+for entry in "${PADDLE_ASSETS[@]}"; do
+    grep -qF "${entry#* }" "$ROOT/app/src/test/resources/paddle/README.md" \
+        || fail "hash of ${entry% *} in verify.sh and app/src/test/resources/paddle/README.md differ"
+done
 
 echo "==> ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug"
 ./gradlew --console=plain assembleDebug assembleRelease testDebugUnitTest lintDebug \
@@ -118,6 +146,23 @@ for el in (app if app is not None else []):
     [[ "$engine_service" == ":engine false" ]] \
         || fail "$label APK: EngineService must be declared with process=\":engine\" exported=\"false\" (got '${engine_service:-missing}')"
 
+    # 2c. Exactly the expected components (a library AAR can merge in providers or receivers;
+    # ONNX Runtime's telemetry provider must stay removed).
+    local components
+    components="$(python3 -I -c '
+import sys
+import xml.etree.ElementTree as ET
+A = "{http://schemas.android.com/apk/res/android}"
+app = ET.fromstring(sys.stdin.read()).find("application")
+for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A + "name", ""))):
+    if el.tag in ("activity", "activity-alias", "service", "receiver", "provider"):
+        print(el.tag, el.get(A + "name", ""))
+' <<<"$manifest")" || fail "$label: could not parse manifest components"
+    echo "--- components ($label):"
+    echo "$components"
+    [[ "$components" == "$EXPECTED_COMPONENTS" ]] \
+        || fail "$label APK components differ from the expected list: $(tr '\n' ';' <<<"$components")"
+
     # 3. Native ABIs.
     local entries
     entries="$(unzip -Z1 "$apk")" || fail "$label: cannot list APK entries"
@@ -132,6 +177,15 @@ for el in (app if app is not None else []):
     grep -qxF 'lib/arm64-v8a/libtesseract.so' <<<"$entries" \
         || fail "$label APK lacks lib/arm64-v8a/libtesseract.so"
 
+    local abi lib
+    for abi in arm64-v8a x86_64; do
+        for lib in libonnxruntime.so libonnxruntime4j_jni.so; do
+            grep -qxF "lib/$abi/$lib" <<<"$entries" || fail "$label APK lacks lib/$abi/$lib"
+        done
+    done
+    [[ "$(grep -cE '^lib/[^/]+/libonnxruntime(4j_jni)?\.so$' <<<"$entries")" == 4 ]] \
+        || fail "$label APK: ONNX Runtime libraries for other ABIs: $(grep -E 'libonnxruntime' <<<"$entries" | tr '\n' ' ')"
+
     # 4. The OCR model.
     local model_sha
     model_sha="$(unzip -p "$apk" assets/tessdata/eng.traineddata | sha256sum | cut -d' ' -f1)" \
@@ -139,6 +193,18 @@ for el in (app if app is not None else []):
     echo "--- assets/tessdata/eng.traineddata SHA-256 ($label): $model_sha"
     [[ "$model_sha" == "$OCR_MODEL_SHA256" ]] \
         || fail "$label APK: assets/tessdata/eng.traineddata has SHA-256 $model_sha, expected $OCR_MODEL_SHA256"
+    local entry name want got
+    for entry in "${PADDLE_ASSETS[@]}"; do
+        name="${entry% *}"; want="${entry#* }"
+        got="$(unzip -p "$apk" "$name" | sha256sum | cut -d' ' -f1)" || fail "$label: cannot read $name"
+        echo "--- $name SHA-256 ($label): $got"
+        [[ "$got" == "$want" ]] || fail "$label APK: $name has SHA-256 $got, expected $want"
+    done
+    # The models are memory-mapped from the APK (AssetManager.openFd): they must be stored.
+    for name in assets/paddle/ch_PP-OCRv5_det_mobile.onnx assets/paddle/en_PP-OCRv5_rec_mobile.onnx; do
+        unzip -Zv "$apk" "$name" | grep -qE 'compression method: +none \(stored\)' \
+            || fail "$label APK: $name is compressed (needs noCompress)"
+    done
     echo "--- native libs ($label):"
     grep '^lib/' <<<"$entries" || true
 }

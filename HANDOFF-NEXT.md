@@ -112,6 +112,20 @@ Either ship 1.0.0 as built and add features in 1.1, or hold 1.0.0 for item 1. Sh
 - The privacy policy and the store listing must be updated for each feature that changes what the app does with files (for example an unprotected copy from "remove password").
 - Gates before any merge to `main`: `./scripts/verify.sh`, `sg kvm -c './scripts/emulator-smoke.sh'`, `sg kvm -c './scripts/isolation-smoke.sh'`; for a release also `release.sh` and `release-smoke.sh`. Bump `versionCode` once 1.0.0 is on Play.
 
+## Enhanced engine (experimental, branch ocr-paddle)
+
+**What it is.** The OCR screen's "Enhanced" choice now runs PaddleOCR PP-OCRv5 (mobile text detection + English recognition, the RapidOCR 3.10.0 ONNX conversions, Apache-2.0) on ONNX Runtime 1.32.0 (MIT), in the `:engine` process only. Code: `engine/ocr/PaddleRecognizer.kt` (lazy: first Enhanced request memory-maps both models straight from the APK, where they are stored uncompressed, creates the sessions and keeps them for the life of the process; a load failure is the per-page error and is retried on the next page) and `engine/ocr/paddle/OrtInference.kt` (the only file that imports `ai.onnxruntime`). Sessions: CPU only, intra-op threads min(4, cores), inter-op 1, sequential, all graph optimisations; no NNAPI/XNNPACK. Paragraph breaks come only from a real gap (row pitch over 1.4x the page median) or a column change (`ReadingOrder.paragraphStarts`).
+
+**Sizes.** Models 4.8 MB (detection) + 7.9 MB (recognition) + a 1.4 KB character list. ONNX Runtime adds `libonnxruntime.so` 36.3 MB (arm64-v8a) and 45.0 MB (x86_64) plus a ~120 KB JNI library per ABI, all stored uncompressed: the debug APK grew by about 95 MB.
+
+**Network and telemetry.** The stock AAR's manifest asks for INTERNET and ACCESS_NETWORK_STATE and adds a `ai.onnxruntime.TelemetryInitializer` provider that would start in the UI process at launch, load the native library there and build an HTTP telemetry client. The app's manifest removes all three (`tools:node="remove"`), the environment is created with telemetry off, and without INTERNET no socket can be opened. `verify.sh` now checks the exact component list and that no permission is declared.
+
+**The stock AAR is a test-build choice.** For a release, build ONNX Runtime from source as a minimal build (ORT-format models, only the operators these two models use, no telemetry code, arm64-v8a only or split per ABI): that should bring the library from ~36 MB to a few MB and removes the telemetry code instead of disabling it. Not done.
+
+**Measured on the host only** (8-core x86-64, 4 threads; `PaddleOrtEndToEndTest`): an A4 page at 300 dpi takes about 1.6 to 1.9 s, a 12 MP page 1.8 to 3.4 s (detection always runs at 1600 px on the long side); the Java heap rises by about 75 to 80 MB during a page; the longest single uninterruptible model call was 0.3 to 0.65 s (once 1.5 s on a loaded machine). Character error rate on the synthetic pages: 0.0 (paragraphs), 0.012 (two columns), 0.001 (digits and punctuation).
+
+**Never run on a device.** No phone or emulator was available: the AAR's native library, the asset memory-mapping (`AssetManager.openFd`), the removed telemetry provider, native memory use in `:engine` (not measured; ONNX Runtime's arena and the 22 MB detection input tensor come on top of the Java heap), speed on a phone CPU (expect several times slower than the host; the per-page limit `EngineLimits.ocrTotalMs` is 180 s), and the new instrumented case `OcrOnDeviceTest.enhancedEngineInTheEngineProcessFindsTheWords` have not run. R8 is off for release builds, so the added `-keep class ai.onnxruntime.**` rule is untested.
+
 ## Decisions the owner needs to make
 
 1. Donation link: option A, B, C or D above.

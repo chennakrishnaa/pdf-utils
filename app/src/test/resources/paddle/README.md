@@ -1,7 +1,7 @@
 # PaddleOCR fixtures (PA1)
 
 Recorded with the real PP-OCRv5 models on one synthetic page, for `PaddleRecordedTest`. No model
-file is in the repository; these are model outputs on made-up text.
+file is in the test resources (since PA3 the models ship in `src/main/assets/paddle/`); these are model outputs on made-up text.
 
 | file | what |
 |---|---|
@@ -9,7 +9,7 @@ file is in the repository; these are model outputs on made-up text.
 | `det_resized.gray.gz` | the page after the prototype's Pillow 13.0.0 BILINEAR resize to 832 x 416 (same layout) |
 | `det_prob.u8.gz` | the detection model's probability map, **quantised to uint8** (`round(p*255)`; int32 BE h, w, then bytes). The Python reference ran on the dequantised map `q/255`, so Kotlin and Python see the same map |
 | `rec_batches.bin.gz` | per recognition batch: n, width, steps (int32 BE), the batch input channel 0 quantised `round((v+1)*127.5)`, then per crop the argmax (int16) and max probability (float32) at each time step |
-| `expected.txt` | the prototype's result in reading order: `newParagraph TAB line score TAB text` |
+| `expected.txt` | the prototype's result in reading order: `newParagraph TAB line score TAB text` (PA3: the flags of the last two lines were changed from 1 to 0 by hand; the prototype flags every XY-cut block, the Kotlin pipeline now flags only real gaps and column changes, `ReadingOrder.paragraphStarts`) |
 | `en_dict.txt` | the English recognition model's character list (ONNX metadata key `character`, trailing newline stripped; 436 entries, identical to `ppocrv5_en_dict.txt` SHA-256 e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6) |
 
 Models (RapidOCR 3.10.0 ONNX conversions of PaddleOCR PP-OCRv5, Apache-2.0):
@@ -347,4 +347,48 @@ if __name__ == "__main__":
         result[os.path.basename(p)] = {"items": items, "t_det": round(td, 3), "t_rec": round(tr, 3), "size": list(gray.shape)}
         print(os.path.basename(p), len(items), "boxes", f"det {td:.2f}s rec {tr:.2f}s", file=sys.stderr)
     json.dump(result, open(a.out, "w"))
+```
+
+## Synthetic A4 pages (PA3, `pages/`)
+
+For `PaddleOrtEndToEndTest` (the real models through ONNX Runtime). Each is an 8-bit gray PNG
+at 300 dpi (2480 x 3509) with its ground truth in reading order (a blank line = a paragraph
+break). No text comes from any user document.
+
+| file | content | made by |
+|---|---|---|
+| `twocol-300.png`, `twocol.txt` | two columns, Helvetica 9 pt, 62 lines each, no gaps (truth: left column then right) | the PA prototype's `gen_pages.py` (PyMuPDF; words of this repository's notices) |
+| `symbols-300.png`, `symbols.txt` | 44 lines of digits, punctuation, e-mail-like and URL-like strings, DejaVu Sans 8 to 12 pt | the same script |
+| `paras-300.png`, `paras.txt` | a 16 pt heading and five paragraphs of Helvetica 11 pt, one empty line between paragraphs | `gen_paras.py` below, on this repository's `LICENSE` |
+
+```python
+"""Synthetic A4 page with real paragraph gaps (text: the AGPL licence words). Usage: gen_paras.py LICENSE OUTDIR"""
+import sys, os
+import pymupdf as fitz
+from PIL import Image
+src, out = sys.argv[1], sys.argv[2]
+words = [w for w in open(src, encoding="utf-8").read().split() if w.isascii() and w.isprintable() and not any(c in w for c in "`|#*[]()<>_{}\\\"")]
+W, H = 595, 842
+helv = fitz.Font("helv")
+def wrap(ws, size, width):
+    lines, cur = [], []
+    for w in ws:
+        t = " ".join(cur + [w])
+        if cur and helv.text_length(t, fontsize=size) > width:
+            lines.append(" ".join(cur)); cur = [w]
+        else: cur.append(w)
+    if cur: lines.append(" ".join(cur))
+    return lines
+doc = fitz.open(); pg = doc.new_page(width=W, height=H)
+truth = []; y = 72; pos = 200
+pg.insert_text((60, y), "Terms and Conditions", fontsize=16, fontname="hebo"); truth += ["Terms and Conditions", ""]; y += 30
+for n in (60, 45, 80, 30, 70):
+    lines = wrap(words[pos:pos + n], 11, W - 120); pos += n
+    for l in lines:
+        pg.insert_text((60, y), l, fontsize=11, fontname="helv"); y += 14
+    truth += lines + [""]
+    y += 14  # one empty line between paragraphs
+open(os.path.join(out, "paras.txt"), "w").write("\n".join(truth).rstrip("\n") + "\n")
+pix = pg.get_pixmap(dpi=300, colorspace=fitz.csGRAY)
+Image.frombytes("L", (pix.width, pix.height), pix.samples).save(os.path.join(out, "paras-300.png"), optimize=True)
 ```

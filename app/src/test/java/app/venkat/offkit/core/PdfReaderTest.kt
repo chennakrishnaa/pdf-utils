@@ -555,6 +555,7 @@ class PdfReaderTest {
     @Test
     fun ocrPassesTheEngineKind() {
         val doc = openOk()
+        fake.ocrUnsupported.add(OcrEngineKind.PADDLE) // an Enhanced engine whose models cannot be loaded
         fake.ocrTexts[0] = "zero"
         assertEquals(ReaderOcr.Ok("zero", "zero", false), runBlocking { reader.ocr(doc, 0) })
         val paddle = runBlocking { reader.ocr(doc, 0, OcrEngineKind.PADDLE) }
