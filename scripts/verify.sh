@@ -44,6 +44,18 @@ done
 command -v python3 >/dev/null || fail "python3 is required to parse the manifest"
 command -v unzip >/dev/null || fail "unzip is required to list APK entries"
 
+# ONNX Runtime is the minimal, telemetry-free build made from source by scripts/build-onnxruntime.sh,
+# committed as app/libs/; the app must link exactly that file and no Maven ONNX Runtime AAR.
+ORT_AAR="app/libs/onnxruntime-android-offkit-1.32.0.aar"
+ORT_AAR_SHA256="78a97fed4227f740acb09321a78a9cbf8b8841fc361697ecca86892e9f7ccfbe"
+[[ -f "$ROOT/$ORT_AAR" ]] || fail "$ORT_AAR is missing"
+got_aar_sha="$(sha256sum "$ROOT/$ORT_AAR" | cut -d' ' -f1)"
+[[ "$got_aar_sha" == "$ORT_AAR_SHA256" ]] || fail "$ORT_AAR has SHA-256 $got_aar_sha, expected $ORT_AAR_SHA256"
+if grep -nE 'com\.microsoft\.onnxruntime:onnxruntime-android|name = "onnxruntime-android"|libs\.onnxruntime\.android' "$ROOT/gradle/libs.versions.toml" "$ROOT/app/build.gradle.kts" "$ROOT/build.gradle.kts" "$ROOT/settings.gradle.kts"; then
+    fail "a Maven ONNX Runtime Android AAR is referenced (use $ORT_AAR)"
+fi
+echo "==> ONNX Runtime AAR is $ORT_AAR, SHA-256 $ORT_AAR_SHA256"
+
 # MuPDF is used only by the engine (which runs in the :engine process): no source outside engine/
 # may import it.
 MUPDF_IMPORTS="$(grep -rlE '^import com\.artifex\.mupdf' "$ROOT/app/src/main/java" | grep -v '/app/venkat/offkit/engine/' || true)"

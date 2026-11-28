@@ -90,8 +90,8 @@ android {
     }
 
     androidResources {
-        // The PaddleOCR models are memory-mapped straight from the APK (AssetManager.openFd),
-        // which needs them stored uncompressed.
+        // The PaddleOCR models are memory-mapped straight from the APK
+        // (AssetManager.openFd), which needs them stored uncompressed.
         noCompress += "onnx"
     }
 
@@ -143,8 +143,10 @@ dependencies {
     // OCR (Tesseract 5); used only by engine/ocr in the :engine process.
     implementation(libs.tesseract4android)
     // Enhanced OCR (PaddleOCR PP-OCRv5 models on ONNX Runtime); used only by engine/ocr/paddle in
-    // the :engine process. The stock AAR is a test-build choice; see HANDOFF-NEXT.md.
-    implementation(libs.onnxruntime.android)
+    // the :engine process. A minimal, telemetry-free build of ONNX Runtime 1.32.0 made from source
+    // by scripts/build-onnxruntime.sh (arm64-v8a + x86_64, only the operators of the two models);
+    // scripts/verify.sh pins its SHA-256. Not the Maven AAR, which carries a telemetry stack.
+    implementation(files("libs/onnxruntime-android-offkit-1.32.0.aar"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
