@@ -235,7 +235,9 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
     for abi in arm64-v8a x86_64; do
         unzip -p "$apk" "lib/$abi/libonnxruntime.so" >"$tmp/libonnxruntime.so" \
             || { rm -rf "$tmp"; fail "$label: cannot read lib/$abi/libonnxruntime.so"; }
-        if strings -a "$tmp/libonnxruntime.so" | grep -qiE 'events\.data\.microsoft\.com|OneCollector'; then
+        # grep -c, not -q: with pipefail, -q's early exit kills strings (SIGPIPE) and a match
+        # would read as "no match".
+        if [[ "$(strings -a "$tmp/libonnxruntime.so" | grep -ciE 'events\.data\.microsoft\.com|OneCollector' || true)" != 0 ]]; then
             rm -rf "$tmp"; fail "$label APK: lib/$abi/libonnxruntime.so contains a Microsoft telemetry endpoint"
         fi
     done
