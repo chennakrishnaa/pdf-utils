@@ -46,9 +46,10 @@ class OrtInference internal constructor(
  * process and kept until [close].
  *
  * Session options: CPU execution provider only (no NNAPI or XNNPACK), [threads] intra-op
- * threads, one inter-op thread, sequential execution, every graph optimisation. Telemetry is
- * switched off on the environment (and the app has no INTERNET permission, so nothing could be
- * sent anyway; the AAR's telemetry provider is removed in the manifest).
+ * threads, one inter-op thread, sequential execution, every graph optimisation. The runtime
+ * (`app/libs/`, `scripts/build-onnxruntime.sh`) is a minimal build without telemetry; the
+ * [OrtEnvironment.setTelemetry] call below has nothing to switch off there and is kept as a second line of defence.
+ * The models must be in ORT format (a minimal build cannot parse `.onnx`).
  */
 class OrtPaddleModels private constructor(
     private val detSession: OrtSession,
