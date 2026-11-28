@@ -85,6 +85,7 @@ const val TAG_OCR_CANCEL = "ocr_cancel"
 const val TAG_OCR_ERROR_ROOT = "ocr_error_root"
 const val TAG_OCR_ENGINE_STANDARD = "ocr_engine_standard"
 const val TAG_OCR_ENGINE_ENHANCED = "ocr_engine_enhanced"
+const val TAG_OCR_ENGINE_HINT = "ocr_engine_hint"
 
 /** The engines in the order the Ready screen lists them. */
 private val ENGINE_OPTIONS = listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE)
@@ -319,6 +320,12 @@ private fun OcrReadyScreen(
             )
         }
         OffkitSectionHeader(stringResource(R.string.ocr_section_engine))
+        Text(
+            stringResource(R.string.ocr_engine_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp).testTag(TAG_OCR_ENGINE_HINT),
+        )
         OffkitRadioGroup(
             options = ENGINE_OPTIONS.map {
                 when (it) {

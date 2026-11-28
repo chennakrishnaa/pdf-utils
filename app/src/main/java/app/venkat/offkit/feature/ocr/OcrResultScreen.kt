@@ -54,8 +54,8 @@ fun ocrPageTag(number: Int): String = "ocr_page_$number"
  * Share, and "Extract from another PDF". When recognition left out uncertain words, a "Show
  * uncertain text" switch under the summary picks the view shown, counted and exported. The actions
  * are disabled when the view shown has no text, and while saving or sharing. When a page was
- * recognised, the summary names the engine and "Try the other engine" reads the same pages again
- * with the other one ([onTryOtherEngine]; the caller asks before discarding unexported text).
+ * recognised, the summary names the engine ("Read with the Standard engine") and "Try the
+ * Enhanced engine" (or "Try the Standard engine") reads the same pages again with the other one ([onTryOtherEngine]; the caller asks before discarding unexported text).
  */
 @Composable
 internal fun OcrResultScreen(
@@ -120,7 +120,7 @@ internal fun OcrResultScreen(
             if (result.recognised) {
                 item(key = "otherEngine") {
                     OffkitTextButton(
-                        stringResource(R.string.ocr_try_other_engine),
+                        stringResource(tryOtherEngineLabel(state.engine)),
                         onTryOtherEngine,
                         enabled = busy == null,
                         testTag = TAG_OCR_TRY_OTHER_ENGINE,
@@ -184,11 +184,7 @@ private fun Summary(state: OcrState.Done) {
         if (result.failedPages > 0) add(pluralStringResource(R.plurals.ocr_result_failed, result.failedPages, result.failedPages))
         if (result.textLeftOut) add(stringResource(R.string.ocr_result_left_out))
         if (result.recognised) {
-            val engine = when (state.engine) {
-                OcrEngineKind.TESSERACT -> R.string.ocr_result_engine_standard
-                OcrEngineKind.PADDLE -> R.string.ocr_result_engine_enhanced
-            }
-            add(stringResource(R.string.ocr_result_engine, stringResource(engine)))
+            add(stringResource(resultEngineLine(state.engine)))
         }
     }
     Text(
@@ -226,4 +222,16 @@ private fun PageBlock(number: Int, text: String) {
             )
         }
     }
+}
+
+/** The summary line naming the engine that read the pages. */
+internal fun resultEngineLine(engine: OcrEngineKind): Int = when (engine) {
+    OcrEngineKind.TESSERACT -> R.string.ocr_result_engine_standard
+    OcrEngineKind.PADDLE -> R.string.ocr_result_engine_enhanced
+}
+
+/** The result action's label: it names the engine the shown result did not come from. */
+internal fun tryOtherEngineLabel(engine: OcrEngineKind): Int = when (engine) {
+    OcrEngineKind.TESSERACT -> R.string.ocr_try_enhanced_engine
+    OcrEngineKind.PADDLE -> R.string.ocr_try_standard_engine
 }

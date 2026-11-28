@@ -47,6 +47,7 @@ import app.venkat.offkit.feature.ocr.OcrViewModel
 import app.venkat.offkit.feature.ocr.TAG_OCR_CHOOSE
 import app.venkat.offkit.feature.ocr.TAG_OCR_COPY
 import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_ENHANCED
+import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_HINT
 import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_STANDARD
 import app.venkat.offkit.feature.ocr.TAG_OCR_ERROR_ROOT
 import app.venkat.offkit.feature.ocr.TAG_OCR_FILE
@@ -142,6 +143,8 @@ class OcrScreenTest {
     }
 
     private fun string(id: Int) = app.getString(id)
+
+    private fun tagText(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
 
     @Test
     fun emptyReadyRunningAndErrorRender() {
@@ -435,8 +438,10 @@ class OcrScreenTest {
         rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
         rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
         assertTrue(textShown(string(R.string.ocr_section_engine)))
-        assertTrue(textShown(string(R.string.ocr_engine_standard_note)))
-        assertTrue(textShown(string(R.string.ocr_engine_enhanced_note)))
+        assertEquals("You can run the other engine afterwards and compare.", tagText(TAG_OCR_ENGINE_HINT))
+        assertTrue(textShown("Best for clean printed pages and tables."))
+        assertTrue(textShown("Better on scans, faded text and photos of pages; slower. Experimental."))
+        assertFalse("no promise of handwriting", textShown("handwriting"))
         rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performClick()
         rule.waitForIdle()
         assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
@@ -456,7 +461,8 @@ class OcrScreenTest {
         waitUntil("result") { exists(TAG_OCR_RESULT) }
         val summary = rule.onNodeWithTag(TAG_OCR_SUMMARY).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
         assertTrue(summary, summary.contains(app.resources.getQuantityString(R.plurals.ocr_result_failed, 2, 2)))
-        assertTrue(summary, summary.contains(app.getString(R.string.ocr_result_engine, string(R.string.ocr_result_engine_enhanced))))
+        assertTrue(summary, summary.contains("Read with the Enhanced engine"))
+        assertEquals("Try the Standard engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
         assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
     }
 
@@ -464,8 +470,9 @@ class OcrScreenTest {
     fun summaryNamesTheEngineAndTryTheOtherAsksBeforeDiscarding() {
         toResult(mapOf(0 to "Some text"))
         val summary = rule.onNodeWithTag(TAG_OCR_SUMMARY).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
-        assertTrue(summary, summary.contains(app.getString(R.string.ocr_result_engine, string(R.string.ocr_result_engine_standard))))
+        assertTrue(summary, summary.contains("Read with the Standard engine"))
         assertFalse("no library names on screen", textShown("Tesseract") || textShown("Paddle"))
+        assertEquals("Try the Enhanced engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
         rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
         waitUntil("dialog") { exists(TAG_LEAVE_STAY) }
         rule.onNodeWithTag(TAG_LEAVE_STAY).performClick()
@@ -480,6 +487,8 @@ class OcrScreenTest {
         rule.waitForIdle()
         assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE), fake.ocrEngines)
         assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        assertTrue(textShown("Read with the Enhanced engine"))
+        assertEquals("the action now names the engine not used", "Try the Standard engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
         assertEquals(0, backCalls)
     }
 
@@ -501,6 +510,6 @@ class OcrScreenTest {
         rule.onNodeWithTag(TAG_OCR_RUN).performClick()
         waitUntil("result") { exists(TAG_OCR_RESULT) }
         assertFalse(exists(TAG_OCR_TRY_OTHER_ENGINE))
-        assertFalse(textShown(app.getString(R.string.ocr_result_engine, string(R.string.ocr_result_engine_standard))))
+        assertFalse(textShown(string(R.string.ocr_result_engine_standard)))
     }
 }
