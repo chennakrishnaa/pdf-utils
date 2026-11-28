@@ -1074,3 +1074,14 @@ Paragraph rule on hand-built layouts (`ReadingOrder.paragraphStarts`):
 2. Is +94 MB (+36 MB arm64-only) acceptable for an experimental option, or should Enhanced wait for a smaller build or ABI splits?
 3. A line-level or a word-level filter for Enhanced (PD-9)?
 4. Keep "Enhanced (experimental)" visible in a release before any device timing (PD-10)?
+
+### After the review (R1)
+
+2026-11-28. R1a built ONNX Runtime 1.32.0 from source (minimal, no telemetry, only the two models' operators); R1b put it in the app (`app/libs/`, `scripts/build-onnxruntime.sh`), shipped the models as `.ort` and tightened verify.sh. Debug APK 74,381,364 B, unsigned release 69,670,697 B (were 149,059,181 and 144,540,077). `./scripts/verify.sh` ends `VERIFY OK` (1,118 unit tests, 0 failures, 7 skipped).
+
+- **Closed: PD-1.** No telemetry code ships: the AAR has no `TelemetryInitializer` or `ai.onnxruntime.telemetry` class, its manifest has only `uses-sdk`, and `libonnxruntime.so` has no `events.data.microsoft.com`. verify.sh now pins the AAR's SHA-256, fails on a Maven ONNX Runtime Android coordinate, on any dex class named like `telemetry`, and on that endpoint string in either ABI's `.so`.
+- **Closed: PD-2.** `THIRD_PARTY_NOTICES.md` section 6 names every component linked in this configuration with its licence text (W to AC), including Eigen's source location (MPL-2.0) and the NDK's Apache-2.0 WITH LLVM-exception text for libc++.
+- **Closed: PD-5,** as far as size goes: the native library is 3.1 MB (arm64-v8a) and 3.0 MB (x86_64) instead of 36.3 and 45.0 MB. ABI splits / an App Bundle remain an option, not done.
+- **Closed: PD-3.** The MuPDF, Tesseract/Leptonica and ONNX Runtime guards search every file under `app/src/main` (except `assets/`) for the package name anywhere in a line; only `OrtInference.kt` may name `ai.onnxruntime`; `PaddleRecognizer`/`OrtPaddleModels`/`engine.ocr.paddle` may not be named outside `engine/`.
+- PD-12's last point (new checks never shown to fail) is closed for the checks touched here: each was made to fail by a temporary edit, reverted.
+- **Still open:** PD-4, PD-6 to PD-11 (PD-11's PRIVACY/README/listing lines were not edited in this round), PD-12's missing tests, PD-13. New: the source was fetched from the `intel/onnxruntime` fork by full hash because the official repository answered 404 here; the build must be repeated from the official repository before a release. The minimal libraries have never run on Android, and arm64 numerics are unverified.
