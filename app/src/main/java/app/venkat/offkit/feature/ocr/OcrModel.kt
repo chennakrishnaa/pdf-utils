@@ -103,6 +103,9 @@ data class OcrResult(
     /** At least one page left out uncertain words: the "Show uncertain text" switch is offered. */
     val hasUncertain: Boolean = full !== filtered && pages.indices.any { pages[it] != fullPages[it] }
 
+    /** Corrections exist only in lines shown under "Show uncertain text" (F1): the result screen says so. */
+    val correctionsOnlyInUncertain: Boolean get() = hasUncertain && filtered.corrections.isEmpty() && full.corrections.isNotEmpty()
+
     /** The variant shown when the switch is [showUncertain]. */
     fun text(showUncertain: Boolean): OcrText = if (showUncertain) full else filtered
 

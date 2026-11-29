@@ -124,6 +124,9 @@ class OcrCorrectorTest {
         assertEquals(emptyList<OcrCorrector.Correction>(), got.filtered.corrections)
         assertEquals(listOf(OcrCorrector.Correction("quimdle", "quindle")), got.full.corrections)
         assertSame(got, OcrCorrector.correct(got, anchors("Quindle")))
+        // The result screen's hint: corrections only in uncertain text.
+        assertEquals(true, got.correctionsOnlyInUncertain)
+        assertEquals(false, r.correctionsOnlyInUncertain)
     }
 
     @Test
