@@ -529,28 +529,44 @@ class OcrViewModelTest {
     }
 
     @Test
-    fun defaultEngineIsStandardAndChoosingSendsItToTheReader() {
+    fun defaultEngineIsEnhancedAndChoosingSendsItToTheReader() {
         pages(2)
         fake.ocrTexts[0] = "zero"
         fake.ocrTexts[1] = "one"
         val vm = newVm()
-        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
         openReady(vm)
         val first = runToEnd(vm) as OcrState.Done
-        assertEquals(OcrEngineKind.TESSERACT, first.engine)
+        assertEquals(OcrEngineKind.PADDLE, first.engine)
         assertTrue(first.result.recognised)
-        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.TESSERACT), fake.ocrEngines)
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
 
         // Chosen on Ready, kept for the next PDF.
         fake.ocrUnsupported.clear()
         fake.ocrEngines.clear()
         openReady(vm, "other.pdf")
-        vm.setEngine(OcrEngineKind.PADDLE)
-        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        vm.setEngine(OcrEngineKind.TESSERACT)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
         val second = runToEnd(vm) as OcrState.Done
-        assertEquals(OcrEngineKind.PADDLE, second.engine)
+        assertEquals(OcrEngineKind.TESSERACT, second.engine)
         assertEquals(listOf("zero", "one"), second.result.pages)
-        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.TESSERACT), fake.ocrEngines)
+        openReady(vm, "third.pdf")
+        assertEquals("kept for the next PDF", OcrEngineKind.TESSERACT, vm.engine.value)
+    }
+
+    @Test
+    fun aRunStartedWithoutTouchingTheChoicePassesEnhancedToTheReader() {
+        // A fresh ViewModel, as after process death (the choice is never saved): nothing calls setEngine.
+        pages(3)
+        for (p in 0 until 3) fake.ocrTexts[p] = "p$p"
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf(0, 1, 2), ocrPages())
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(OcrEngineKind.PADDLE, done.engine)
+        assertEquals(listOf("p0", "p1", "p2"), done.result.pages)
     }
 
     @Test
@@ -591,15 +607,15 @@ class OcrViewModelTest {
         vm.tryOtherEngine()
         CoreTestSupport.idleUntil(message = "rerun ends") { vm.state.value !is OcrState.Running }
         val second = vm.state.value as OcrState.Done
-        assertEquals(OcrEngineKind.PADDLE, second.engine)
-        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        assertEquals(OcrEngineKind.TESSERACT, second.engine)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
         assertEquals(listOf(1, 2), ocrPages())
-        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.TESSERACT), fake.ocrEngines)
         // A new result: nothing exported, so leaving it asks again.
         assertTrue(second.needsDiscardConfirm)
         vm.tryOtherEngine()
         CoreTestSupport.idleUntil(message = "rerun ends") { vm.state.value !is OcrState.Running }
-        assertEquals(OcrEngineKind.TESSERACT, (vm.state.value as OcrState.Done).engine)
+        assertEquals(OcrEngineKind.PADDLE, (vm.state.value as OcrState.Done).engine)
     }
 
     @Test
@@ -610,14 +626,14 @@ class OcrViewModelTest {
         openReady(vm)
         vm.tryOtherEngine() // Ready: ignored
         assertTrue(vm.state.value is OcrState.Ready)
-        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
         vm.run()
         CoreTestSupport.idleUntil(message = "ocr starts") { fake.ocrCalls.isNotEmpty() }
-        vm.setEngine(OcrEngineKind.PADDLE)
-        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
-        vm.cancel()
-        vm.setEngine(OcrEngineKind.PADDLE)
+        vm.setEngine(OcrEngineKind.TESSERACT)
         assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        vm.cancel()
+        vm.setEngine(OcrEngineKind.TESSERACT)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
     }
 
     @Test
@@ -639,9 +655,9 @@ class OcrViewModelTest {
         val doc = openInReader()
         val vm = newVm()
         vm.useReaderDocument(doc)
-        vm.setEngine(OcrEngineKind.PADDLE)
-        assertEquals(OcrEngineKind.PADDLE, (runToEnd(vm) as OcrState.Done).engine)
-        assertEquals(listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+        vm.setEngine(OcrEngineKind.TESSERACT)
+        assertEquals(OcrEngineKind.TESSERACT, (runToEnd(vm) as OcrState.Done).engine)
+        assertEquals(listOf(OcrEngineKind.TESSERACT), fake.ocrEngines)
         vm.reset()
         reader.close(doc)
     }

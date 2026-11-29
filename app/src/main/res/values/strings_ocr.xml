@@ -23,9 +23,9 @@
     <string name="ocr_section_engine">Recognition engine</string>
     <string name="ocr_engine_hint">You can run the other engine afterwards and compare.</string>
     <string name="ocr_engine_standard">Standard</string>
-    <string name="ocr_engine_standard_note">Best for clean printed pages and tables.</string>
-    <string name="ocr_engine_enhanced">Enhanced (experimental)</string>
-    <string name="ocr_engine_enhanced_note">Better on scans, faded text and photos of pages; slower. Experimental.</string>
+    <string name="ocr_engine_standard_note">Faster. Good for clean printed pages and tables.</string>
+    <string name="ocr_engine_enhanced">Enhanced</string>
+    <string name="ocr_engine_enhanced_note">Best for scans, faded text and photos of pages.</string>
 
     <!-- Running -->
     <string name="ocr_reading">Reading the text</string>

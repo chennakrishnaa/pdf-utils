@@ -432,21 +432,27 @@ class OcrScreenTest {
     }
 
     @Test
-    fun readyOffersTheTwoEnginesStandardFirstAndChosen() {
+    fun readyOffersTheTwoEnginesEnhancedFirstAndChosen() {
         fake.readerPages = List(1) { PageDims(595f, 842f) }
         open()
-        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
-        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+        val enhanced = rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).fetchSemanticsNode()
+        val standard = rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).fetchSemanticsNode()
+        assertTrue("Enhanced listed first", enhanced.positionInRoot.y < standard.positionInRoot.y)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
         assertTrue(textShown(string(R.string.ocr_section_engine)))
         assertEquals("You can run the other engine afterwards and compare.", tagText(TAG_OCR_ENGINE_HINT))
-        assertTrue(textShown("Best for clean printed pages and tables."))
-        assertTrue(textShown("Better on scans, faded text and photos of pages; slower. Experimental."))
+        assertTrue(rule.onAllNodesWithText("Enhanced", substring = false).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(textShown("Best for scans, faded text and photos of pages."))
+        assertTrue(textShown("Faster. Good for clean printed pages and tables."))
+        assertFalse("no longer labelled experimental", textShown("xperimental"))
         assertFalse("no promise of handwriting", textShown("handwriting"))
-        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performClick()
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performClick()
         rule.waitForIdle()
-        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
-        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
-        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
     }
 
     @Test
@@ -470,25 +476,25 @@ class OcrScreenTest {
     fun summaryNamesTheEngineAndTryTheOtherAsksBeforeDiscarding() {
         toResult(mapOf(0 to "Some text"))
         val summary = rule.onNodeWithTag(TAG_OCR_SUMMARY).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
-        assertTrue(summary, summary.contains("Read with the Standard engine"))
+        assertTrue(summary, summary.contains("Read with the Enhanced engine"))
         assertFalse("no library names on screen", textShown("Tesseract") || textShown("Paddle"))
-        assertEquals("Try the Enhanced engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
+        assertEquals("Try the Standard engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
         rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
         waitUntil("dialog") { exists(TAG_LEAVE_STAY) }
         rule.onNodeWithTag(TAG_LEAVE_STAY).performClick()
         rule.waitForIdle()
-        assertEquals(listOf(OcrEngineKind.TESSERACT), fake.ocrEngines)
-        assertEquals(OcrEngineKind.TESSERACT, (vm.state.value as OcrState.Done).engine)
+        assertEquals("the default run went to Enhanced", listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(OcrEngineKind.PADDLE, (vm.state.value as OcrState.Done).engine)
         fake.ocrUnsupported.clear()
         rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
         waitUntil("dialog") { exists(TAG_LEAVE_CONFIRM) }
         rule.onNodeWithTag(TAG_LEAVE_CONFIRM).performClick()
-        waitUntil("rerun result") { (vm.state.value as? OcrState.Done)?.engine == OcrEngineKind.PADDLE }
+        waitUntil("rerun result") { (vm.state.value as? OcrState.Done)?.engine == OcrEngineKind.TESSERACT }
         rule.waitForIdle()
-        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE), fake.ocrEngines)
-        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
-        assertTrue(textShown("Read with the Enhanced engine"))
-        assertEquals("the action now names the engine not used", "Try the Standard engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.TESSERACT), fake.ocrEngines)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        assertTrue(textShown("Read with the Standard engine"))
+        assertEquals("the action now names the engine not used", "Try the Enhanced engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
         assertEquals(0, backCalls)
     }
 
@@ -498,7 +504,7 @@ class OcrScreenTest {
         rule.onNodeWithTag(TAG_OCR_COPY).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag(TAG_OCR_TRY_OTHER_ENGINE).performScrollTo().performClick()
-        waitUntil("rerun result") { (vm.state.value as? OcrState.Done)?.engine == OcrEngineKind.PADDLE }
+        waitUntil("rerun result") { (vm.state.value as? OcrState.Done)?.engine == OcrEngineKind.TESSERACT }
         assertFalse(exists(TAG_LEAVE_STAY))
     }
 
@@ -511,5 +517,6 @@ class OcrScreenTest {
         waitUntil("result") { exists(TAG_OCR_RESULT) }
         assertFalse(exists(TAG_OCR_TRY_OTHER_ENGINE))
         assertFalse(textShown(string(R.string.ocr_result_engine_standard)))
+        assertFalse(textShown(string(R.string.ocr_result_engine_enhanced)))
     }
 }

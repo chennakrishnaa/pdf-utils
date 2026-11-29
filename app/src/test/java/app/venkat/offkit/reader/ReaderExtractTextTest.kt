@@ -1,7 +1,7 @@
 package app.venkat.offkit.reader
 
 import app.venkat.offkit.engine.OcrEngineKind
-import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_ENHANCED
+import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_STANDARD
 import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.setContent
@@ -199,9 +199,10 @@ class ReaderExtractTextTest {
     fun theEngineCanBeChosenOnTheReadersDocumentBeforeTheRun() {
         openReader("report.pdf")
         val vm = extractTextFromMenu()
-        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().performClick()
+        assertEquals("Enhanced is the default", OcrEngineKind.PADDLE, vm.engine.value)
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performScrollTo().performClick()
         rule.waitForIdle()
-        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
         assertTrue("still Ready: nothing ran", vm.state.value is OcrState.Ready)
         assertTrue(fake.ocrCalls.isEmpty())
     }

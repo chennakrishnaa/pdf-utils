@@ -40,7 +40,7 @@ import kotlin.coroutines.cancellation.CancellationException
  *
  * The recognition engine ([engine], "Standard" or "Enhanced") is held here, beside the state: it
  * outlives a configuration change with the ViewModel, carries over to the next PDF, and is never
- * saved (a new process starts with Standard).
+ * saved (a new process starts with Enhanced, the default; Standard is the alternative).
  */
 class OcrViewModel internal constructor(
     app: Application,
@@ -51,9 +51,9 @@ class OcrViewModel internal constructor(
     private val _state = MutableStateFlow<OcrState>(OcrState.Empty)
     val state: StateFlow<OcrState> = _state.asStateFlow()
 
-    private val _engine = MutableStateFlow(OcrEngineKind.TESSERACT)
+    private val _engine = MutableStateFlow(OcrEngineKind.PADDLE)
 
-    /** The recognition engine the next run uses (Standard by default). */
+    /** The recognition engine the next run uses (Enhanced by default). */
     val engine: StateFlow<OcrEngineKind> = _engine.asStateFlow()
 
     private val _busy = MutableStateFlow<OcrBusy?>(null)

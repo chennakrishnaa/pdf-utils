@@ -88,7 +88,7 @@ const val TAG_OCR_ENGINE_ENHANCED = "ocr_engine_enhanced"
 const val TAG_OCR_ENGINE_HINT = "ocr_engine_hint"
 
 /** The engines in the order the Ready screen lists them. */
-private val ENGINE_OPTIONS = listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE)
+private val ENGINE_OPTIONS = listOf(OcrEngineKind.PADDLE, OcrEngineKind.TESSERACT)
 
 /** Colours of the tool's tile, as the other tools' (`OffkitTool`) container and content colours. */
 internal val OcrContainer = Color(0xFFF3E0E6)
