@@ -33,6 +33,7 @@ import app.venkat.offkit.feature.ocr.OcrState
 import app.venkat.offkit.feature.ocr.OcrViewModel
 import app.venkat.offkit.feature.ocr.TAG_OCR_CHOOSE
 import app.venkat.offkit.feature.ocr.TAG_OCR_FILE
+import app.venkat.offkit.feature.ocr.TAG_OCR_RUN
 import app.venkat.offkit.feature.reader.ReaderViewModel
 import app.venkat.offkit.feature.reader.TAG_PASSWORD_DIALOG
 import app.venkat.offkit.feature.reader.TAG_PASSWORD_FIELD
@@ -205,6 +206,20 @@ class ReaderExtractTextTest {
         assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
         assertTrue("still Ready: nothing ran", vm.state.value is OcrState.Ready)
         assertTrue(fake.ocrCalls.isEmpty())
+    }
+
+    @Test
+    fun aRunOnTheReadersDocumentWithTheDefaultEngineSendsEnhancedToTheEngine() {
+        fake.ocrTexts[0] = "zero"
+        openReader("report.pdf")
+        val vm = extractTextFromMenu()
+        rule.runOnUiThread { vm.setRange("1", "1") }
+        rule.waitForIdle()
+        rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("done") { vm.state.value is OcrState.Done }
+        assertEquals("nothing chose an engine: the default reached the engine", listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(OcrEngineKind.PADDLE, (vm.state.value as OcrState.Done).engine)
+        assertEquals(listOf("zero"), (vm.state.value as OcrState.Done).result.pages)
     }
 
     @Test

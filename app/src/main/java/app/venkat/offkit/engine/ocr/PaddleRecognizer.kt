@@ -2,11 +2,11 @@ package app.venkat.offkit.engine.ocr
 
 import android.content.Context
 import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.OcrEngineLoadException
 import app.venkat.offkit.engine.ocr.paddle.OrtPaddleModels
 import app.venkat.offkit.engine.ocr.paddle.PaddlePipeline
 import java.io.Closeable
 import java.io.FileNotFoundException
-import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -21,8 +21,8 @@ import java.nio.channels.FileChannel
  * uncompressed), creates the sessions ([OrtPaddleModels]) and the pipeline, and keeps them for
  * the life of the process. No copy of a model is written to disk and none is held on the Java
  * heap (a model that cannot be mapped is read once into a direct buffer instead). A failed load
- * throws [IOException] (the op answers `Err(Io)`, the per-page error) and is tried again on the
- * next call. Not thread-safe: the engine runs one request at a time.
+ * throws [OcrEngineLoadException] (the op answers `Err(Io)`, the per-page error; the UI stops the
+ * run and offers the Standard engine) and is tried again on the next call. Not thread-safe: the engine runs one request at a time.
  *
  * Cancellation: the pipeline checks [JobControl] between model calls; one model call cannot be
  * interrupted. [dpi] is not used (the pipeline scales the page for detection itself).
@@ -47,18 +47,27 @@ class PaddleRecognizer(
     }
 
     private fun init(): PaddlePipeline {
+        // Every load failure (a native library that does not link, a model or dictionary that does
+        // not read) is an OcrEngineLoadException, so the UI can offer the Standard engine. An
+        // out-of-memory error is left as it is.
         val m = try {
             OrtPaddleModels.open(openModel(DET_MODEL), openModel(REC_MODEL))
-        } catch (e: IOException) {
+        } catch (e: OcrEngineLoadException) {
             throw e
         } catch (e: Exception) {
-            throw IOException("Enhanced OCR models could not be loaded", e)
+            throw OcrEngineLoadException("Enhanced OCR models could not be loaded", e)
+        } catch (e: LinkageError) {
+            throw OcrEngineLoadException("Enhanced OCR runtime could not be loaded", e)
         }
         try {
-            val dict = readDictionary()
-            if (dict.isEmpty() || dict.any { it.isEmpty() }) throw IOException("bad OCR dictionary")
+            val dict = try {
+                readDictionary()
+            } catch (e: Exception) {
+                throw OcrEngineLoadException("OCR dictionary could not be read", e)
+            }
+            if (dict.isEmpty() || dict.any { it.isEmpty() }) throw OcrEngineLoadException("bad OCR dictionary")
             if (m.recClasses >= 0 && m.recClasses != dict.size + 2L) {
-                throw IOException("OCR dictionary has ${dict.size} entries, model has ${m.recClasses} classes")
+                throw OcrEngineLoadException("OCR dictionary has ${dict.size} entries, model has ${m.recClasses} classes")
             }
             val p = PaddlePipeline(m.det, m.rec, dict)
             models = m

@@ -64,6 +64,10 @@
     <string name="ocr_discard_title">Discard this text?</string>
     <string name="ocr_discard_body">It hasn\'t been copied, saved or shared. Your PDF isn\'t affected.</string>
 
+    <!-- Error screen after the Enhanced engine could not run on this device; the button is ocr_try_standard_engine -->
+    <string name="ocr_enhanced_failed_title">The Enhanced engine stopped</string>
+    <string name="ocr_enhanced_failed_body">The Enhanced engine could not read this document on this device. The Standard engine is now selected; it often works where Enhanced does not. You can still choose Enhanced on the previous screen.</string>
+
     <!-- Messages -->
     <string name="ocr_copy_too_large">The text is too long to copy. Use Save as Word or Share instead.</string>
     <string name="ocr_saved">Saved as a Word file</string>
