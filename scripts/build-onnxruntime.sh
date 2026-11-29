@@ -11,7 +11,9 @@
 #             install   (never by default) copies WORK_DIR/out's AAR to app/libs/ and the two .ort
 #                       models to app/src/main/assets/paddle/; then update the SHA-256 pins in
 #                       scripts/verify.sh and app/src/test/resources/paddle/README.md by hand.
-# Takes about 30 minutes on 8 cores (each Android ABI ~8 min, the host build ~9 min).
+#             contents  (never by default) compares WORK_DIR/out's AAR with the committed one entry by
+#                       entry (SHA-256 of each entry and of each class in classes.jar); see "Status".
+# Takes about 30 minutes on 8 cores (each Android ABI ~8 min, the host build ~9 min; see "Status").
 # Environment overrides: ORT_REMOTE (see below), MODELS_SRC (folder holding the two .onnx files; else
 # downloaded from ModelScope; both ways checked against pinned SHA-256s), OPS_CONFIG (the reduced
 # operator config; default scripts/onnxruntime/required_operators_and_types.config), CONFIG.
@@ -29,6 +31,46 @@
 #   Python 3.12 venv (uv): onnxruntime==1.32.0 numpy==2.5.5 pillow==13.0.0 cmake==3.31.6 ninja==1.13.0
 #     flatbuffers==25.9.23 onnx==1.23.2 protobuf==7.36.2 ml-dtypes==0.7.0
 #   JDK 17 (apt openjdk-17-jdk-headless, 17.0.21.1+2-1~26.04.1 used); Gradle 8.7 via the tree's java/gradlew wrapper
+#
+# Status of this script (read before trusting it)
+#   - The committed AAR (app/libs/, SHA-256 78a97fed...) was built on 2026-11-28 by an earlier copy of this
+#     script (the R1a scratch copy, saved 25 s after that build, has the same src..aar step bodies as the
+#     version first committed, apart from the work-dir and ops-config paths); it was then edited (WORK_DIR, install,
+#     ops-config check), and after the review round RD (2026-11-29) again: deterministic AAR packaging,
+#     JAVA_HOME no longer forced, the "contents" step, these comments. It has NOT been re-run end to end
+#     since any of these edits. Checked only with bash -n and shellcheck, by running the offline
+#     "contents" step, and by running the re-pack code on its own on the committed AAR (two runs gave the
+#     same bytes, and the same contents as the committed AAR). The review's RD-7 fix (run it as
+#     committed and diff the output against the committed AAR) is still to do, with the official-remote
+#     rebuild.
+#   - Times: the R1a logs give arm64-v8a ~8 min, x86_64 457 s, host 556 s, aar 49 s on 8 cores (the
+#     "src", "venv" and "models" steps, which download, were not timed).
+#   - Reproducibility. The committed AAR is NOT reproducible bit-for-bit: it predates the deterministic
+#     packaging below, and its zip entries carry the build time (2026-11-28 18:06), so no rebuild can give
+#     its pinned SHA-256. What can be reproduced is its contents. To compare a rebuild with it, run the
+#     "contents" step (no network, no build): it prints the SHA-256 of every AAR entry, and of every entry
+#     of the inner classes.jar, for WORK_DIR/out's AAR and the committed one, and diffs them. The four .so
+#     files must then match byte for byte only if the compiler, NDK and flags are identical; that, and
+#     byte-identical classes from javac/AGP, have not been tested. From now on the "aar" step re-packs the
+#     AAR with sorted entries, fixed permissions and every timestamp set to SOURCE_DATE_EPOCH, so two runs
+#     on the same inputs and tools should give the same AAR bytes (not tested either).
+#
+# How the Java telemetry classes and the manifest provider are left out (RD-7)
+#   The native side: build.py --no_telemetry sets onnxruntime_USE_TELEMETRY=OFF, so no telemetry code or
+#   endpoint is compiled into the .so files. The Java side is a separate switch, in the tree's
+#   java/build-android.gradle (checked in the R1a source tree at fab30a46, lines 10-15, 100-102, 129-135,
+#   173-175): `telemetryEnabled = System.properties['telemetryJavaSrcDir'] != null`. Only when Gradle is
+#   given -DtelemetryJavaSrcDir and -DtelemetryResourceDir does it add src/main/android-telemetry/java
+#   (TelemetryInitializer, ai.onnxruntime.telemetry.*) and the generated telemetry sources to the Java
+#   sources, use src/main/android-telemetry/AndroidManifest.xml (the INTERNET permission and the
+#   androidx.startup provider) instead of the plain src/main/AndroidManifest.xml, and add the proguard
+#   rules and the androidx.annotation dependency. Upstream's
+#   tools/ci_build/github/android/build_aar_package.py passes those two properties only when its build
+#   parameters lack --no_telemetry (lines 71-72, 160-164, 196-199). step_aar below calls the same Gradle
+#   build directly and never passes either property, so telemetryEnabled is false: that omission is the
+#   whole mechanism. The R1a output confirms it (71 classes = stock 84 minus TelemetryInitializer and 12
+#   ai.onnxruntime.telemetry.*; manifest only uses-sdk), and verify.sh re-checks it in every APK.
+#   Open point: that this exact script text reproduces it has not been shown by a run (see Status).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
@@ -47,8 +89,9 @@ CONFIG=${CONFIG:-MinSizeRel}
 export ANDROID_HOME=${ANDROID_HOME:-/root/Android/Sdk}
 export ANDROID_SDK_ROOT=$ANDROID_HOME
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VER
-# JDK 17: the tree pins Android Gradle Plugin 7.4.2, whose jlink transform fails under JDK 21.
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+# JDK 17: the tree pins Android Gradle Plugin 7.4.2, whose jlink transform fails under JDK 21. A caller's
+# JAVA_HOME is kept (step_aar warns if it is not a JDK 17).
+export JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}
 SRC=$R/src/ort
 VENV=$R/venv
 B=$R/build
@@ -60,7 +103,9 @@ REC_URL=https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/P
 OPS_CONFIG=${OPS_CONFIG:-$HERE/onnxruntime/required_operators_and_types.config}
 GEN_CONFIG=$R/ortm/required_operators_and_types.config
 export PATH=$VENV/bin:$PATH
-# Reproducibility: fixed timestamps for Gradle/zip and compilers that honour it.
+# Reproducibility: the "aar" step re-packs the AAR with every entry dated SOURCE_DATE_EPOCH (default
+# 2025-11-13; zip cannot store dates before 1980) in sorted order; tools that honour SOURCE_DATE_EPOCH
+# see it too. The committed AAR predates this (see "Status" above).
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1763013131}
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
@@ -137,21 +182,70 @@ step_aar() {
     mkdir -p "$inter/jnilibs/$abi"
     cp "$B/android-$abi/$CONFIG/libonnxruntime.so" "$B/android-$abi/$CONFIG/libonnxruntime4j_jni.so" "$inter/jnilibs/$abi/"
   done
+  local jv
+  jv=$("$JAVA_HOME/bin/java" -version 2>&1) || { echo "no java in JAVA_HOME=$JAVA_HOME" >&2; exit 1; }
+  [[ $jv == *'version "17'* ]] || echo "warning: JAVA_HOME=$JAVA_HOME is not a JDK 17; AGP 7.4.2 may fail" >&2
+  # No -DtelemetryJavaSrcDir / -DtelemetryResourceDir: without them build-android.gradle leaves out the
+  # Java telemetry sources and uses the manifest without provider or permission (see the header, RD-7).
   local g=(./gradlew --no-daemon -b=build-android.gradle -c=settings-android.gradle
     -DjniLibsDir="$inter/jnilibs" -DbuildDir="$inter/aar" -DheadersDir="$B/android-arm64-v8a/$CONFIG/android/headers"
-    -DpublishDir="$B/aar/out" -DminSdkVer=$API -DtargetSdkVer=34 -DENABLE_TRAINING_APIS=0 -DreleaseVersionSuffix=)
+    -DpublishDir="$B/aar/out" -DminSdkVer="$API" -DtargetSdkVer=34 -DENABLE_TRAINING_APIS=0 -DreleaseVersionSuffix=)
   (cd "$SRC/java" && "${g[@]}" clean && "${g[@]}" build -x test && "${g[@]}" publish)
   mkdir -p "$OUT"
-  local aar
-  aar=$(find "$B/aar/out" -name '*.aar' | head -1)
-  cp "$aar" "$OUT/onnxruntime-android-offkit-1.32.0.aar"
+  local aars
+  mapfile -t aars < <(find "$B/aar/out" -name '*.aar')
+  [ ${#aars[@]} -eq 1 ] || { echo "expected one AAR under $B/aar/out, found ${#aars[@]}" >&2; exit 1; }
+  # Deterministic re-pack (RD-6): sorted entries, fixed permissions, every date = SOURCE_DATE_EPOCH.
+  "$VENV/bin/python" -I - "${aars[0]}" "$OUT/onnxruntime-android-offkit-1.32.0.aar" "$SOURCE_DATE_EPOCH" <<'PY'
+import sys, time, zipfile
+src, dst, epoch = sys.argv[1], sys.argv[2], max(int(sys.argv[3]), 315532800)  # zip has no date before 1980
+date = time.gmtime(epoch)[:6]
+with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+    for name in sorted(zin.namelist()):
+        info = zipfile.ZipInfo(name, date_time=date)
+        info.create_system = 3
+        if name.endswith("/"):
+            info.external_attr = (0o40755 << 16) | 0x10
+            zout.writestr(info, b"")
+        else:
+            info.external_attr = 0o100644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(info, zin.read(name), compresslevel=9)
+PY
+}
+
+# Prints the SHA-256 of every entry of AAR $1 and of every entry of its classes.jar (dates and order
+# ignored), so that a rebuild's contents can be compared with the committed AAR (RD-6).
+aar_contents() {
+  python3 -I - "$1" <<'PY'
+import hashlib, io, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for name in sorted(n for n in z.namelist() if not n.endswith("/")):
+        data = z.read(name)
+        print(hashlib.sha256(data).hexdigest(), name)
+        if name == "classes.jar":
+            with zipfile.ZipFile(io.BytesIO(data)) as j:
+                for inner in sorted(n for n in j.namelist() if not n.endswith("/")):
+                    print(hashlib.sha256(j.read(inner)).hexdigest(), "classes.jar!" + inner)
+PY
+}
+
+step_contents() {
+  log "contents: WORK_DIR/out AAR vs the committed app/libs AAR, per entry (no build, no network)"
+  local new=$OUT/onnxruntime-android-offkit-1.32.0.aar old=$REPO/app/libs/onnxruntime-android-offkit-1.32.0.aar
+  [ -f "$new" ] || { echo "no $new (run the aar step first)" >&2; exit 1; }
+  if diff <(aar_contents "$old") <(aar_contents "$new"); then
+    echo "same contents: every entry, and every class in classes.jar, has the same SHA-256"
+  else
+    echo "contents differ (lines above: < committed, > rebuilt)" >&2; exit 1
+  fi
 }
 
 step_host() {
   log "host linux x86_64 ($CONFIG), same minimal config, for verification"
   # The headless JDK has no AWT; FindJNI insists on it, the JNI glue does not use it.
   (cd "$SRC" && "$VENV/bin/python" tools/ci_build/build.py --build_dir "$B/linux-x86_64" $(common_flags) \
-     --cmake_extra_defines JAVA_AWT_LIBRARY=$JAVA_HOME/lib/libjava.so JAVA_AWT_INCLUDE_PATH=$JAVA_HOME/include)
+     --cmake_extra_defines "JAVA_AWT_LIBRARY=$JAVA_HOME/lib/libjava.so" "JAVA_AWT_INCLUDE_PATH=$JAVA_HOME/include")
 }
 
 step_sums() {
@@ -185,7 +279,7 @@ for s in "${STEPS[@]}"; do
   case $s in
     src) step_src ;; venv) step_venv ;; models) step_models ;;
     android-arm64-v8a) step_android arm64-v8a ;; android-x86_64) step_android x86_64 ;;
-    aar) step_aar ;; host) step_host ;; sums) step_sums ;; install) step_install ;;
+    aar) step_aar ;; host) step_host ;; sums) step_sums ;; install) step_install ;; contents) step_contents ;;
     *) echo "unknown step $s" >&2; exit 2 ;;
   esac
 done
