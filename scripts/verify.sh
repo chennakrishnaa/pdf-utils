@@ -42,6 +42,30 @@ fail() {
     exit 1
 }
 
+# Pipes into early-exit readers (RD-3). Under `set -o pipefail`, `producer | grep -q` (or `| head`)
+# lets the reader exit at the first line it needs; a producer still writing then dies of SIGPIPE, the
+# pipeline returns 141, and an `if` or `||` reads a hit as a miss (or a pass as a failure). So no check
+# here pipes into grep -q or head: the producer's output is captured into a variable first and grep -q
+# reads that as a here-string (no pipe), or the reader is one that reads all its input. Every remaining
+# pipe was checked against this rule:
+#   main_refs: grep -rlE | sed | LC_ALL=C sort       sed and sort read everything
+#   MUPDF/TESS/PADDLE_REFS: main_refs | grep -v      grep -v reads everything
+#   dexdump | sed -n                                 sed -n reads everything
+#   unzip -p | sha256sum | cut                       sha256sum and cut read everything
+# bad_abi_entries ENTRIES: the lib/ entries of an APK listing that lie outside arm64-v8a and x86_64.
+bad_abi_entries() {
+    local libs
+    libs="$(grep -E '^lib/' <<<"$1" || true)"
+    grep -vE '^lib/(arm64-v8a|x86_64)/' <<<"$libs" || true
+}
+# zip_entry_stored ZIP NAME: true if NAME is stored (not compressed) in ZIP; false if it is compressed
+# or unzip cannot read it.
+zip_entry_stored() {
+    local info
+    info="$(unzip -Zv "$1" "$2")" || return 2
+    grep -qE 'compression method: +none \(stored\)' <<<"$info"
+}
+
 DEXDUMP="$ANDROID_HOME/build-tools/36.0.0/dexdump"
 for tool in "$AAPT2" "$APKANALYZER" "$DEXDUMP"; do
     [[ -x "$tool" ]] || fail "required tool not found: $tool"
@@ -200,9 +224,9 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
     if grep -qE '^lib/(armeabi-v7a|x86)/' <<<"$entries"; then
         fail "$label APK contains disallowed ABI entries: $(grep -E '^lib/(armeabi-v7a|x86)/' <<<"$entries" | tr '\n' ' ')"
     fi
-    if grep -E '^lib/' <<<"$entries" | grep -qvE '^lib/(arm64-v8a|x86_64)/'; then
-        fail "$label APK contains native libs outside arm64-v8a / x86_64: $(grep -E '^lib/' <<<"$entries" | grep -vE '^lib/(arm64-v8a|x86_64)/' | tr '\n' ' ')"
-    fi
+    local bad_abi
+    bad_abi="$(bad_abi_entries "$entries")"
+    [[ -z "$bad_abi" ]] || fail "$label APK contains native libs outside arm64-v8a / x86_64: $(tr '\n' ' ' <<<"$bad_abi")"
     grep -qxF 'lib/arm64-v8a/libmupdf_java.so' <<<"$entries" \
         || fail "$label APK lacks lib/arm64-v8a/libmupdf_java.so"
     grep -qxF 'lib/arm64-v8a/libtesseract.so' <<<"$entries" \
@@ -260,8 +284,7 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
     done
     # The models are memory-mapped from the APK (AssetManager.openFd): they must be stored.
     for name in assets/paddle/ch_PP-OCRv5_det_mobile.ort assets/paddle/en_PP-OCRv5_rec_mobile.ort; do
-        unzip -Zv "$apk" "$name" | grep -qE 'compression method: +none \(stored\)' \
-            || fail "$label APK: $name is compressed (needs noCompress)"
+        zip_entry_stored "$apk" "$name" || fail "$label APK: $name is compressed (needs noCompress) or unreadable"
     done
     echo "--- native libs ($label):"
     grep '^lib/' <<<"$entries" || true
