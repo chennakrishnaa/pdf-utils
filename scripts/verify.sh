@@ -107,6 +107,48 @@ command -v unzip >/dev/null || fail "unzip is required to list APK entries"
 command -v readelf >/dev/null || fail "readelf (binutils) is required to check the native libraries' alignment"
 # zipalign is optional: without it the APK zip-alignment check prints SKIPPED (it never passes silently).
 ZIPALIGN="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+# zip_aligned_16k ZIP: zipalign's verbose check that every stored entry is 4-byte aligned and every
+# stored .so 16 KB aligned (RD-5). The real APK check and the self-test both call this, so the
+# self-test exercises the same flags (FR-6).
+zip_aligned_16k() {
+    "$ZIPALIGN" -c -P 16 -v 4 "$1"
+}
+# write_test_elf FILE ALIGN: a minimal 64-bit little-endian ELF shared object (x86_64) with two LOAD
+# segments aligned ALIGN, built byte by byte so the self-test does not depend on this host's binaries.
+write_test_elf() {
+    python3 -I -c '
+import struct, sys
+align = int(sys.argv[2], 0)
+eh = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8
+eh += struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 64, 0, 0, 64, 56, 2, 64, 0, 0)
+ph = b""
+for i in range(2):
+    off = i * 0x1000
+    ph += struct.pack("<IIQQQQQQ", 1, 5 if i == 0 else 6, off, off, off, 0x1000, 0x1000, align)
+body = eh + ph
+open(sys.argv[1], "wb").write(body + b"\0" * (0x2000 - len(body)))
+' "$1" "$2"
+}
+# write_test_zip ZIP SO_OFFSET: a zip whose stored lib/x86_64/libx.so has its data at byte SO_OFFSET
+# (padding in the local header's extra field), after a stored, 4-byte aligned asset.
+write_test_zip() {
+    python3 -I -c '
+import struct, sys, zipfile
+target = int(sys.argv[2], 0)
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    def stored(name, data, data_at):
+        zi = zipfile.ZipInfo(name)
+        zi.compress_type = zipfile.ZIP_STORED
+        here = z.fp.tell() + 30 + len(name.encode())
+        pad = data_at - here - 4
+        if pad < 0:
+            sys.exit("no room for the padding")
+        zi.extra = struct.pack("<HH", 0xCAFE, pad) + b"\0" * pad
+        z.writestr(zi, data)
+    stored("assets/s.ort", b"0" * 100, 64)
+    stored("lib/x86_64/libx.so", b"\x7fELF" + b"0" * 5000, target)
+' "$1" "$2"
+}
 
 # Self-test: each APK check below that is a function is made to fail on a built negative case, and to
 # pass on a good one, before it is trusted on the real APKs. Runs on every verify (a few seconds);
@@ -153,18 +195,32 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     rc=0; endpoint_hits "$t/missing.so" >/dev/null 2>&1 || rc=$?
     [[ "$rc" == 2 ]] && expect fail fail "strings fails (missing file): status $rc, not 0 matches" || expect fail pass "strings fails (missing file): status $rc"
 
-    # RD-5: a 4 KB-aligned ELF (this machine's /bin/true), the committed 16 KB library, a non-ELF.
-    out="$(elf_align_problems /bin/true)" || true
-    [[ -n "$out" ]] && expect fail fail "4 KB ELF /bin/true ($(head -n1 <<<"$out"))" || expect fail pass "4 KB ELF /bin/true"
+    # RD-5: constructed ELFs with 4 KB, 8 KB and 16 KB LOAD alignment (FR-6: the same on any host),
+    # the committed 16 KB library, a non-ELF.
+    for spec in 0x1000:fail 0x2000:fail 0x4000:pass 0x10000:pass; do
+        write_test_elf "$t/elf-${spec%%:*}.so" "${spec%%:*}" || { rm -rf "$t"; fail "self-test: cannot write the test ELF"; }
+        rc=0; out="$(elf_align_problems "$t/elf-${spec%%:*}.so")" || rc=$?
+        if [[ "$rc" != 0 ]]; then expect "${spec##*:}" "error($rc)" "constructed ELF, LOAD align ${spec%%:*}"
+        elif [[ -n "$out" ]]; then expect "${spec##*:}" fail "constructed ELF, LOAD align ${spec%%:*} ($(head -n1 <<<"$out"))"
+        else expect "${spec##*:}" pass "constructed ELF, LOAD align ${spec%%:*}"; fi
+    done
     out="$(elf_align_problems "$t/good.so")" && [[ -z "$out" ]] && expect pass pass "committed 16 KB library" || expect pass fail "committed 16 KB library ($out)"
     rc=0; elf_align_problems "$t/ascii.so" >/dev/null 2>&1 || rc=$?
     [[ "$rc" == 2 ]] && expect fail fail "not an ELF: status $rc" || expect fail pass "not an ELF: status $rc"
 
-    # RD-5: zip alignment of an uncompressed .so (the test zip stores lib/x86_64/libx.so unaligned).
+    # RD-5, FR-6: zip alignment of an uncompressed .so, through the real check (zip_aligned_16k).
+    # The negative case is aligned for zipalign's plain 4-byte check and for 4 KB pages, and only
+    # the 16 KB page check rejects it; both facts are asserted, so dropping -P 16 (or weakening it to
+    # -p) from the real check makes this self-test fail.
     if [[ -x "$ZIPALIGN" ]]; then
-        "$ZIPALIGN" -c -P 16 -v 4 "$t/t.zip" >/dev/null 2>&1 && expect fail pass "unaligned stored .so" || expect fail fail "unaligned stored .so"
-        "$ZIPALIGN" -f -P 16 4 "$t/t.zip" "$t/aligned.zip" >/dev/null || { rm -rf "$t"; fail "self-test: zipalign could not align the test zip"; }
-        "$ZIPALIGN" -c -P 16 -v 4 "$t/aligned.zip" >/dev/null 2>&1 && expect pass pass "16 KB-aligned stored .so" || expect pass fail "16 KB-aligned stored .so"
+        write_test_zip "$t/so4k.zip" 0x1000 && write_test_zip "$t/so16k.zip" 0x4000 && write_test_zip "$t/so2.zip" 0x1002 \
+            || { rm -rf "$t"; fail "self-test: cannot write the zip-alignment test zips"; }
+        "$ZIPALIGN" -c -v 4 "$t/so4k.zip" >/dev/null 2>&1 && expect pass pass "4 KB .so: plain zipalign -c 4" || expect pass fail "4 KB .so: plain zipalign -c 4"
+        "$ZIPALIGN" -c -p -v 4 "$t/so4k.zip" >/dev/null 2>&1 && expect pass pass "4 KB .so: zipalign -c -p 4" || expect pass fail "4 KB .so: zipalign -c -p 4"
+        "$ZIPALIGN" -c -P 16 -v 4 "$t/so4k.zip" >/dev/null 2>&1 && expect fail pass "4 KB .so: zipalign -c -P 16 4" || expect fail fail "4 KB .so: zipalign -c -P 16 4"
+        zip_aligned_16k "$t/so4k.zip" >/dev/null 2>&1 && expect fail pass "4 KB .so: the real check" || expect fail fail "4 KB .so: the real check"
+        zip_aligned_16k "$t/so2.zip" >/dev/null 2>&1 && expect fail pass "2-byte aligned .so: the real check" || expect fail fail "2-byte aligned .so: the real check"
+        zip_aligned_16k "$t/so16k.zip" >/dev/null 2>&1 && expect pass pass "16 KB .so: the real check" || expect pass fail "16 KB .so: the real check"
     else
         echo "    SKIPPED: zip-alignment self-test ($ZIPALIGN not found)"
     fi
@@ -381,7 +437,7 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
     # 3c. Uncompressed .so entries 16 KB zip-aligned (RD-5), if the SDK's zipalign is there.
     if [[ -x "$ZIPALIGN" ]]; then
         local za
-        za="$("$ZIPALIGN" -c -P 16 -v 4 "$apk" 2>&1)" \
+        za="$(zip_aligned_16k "$apk" 2>&1)" \
             || fail "$label APK is not 16 KB zip-aligned: $(grep -vE '\(OK' <<<"$za" | tr '\n' ';')"
         echo "--- zipalign -c -P 16 -v 4: $(grep -cE '^ *[0-9]+ lib/.*\.so \(OK' <<<"$za" || true) .so entries OK ($label)"
     else
