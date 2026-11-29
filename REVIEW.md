@@ -1085,3 +1085,91 @@ Paragraph rule on hand-built layouts (`ReadingOrder.paragraphStarts`):
 - **Closed: PD-3.** The MuPDF, Tesseract/Leptonica and ONNX Runtime guards search every file under `app/src/main` (except `assets/`) for the package name anywhere in a line; only `OrtInference.kt` may name `ai.onnxruntime`; `PaddleRecognizer`/`OrtPaddleModels`/`engine.ocr.paddle` may not be named outside `engine/`.
 - PD-12's last point (new checks never shown to fail) is closed for the checks touched here: each was made to fail by a temporary edit, reverted.
 - **Still open:** PD-4, PD-6 to PD-11 (PD-11's PRIVACY/README/listing lines were not edited in this round), PD-12's missing tests, PD-13. New: the source was fetched from the `intel/onnxruntime` fork by full hash because the official repository answered 404 here; the build must be repeated from the official repository before a release. The minimal libraries have never run on Android, and arm64 numerics are unverified.
+
+## Review (R1/R2/D1 round, branch ocr-paddle)
+
+2026-11-29. Independent review of `092ee29..18dcb3b` (R2 c7c9e11, R1b 78750e6..006a852, D1 18dcb3b). PD-1..PD-13 are not repeated unless these commits made them worse. No device or emulator was available.
+
+### Findings
+
+**RD-1 (Medium): D1 makes an engine that has never run on Android the default.** `app/src/main/java/app/venkat/offkit/feature/ocr/OcrViewModel.kt:54` (`MutableStateFlow(OcrEngineKind.PADDLE)`).
+The minimal `libonnxruntime.so` has not run on any Android ABI. arm64 numerics (KleidiAI/MLAS paths) are unverified. PD-10 (time and memory on a phone) is still open. Before D1, these risks hit only users who picked Enhanced. Now they hit every first run of Extract text. If the native library fails to load, every page fails. It is a clean per-page `Err` (`OcrPageOp.run` catches `Throwable`, PD-12), and the result does offer "Try the Standard engine", because failed pages count as recognised. A native crash in `:engine` (SIGSEGV in a kernel) is different: the run stops with `EngineCrashed`, the next run uses Enhanced again, and nothing points the user to Standard.
+How confirmed: by reading (OcrViewModel.kt:276-295, OcrPageOp.kt:72-83, PaddleRecognizer.kt:51-57) and the HANDOFF-NEXT "Never run on a device" paragraph. The crash path cannot be tested without a device.
+Fix: run `OcrOnDeviceTest` and a timing run on a low-end arm64 phone before a release with this default. Or, after an `EngineCrashed`/load failure on Enhanced, switch the choice to Standard for the session and say so.
+
+**RD-2 (Medium): user-facing docs now misdescribe the default engine (PD-11, made worse by D1).** `README.md:12` says pages are "recognised on the phone with Tesseract OCR". `PRIVACY.md:48` (and `app/src/main/assets/PRIVACY.md:48`, `docs/privacy/index.html:78`) says "an English language model that comes with the app. The first time, the model is copied from the app into its private storage". For the default engine, none of this holds: the default is now Enhanced, its two models are memory-mapped from the APK and never copied, and it runs on ONNX Runtime. The PD-11 points were "would be wrong if this shipped" for an option. They are now wrong for the default path, and the PRIVACY text ships inside the app.
+How confirmed: by reading (README.md:12; PRIVACY.md:48 sentences 5-6).
+Fix: describe both engines in README, PRIVACY (both copies), the privacy page and the listing. Name Enhanced as the default, with memory-mapped models and no copy.
+
+**RD-3 (Low): verify.sh has a sibling of the b3c9381 pipefail bug.** `scripts/verify.sh:203`: `if grep -E '^lib/' <<<"$entries" | grep -qvE '^lib/(arm64-v8a|x86_64)/'; then fail ...`. Under `pipefail`, `grep -q` exits at the first disallowed line. The producer can then die of SIGPIPE, the pipeline returns 141, the `if` is false, and the check passes. Today the `lib/` list is a few hundred bytes, written in one `write()`, so the check does catch a bad ABI. Past the stdio buffer it does not. `scripts/verify.sh:263` (`unzip -Zv ... | grep -qE 'stored'`) has the same pattern, but there it can only fail spuriously, never pass vacuously.
+How confirmed: by running a `bash -c 'set -o pipefail; ...'` reproduction of line 203. A `lib/mips/libbad.so` line followed by 20,000 allowed lines gave "MISSED" 3 of 3 times. A two-line list gave "caught".
+Fix: capture first (`bad="$(grep -E '^lib/' <<<"$entries" | grep -vE '...' || true)"; [[ -z "$bad" ]] || fail`), or use `grep -c` as in b3c9381. Do the same at line 263.
+
+**RD-4 (Low): the telemetry-endpoint check covers one library and swallows tool failure.** `scripts/verify.sh:235-241`. Only `lib/$abi/libonnxruntime.so` is scanned, not `libonnxruntime4j_jni.so` or the other native libraries. `strings` reads 7-bit strings only (no `-e l`). Because of `|| true`, a failing `strings` reads as "0 matches". The check can fail: the stock Maven 1.32.0 `libonnxruntime.so` (arm64) gives 2 matches for `events.data.microsoft.com|OneCollector`, and the committed one gives 0.
+How confirmed: by running `strings -a` on both AARs, unpacked in fresh scratch directories.
+Fix: loop over every `lib/*/*.so` in the APK, and check the exit status of `strings` separately from the grep count.
+
+**RD-5 (Low): nothing guards 16 KB page alignment.** The AAR's four `.so` files have every `LOAD` segment aligned to 0x4000 (`readelf -lW`). verify.sh has no ELF-alignment or `zipalign -c -P 16` check, so a future AAR rebuild or a packaging change could regress silently. APK zip alignment was not checked (not checked: the gate's APKs were not inspected).
+How confirmed: by running `readelf -lW` on the AAR's libraries; reading verify.sh (`grep -n align` finds nothing).
+Fix: add a `readelf` LOAD-alignment check on each APK `.so`, and `zipalign -c -P 16 4` on both APKs.
+
+**RD-6 (Low): build-onnxruntime.sh claims reproducible timestamps that the committed AAR does not have.** `scripts/build-onnxruntime.sh:63-64` ("Reproducibility: fixed timestamps for Gradle/zip"; `SOURCE_DATE_EPOCH=1763013131`, 2025-11-13). The committed AAR's zip entries are dated 2026-11-28 18:06, the build time (`unzip -l`). Only the inner `classes.jar` has fixed (1981) times. A rebuild cannot reproduce the pinned SHA-256 `78a97fed...`. HANDOFF-NEXT honestly says "Byte-identical rebuilds have not been tested", but the script comment overclaims.
+How confirmed: by running `unzip -l` on the committed AAR.
+Fix: drop the claim, or re-zip the AAR with fixed mtimes and sorted entries in the `aar` step.
+
+**RD-7 (Low): the script does not show how the Java telemetry classes and provider were left out.** `scripts/build-onnxruntime.sh:146-160` (`step_aar`). The stock AAR has 13 `ai/onnxruntime/telemetry`/`TelemetryInitializer` classes and a provider. The committed AAR has neither: 71 vs 84 classes, and its manifest has only `uses-sdk` (confirmed). The Gradle call passes no telemetry-related property, and `--no_telemetry` is a native build flag. The script was edited after the build and not re-run. So it is not shown that the script as written reproduces a telemetry-free AAR. The upstream `java/build-android.gradle` was not available offline (not checked). Two smaller points: `JAVA_HOME` is forced (line 51) although the header lists environment overrides, and the "about 30 minutes" figure was not checked.
+How confirmed: by reading. verify.sh's dex, manifest and component checks would catch a regression after `install`.
+Fix: when the official-remote rebuild is done, run the script end to end exactly as committed and diff its `out/` class list and manifest against the committed AAR. Add a comment naming the mechanism that drops the Java telemetry sources.
+
+**RD-8 (Low): leftover "experimental" wording.** `app/src/main/java/app/venkat/offkit/engine/PdfPageRenderer.kt:258` says `"Enhanced (experimental)" in the UI`, which is no longer true since R2. `HANDOFF-NEXT.md:115` still has the heading "Enhanced engine (experimental, branch ocr-paddle)", while line 119 says it is "no longer labelled experimental".
+How confirmed: by reading (`grep -rn experimental`).
+Fix: change the KDoc to "Enhanced" and drop "experimental" from the heading.
+
+**RD-9 (Low): D1 tests and defaults: what the tests prove is narrower than their names and comments.**
+- `OcrViewModelTest.kt:559` `aRunStartedWithoutTouchingTheChoicePassesEnhancedToTheReader` says "as after process death". It builds a fresh ViewModel and restores no saved state. It proves the constructor default, not a restore.
+- The reader-entry path is checked only for `vm.engine.value == PADDLE` (`ReaderExtractTextTest.theEngineCanBeChosenOnTheReadersDocumentBeforeTheRun`). The ViewModel reader-document test now sets TESSERACT explicitly, so no test runs a reader-entry OCR with the default and checks that PADDLE reaches the fake.
+- Several lower layers still default to Tesseract: `OcrState.Done(engine = TESSERACT)` (`feature/ocr/OcrModel.kt:148`), `PdfReader.ocr(..., engine = TESSERACT)` (`core/PdfReader.kt:404`), and `OcrPageOp.run`/`PdfPageRenderer.ocrPage`. Production always passes the engine (OcrViewModel.kt:226/233/276), so behaviour is consistent today. A test or a new call site that omits the argument silently gets Standard and a "Read with the Standard engine" label.
+- The wire default (missing key → Tesseract, `EngineWire.kt:343-346`) is consistent with HANDOFF-NEXT ("the UI always passes the engine explicitly"). Client and server are in one APK, so the key is never missing.
+
+How confirmed: by reading.
+Fix: remove the defaults in `OcrState.Done` and `PdfReader.ocr` so the compiler forces a choice. Add one reader-entry run that asserts PADDLE reaches the fake. Reword the test comment.
+
+### Confirmed by running
+- Gate: see "Gate" at the end of this section.
+- AAR inspected in a fresh scratch directory. SHA-256 `78a97fed4227f740acb09321a78a9cbf8b8841fc361697ecca86892e9f7ccfbe`, equal to `ORT_AAR_SHA256` in `scripts/verify.sh`. Contents: manifest `uses-sdk minSdk 26` only; 71 classes, none containing "telemetry"; `jni/arm64-v8a` and `jni/x86_64` each with `libonnxruntime.so` and `libonnxruntime4j_jni.so` (sizes as in HANDOFF-NEXT); `NEEDED` only libc/libm/libdl/liblog (+libonnxruntime for JNI).
+- Native imports: `nm -D --undefined-only` finds no socket, connect, getaddrinfo, send/recv, bind or SSL import. `dlopen`/`dlsym` are present (custom-op/EP loading).
+- No `microsoft.com` or endpoint URL strings in any of the four `.so` files, apart from an LLVM toolchain URL and an ORT docs URL in an error message. Only the "Enable/DisableTelemetryEvents" and "telemetry flush" log strings remain.
+- All `LOAD` segments are 0x4000 aligned.
+- "ORT Build Info" in the committed library says `git-commit-id=fab30a4`. The stock Maven library says `fab30a464`. This matches the docs' claim that the stock AAR names the same commit.
+- Stock vs minimal class counts are 84 vs 71, as HANDOFF-NEXT states.
+- Linked components appear in the strings (protobuf, absl, onnx::, cpuinfo, KleidiAI `kai_` on arm64 only), which matches THIRD_PARTY_NOTICES §6. RE2 shows no strings; listing it is over-inclusive and harmless.
+- `THIRD_PARTY_NOTICES.md` and its asset copy are identical (`cmp`).
+- RD-3 reproduction (above).
+
+### By reading only
+RD-1, RD-2, RD-7, RD-8, RD-9; the operator-config analysis below.
+
+### Checked and found fine
+- Standing constraints in the diff: no permission or component added (the manifest only loses the now-pointless removals); `ai.onnxruntime` is named only in `OrtInference.kt` (strict-equality check, cannot pass vacuously); new UI strings are in `strings_ocr.xml`.
+- New verify.sh checks can fail: AAR SHA pin; Maven-coordinate grep; the dex telemetry check (guarded by `ort_classes > 0`, and dexdump failure is handled); the endpoint check (a stock `.so` would fail it); `main_refs` guards; `VERIFY_APKS_ONLY` never prints VERIFY OK.
+- build-onnxruntime.sh provenance:
+  - The default remote is the official repository. The fork fallback is stated honestly in the script header, HANDOFF-NEXT "Provenance caveat" and the R1 note. The full hash is checked after checkout.
+  - The notices name the official URL and commit, which pins the same content. They do not mention the fork; acceptable, since the content is identical by hash.
+  - Flags, NDK 28.0.13004108, API 26 and the operator config path match HANDOFF-NEXT and the notices.
+- Operator config vs models: the config is the converter's output for the whole optimised graph, and kernel selection does not depend on input width or batch. Dynamic widths and batch sizes use the same ops and types (float; int64 for Shape/Slice/Concat). `--target_platform arm` avoids x86-only NCHWc nodes, so one `.ort` pair serves both ABIs. Residual risk: arm64-specific kernel paths, which have never run (RD-1).
+- `OrtInference.kt`/`OrtPaddleModels`:
+  - The input tensor and result are closed per call; the first session is closed if the second fails to load; `close()` closes both sessions; the environment singleton is kept.
+  - Threads: min(4, cores), inter-op 1, sequential.
+  - ORT copies the mapped model bytes by default, so the mapping is not needed afterwards.
+- D1 consistency: both entry paths (home and reader) go through `extract(doc, range, kind)` → `reader.ocr(doc, page, kind)` with the ViewModel's engine. The engine is kept across PDFs, and reset to Enhanced on a new process (PD-8 reversed, no worse).
+- R2 labels: "Try the Standard/Enhanced engine" names the engine not used; tests assert the exact strings and the "no library names on screen" rule.
+- `shippedModelsAreOrtFormat` checks the extension and the "ORTM" flatbuffer identifier, as its name says.
+
+### Not checked
+- Anything on a device or emulator: native load of the minimal libraries, `AssetManager.openFd` mapping of `.ort`, `OcrOnDeviceTest`, speed and memory, and the Java API calls against the minimal native library. Host tests use the full desktop runtime.
+- APK-level 16 KB zip alignment (RD-5).
+- The upstream `build-android.gradle` (RD-7).
+- Running build-onnxruntime.sh (not allowed; needs network).
+
+### Gate
+`./scripts/verify.sh` at 18dcb3b (ANDROID_HOME=/root/Android/Sdk, JDK 21): `BUILD SUCCESSFUL in 6m 57s`, ends `VERIFY OK`, exit 0.
