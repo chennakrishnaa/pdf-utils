@@ -358,6 +358,12 @@ object OcrLimits {
     /** Most anchor words per page on the wire ([PdfOcrText.Ok.anchors]); later ones are dropped. */
     const val MAX_ANCHORS = 3_000
 
+    /**
+     * Most distinct anchor words one run collects for the corrector (HR-1); once reached, later
+     * pages add none (first pages win), which bounds the corrector's index.
+     */
+    const val MAX_RUN_ANCHORS = 50_000
+
     /** Longest anchor word in UTF-16 units; longer words are not anchors. */
     const val MAX_ANCHOR_UNITS = 64
 

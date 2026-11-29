@@ -1318,3 +1318,18 @@ What changed:
 Numbers: truncation and quantisation moved the gap by at most 0.47 nats on randomised model-like matrices where the full gap was at most 10 (larger, up to 3.7, only where the full gap is far above the threshold); the brief's target was 0.3, so this is noted, not met, on these synthetic shapes. Clean print (three fixture pages): 0 corrections, CER unchanged; the one doubtful word with evidence had no one-letter-different same-length anchor. Private scan (6 pages): 10 doubtful words in the filtered view, 36 in the full view; 2 corrections, both in the full view, both right by the page image: the handwritten first name on page 5 (gap 3.00 on the truncated evidence; 3.00 on the full matrix) and a handwritten word on page 2 (gap 0.90). No wrong correction, and no other doubtful word with evidence had a one-letter-different same-length anchor, so the run gives no gap near the threshold from the wrong side; `MAX_CTC_GAP` stays 5.0 on the earlier measurement (false positives from 10.1 for same-length substitutions).
 
 Not checked: no device run; the private validation ran on the host with the same pipeline, wire encoding (Robolectric `Parcel`) and corrector.
+
+## Independent review of E1, E2, F1, F2 (H2) and fixes (H3)
+
+Findings (H2):
+- HR-1 (performance): the corrector scanned every run anchor for every doubtful mark, the run's anchor set had no cap, and the corrector never checked for cancellation. Measured: 50,000 distinct anchors x 18,000 doubtful marks took 18.4 s on a desktop JVM (17.3 s in H3's `OcrCorrectorSpeedTest`).
+- HR-2 (no-op correction): with anchor "kırk" (dotless ı) and reading "KIRK", or "ſand" and "SAND", the replacement letter maps back to the reading's own, so the "correction" equalled the reading, was shown as CORRECTED "KIRK -> KIRK", and counted as a qualifying anchor that could block a real correction.
+- HR-3: one engine crash on the first Enhanced page switches the saved engine to Standard, even if the crash was a rendering crash unrelated to Enhanced. Matches the RD-1 intent; left as is.
+- HR-4 (minor): a page's anchors were added to the run set before the `MAX_TOTAL_CHARS` cap check, so words of text the user never sees could confirm corrections.
+
+What H3 changed:
+- HR-1: `OcrCorrector.AnchorIndex` (one per corrector run; per anchor length, built on first use; key = anchor with one unit replaced by U+0000) replaces the linear scan; corrections are identical to the scan (randomised equivalence test against the old scan kept in the test). Same scenario: 0.13 s. `OcrLimits.MAX_RUN_ANCHORS` = 50,000 caps the run's set (`OcrCorrector.addAnchors`, first pages win). `OcrCorrector.correct` takes a `checkActive` callback, called between pages and every 256 doubtful marks; `OcrViewModel` passes the run's `ensureActive`.
+- HR-2: a candidate equal to the reading is skipped and does not count as qualifying, in `corrected` and in `gaps`.
+- HR-4: anchors are added after the cap check, for whole pages kept; for the page the cap cuts, only anchor words that occur in its kept filtered part.
+
+Open: HR-3 as above. No device run of H3; the speed figures are from the host JVM.

@@ -1,5 +1,6 @@
 package app.venkat.offkit.feature.ocr
 
+import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.ocr.PaddleConfidenceFilter
@@ -22,7 +23,8 @@ import java.util.Locale
  * - b. it does not itself equal an anchor (case ignored);
  * - c. a candidate is an anchor of the same length that differs from the reading in exactly one
  *   position, case ignored; its spelling is the reading with that one letter replaced by the
- *   anchor's;
+ *   anchor's; a candidate equal to the reading (the anchor's letter maps back to the reading's
+ *   own, as dotless "ı" does to "I") is no candidate and does not count for e;
  * - d. with the CTC forward algorithm over the mark's evidence ([CtcForward]), the gap
  *   ln P(reading) - ln P(candidate) is at most [MAX_CTC_GAP] nats;
  * - e. exactly one distinct anchor (case ignored) qualifies; two or more give no correction;
@@ -45,13 +47,73 @@ object OcrCorrector {
     fun anchorSet(anchors: Iterable<String>): Set<String> = anchors.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
 
     /**
+     * Adds [words] lower-cased to the run's anchor set [into] until it holds
+     * [OcrLimits.MAX_RUN_ANCHORS]; later words are dropped (first pages win).
+     */
+    fun addAnchors(into: MutableSet<String>, words: Iterable<String>) {
+        for (w in words) {
+            if (into.size >= OcrLimits.MAX_RUN_ANCHORS) return
+            into += w.lowercase(Locale.ROOT)
+        }
+    }
+
+    /**
+     * The anchors of a run indexed for rule c (HR-1): for an anchor of length n and a position i,
+     * the key is the anchor with unit i replaced by [WILDCARD]. The anchors one position away from
+     * a word of length n are exactly those under the word's n keys (the word itself aside). Each
+     * length's table is built when a word of that length is first looked up. Not thread-safe:
+     * one index serves one corrector run on one thread.
+     */
+    internal class AnchorIndex(val anchors: Set<String>) {
+        private val byLength = HashMap<Int, HashMap<String, Any>>()
+
+        /** The anchors (a String or a List of them) equal to [lower] outside position [at], or null. */
+        fun at(lower: String, at: Int): Any? {
+            val chars = lower.toCharArray()
+            chars[at] = WILDCARD
+            return table(lower.length)[String(chars)]
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun table(n: Int): HashMap<String, Any> = byLength.getOrPut(n) {
+            val t = HashMap<String, Any>()
+            for (a in anchors) {
+                if (a.length != n) continue
+                val cs = a.toCharArray()
+                for (i in cs.indices) {
+                    val c = cs[i]
+                    cs[i] = WILDCARD
+                    val k = String(cs)
+                    cs[i] = c
+                    when (val v = t[k]) {
+                        null -> t[k] = a
+                        is String -> t[k] = arrayListOf(v, a)
+                        else -> (v as ArrayList<String>).add(a)
+                    }
+                }
+            }
+            t
+        }
+
+        private companion object {
+            /** Never a letter, so never part of a word the corrector looks at. */
+            const val WILDCARD = '\u0000'
+        }
+    }
+
+    /** How many doubtful marks of a page are corrected between two cancellation checks. */
+    private const val MARKS_PER_CHECK = 256
+
+    /**
      * [result] with its doubtful words corrected in both variants from [anchors] (all pages of
      * the run). Unchanged entries keep their objects, so a page equal in both variants stays one
-     * String; [result] itself when nothing changes.
+     * String; [result] itself when nothing changes. [checkActive] is called between pages and
+     * every [MARKS_PER_CHECK] doubtful marks; it throws to stop (the caller's `ensureActive`).
      */
-    fun correct(result: OcrResult, anchors: Set<String>): OcrResult {
+    fun correct(result: OcrResult, anchors: Set<String>, checkActive: () -> Unit = {}): OcrResult {
         if (anchors.isEmpty() || result.marks.all { it.isEmpty() } && result.fullMarks.all { it.isEmpty() }) return result
-        val (pages, marks) = correctPages(result.pages, result.marks, anchors)
+        val index = AnchorIndex(anchors)
+        val (pages, marks) = correctPages(result.pages, result.marks, index, checkActive)
         val (fullPages, fullMarks) = if (result.fullPages === result.pages && result.fullMarks === result.marks) {
             pages to marks
         } else {
@@ -60,7 +122,7 @@ object OcrCorrector {
             for (i in result.fullPages.indices) {
                 val m = result.fullMarks.getOrNull(i)
                 val shared = i < result.pages.size && result.fullPages[i] === result.pages[i] && m === result.marks.getOrNull(i)
-                val (t, ms) = if (shared) pages[i] to marks.getOrElse(i) { emptyList() } else correctPage(result.fullPages[i], m.orEmpty(), anchors)
+                val (t, ms) = if (shared) pages[i] to marks.getOrElse(i) { emptyList() } else correctPage(result.fullPages[i], m.orEmpty(), index, checkActive)
                 fp += t
                 if (i < result.fullMarks.size) fm += ms
             }
@@ -71,11 +133,23 @@ object OcrCorrector {
     }
 
     /** [correctPage] for every page; [marks] may be shorter than [pages]. */
-    fun correctPages(pages: List<String>, marks: List<List<OcrMark>>, anchors: Set<String>): Pair<List<String>, List<List<OcrMark>>> {
+    fun correctPages(
+        pages: List<String>,
+        marks: List<List<OcrMark>>,
+        anchors: Set<String>,
+        checkActive: () -> Unit = {},
+    ): Pair<List<String>, List<List<OcrMark>>> = correctPages(pages, marks, AnchorIndex(anchors), checkActive)
+
+    private fun correctPages(
+        pages: List<String>,
+        marks: List<List<OcrMark>>,
+        index: AnchorIndex,
+        checkActive: () -> Unit,
+    ): Pair<List<String>, List<List<OcrMark>>> {
         val outPages = ArrayList<String>(pages.size)
         val outMarks = ArrayList<List<OcrMark>>(marks.size)
         for (i in pages.indices) {
-            val (t, m) = correctPage(pages[i], marks.getOrNull(i).orEmpty(), anchors)
+            val (t, m) = correctPage(pages[i], marks.getOrNull(i).orEmpty(), index, checkActive)
             outPages += t
             if (i < marks.size) outMarks += m
         }
@@ -83,13 +157,19 @@ object OcrCorrector {
     }
 
     /** One page: [text] and its [marks] corrected from [anchors] (lower-cased, [anchorSet]). */
-    fun correctPage(text: String, marks: List<OcrMark>, anchors: Set<String>): Pair<String, List<OcrMark>> {
-        if (marks.none { it.kind == OcrMarkKind.DOUBTFUL } || anchors.isEmpty()) return text to marks
+    fun correctPage(text: String, marks: List<OcrMark>, anchors: Set<String>, checkActive: () -> Unit = {}): Pair<String, List<OcrMark>> =
+        correctPage(text, marks, AnchorIndex(anchors), checkActive)
+
+    private fun correctPage(text: String, marks: List<OcrMark>, index: AnchorIndex, checkActive: () -> Unit): Pair<String, List<OcrMark>> {
+        checkActive()
+        if (marks.none { it.kind == OcrMarkKind.DOUBTFUL } || index.anchors.isEmpty()) return text to marks
         var chars: CharArray? = null
         val out = ArrayList<OcrMark>(marks.size)
+        var looked = 0
         for (m in marks) {
             val fixed = if (m.kind == OcrMarkKind.DOUBTFUL && m.start >= 0 && m.end <= text.length && m.start < m.end) {
-                corrected(text.substring(m.start, m.end), m, anchors)
+                if (++looked % MARKS_PER_CHECK == 0) checkActive()
+                corrected(text.substring(m.start, m.end), m, index)
             } else {
                 null
             }
@@ -107,40 +187,46 @@ object OcrCorrector {
     }
 
     /** The corrected reading of [word] (marked by [mark]), or null when a rule says no. */
-    internal fun corrected(word: String, mark: OcrMark, anchors: Set<String>): String? {
+    internal fun corrected(word: String, mark: OcrMark, anchors: Set<String>): String? = corrected(word, mark, AnchorIndex(anchors))
+
+    private fun corrected(word: String, mark: OcrMark, index: AnchorIndex): String? {
         // a. letters only, long enough (so digits are never touched).
         if (word.length < PaddleConfidenceFilter.MIN_ANCHOR_LENGTH || !PaddleConfidenceFilter.isLettersOnly(word)) return null
         // b. the reading itself is confirmed elsewhere: leave it.
-        if (word.lowercase(Locale.ROOT) in anchors) return null
+        if (word.lowercase(Locale.ROOT) in index.anchors) return null
         val ev = mark.ctc ?: return null
         val lower = word.lowercase(Locale.ROOT)
         if (lower.length != word.length) return null
         var readingLp = Double.NaN
         var result: String? = null
-        for (anchor in anchors) {
-            // c. same length, exactly one position differs (case ignored).
-            if (anchor.length != lower.length) continue
-            var at = -1
-            var diffs = 0
-            for (i in lower.indices) {
-                if (anchor[i] != lower[i]) {
-                    at = i
-                    if (++diffs > 1) break
-                }
-            }
-            if (diffs != 1) continue
+        var stop = false
+        // One anchor at one position: false when the word gets no correction at all.
+        fun take(anchor: String, at: Int): Boolean {
+            if (anchor == lower) return true
             // The new letter in the case of the one it replaces.
             val letter = inCaseOf(anchor[at].toString(), word[at].toString())
-            if (letter.length != 1) continue
+            if (letter.length != 1) return true
             val candidate = word.substring(0, at) + letter + word.substring(at + 1)
+            // HR-2: an anchor whose letter maps back to the reading's own ("kırk" for "KIRK") is no candidate.
+            if (candidate == word) return true
             if (readingLp.isNaN()) readingLp = CtcForward.logProb(ev, word)
-            if (readingLp == Double.NEGATIVE_INFINITY) return null
+            if (readingLp == Double.NEGATIVE_INFINITY) return false
             // d. the model's own evidence finds the candidate nearly as likely as the reading.
             val gap = readingLp - CtcForward.logProb(ev, candidate)
-            if (!(gap <= MAX_CTC_GAP)) continue
+            if (!(gap <= MAX_CTC_GAP)) return true
             // e. exactly one distinct anchor qualifies.
-            if (result != null) return null
+            if (result != null) return false
             result = candidate
+            return true
+        }
+        // c. same length, exactly one position differs (case ignored): the anchors under the word's keys.
+        for (at in lower.indices) {
+            when (val hit = index.at(lower, at)) {
+                null -> {}
+                is String -> stop = !take(hit, at)
+                else -> for (a in hit as List<*>) if (!take(a as String, at)) { stop = true; break }
+            }
+            if (stop) return null
         }
         return result
     }
@@ -160,7 +246,9 @@ object OcrCorrector {
             val at = lower.indices.filter { anchor[it] != lower[it] }.singleOrNull() ?: continue
             val letter = inCaseOf(anchor[at].toString(), word[at].toString())
             if (letter.length != 1) continue
-            out[anchor] = readingLp - CtcForward.logProb(ev, word.substring(0, at) + letter + word.substring(at + 1))
+            val candidate = word.substring(0, at) + letter + word.substring(at + 1)
+            if (candidate == word) continue // HR-2: no candidate
+            out[anchor] = readingLp - CtcForward.logProb(ev, candidate)
         }
         return out
     }

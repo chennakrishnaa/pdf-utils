@@ -299,7 +299,7 @@ class OcrViewModel internal constructor(
             OcrCorrector.correct(
                 OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised, marks, if (anyUncertain) fullMarks else marks),
                 anchors,
-            )
+            ) { ensureActive() }
         }
         for ((index, page) in range.withIndex()) {
             currentCoroutineContext().ensureActive()
@@ -309,6 +309,7 @@ class OcrViewModel internal constructor(
             var cut = false
             var pageMarks = emptyList<OcrMark>()
             var pageFullMarks = emptyList<OcrMark>()
+            var pageAnchors = emptyList<String>()
             when (val r = reader.text(doc, page)) {
                 is ReaderText.Ok -> {
                     val plain = r.text.string(0 until r.text.length)
@@ -333,7 +334,8 @@ class OcrViewModel internal constructor(
                         cut = o.truncated
                         pageMarks = o.marks
                         pageFullMarks = if (full === o.text) o.marks else o.fullMarks
-                        for (a in o.anchors) anchors += a.lowercase(java.util.Locale.ROOT)
+                        // Added below with the page, only for the text that is kept (HR-4).
+                        pageAnchors = o.anchors
                     }
                     is ReaderOcr.Err -> {
                         currentCoroutineContext().ensureActive()
@@ -381,8 +383,11 @@ class OcrViewModel internal constructor(
                 marks += clipMarks(pageMarks, kept.length)
                 fullMarks += clipMarks(if (fullPages.last() === pages.last()) pageMarks else pageFullMarks, keptFull.length)
                 numbers += page + 1
+                // Anchors come from the filtered text's lines: those still in the kept part.
+                OcrCorrector.addAnchors(anchors, pageAnchors.filter { kept.contains(it) })
                 return RunOutcome.Finished(result(cutShort = true))
             }
+            OcrCorrector.addAnchors(anchors, pageAnchors)
             total += whole.length
             if (add(pages, fullPages, text, whole)) anyUncertain = true
             marks += pageMarks
