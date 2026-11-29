@@ -54,8 +54,16 @@
     <string name="ocr_switch_on">On</string>
     <string name="ocr_switch_off">Off</string>
     <string name="ocr_page_heading">Page %d</string>
-    <string name="ocr_marks_note">Underlined words may be misread. Please check them.</string>
+    <string name="ocr_marks_note">Words with a dotted underline may be misread. Please check them.</string>
     <string name="ocr_marked_words">May be misread: %1$s</string>
+    <string name="ocr_corrections_note">Corrected to match the same word read clearly elsewhere in this document (solid underline):</string>
+    <string name="ocr_correction_entry">%1$s → %2$s</string>
+    <plurals name="ocr_corrections_more">
+        <item quantity="one">and %d more</item>
+        <item quantity="other">and %d more</item>
+    </plurals>
+    <string name="ocr_corrected_word">%2$s, first read as %1$s</string>
+    <string name="ocr_corrected_words">Corrected: %1$s</string>
     <string name="ocr_page_cut">The rest of this page is not shown here, but it is copied, saved and shared.</string>
     <string name="ocr_copy">Copy</string>
     <string name="ocr_save_word">Save as Word</string>

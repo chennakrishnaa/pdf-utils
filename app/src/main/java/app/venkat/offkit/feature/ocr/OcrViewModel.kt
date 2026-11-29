@@ -285,7 +285,12 @@ class OcrViewModel internal constructor(
         var total = 0L
         var lastError: PdfError? = null
         var recognised = false
-        fun result(cutShort: Boolean) = OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised, marks, if (anyUncertain) fullMarks else marks)
+        val anchors = HashSet<String>()
+        // Doubtful words are corrected over the whole run once every page is read (OcrCorrector).
+        fun result(cutShort: Boolean) = OcrCorrector.correct(
+            OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised, marks, if (anyUncertain) fullMarks else marks),
+            anchors,
+        )
         for ((index, page) in range.withIndex()) {
             currentCoroutineContext().ensureActive()
             onPage(index)
@@ -317,6 +322,7 @@ class OcrViewModel internal constructor(
                         cut = o.truncated
                         pageMarks = o.marks
                         pageFullMarks = if (full === o.text) o.marks else o.fullMarks
+                        for (a in o.anchors) anchors += a.lowercase(java.util.Locale.ROOT)
                     }
                     is ReaderOcr.Err -> {
                         currentCoroutineContext().ensureActive()
