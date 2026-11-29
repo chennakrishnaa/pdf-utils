@@ -34,6 +34,17 @@ import app.venkat.offkit.ui.components.OffkitOutlinedButton
 import app.venkat.offkit.ui.components.OffkitTextButton
 import app.venkat.offkit.ui.components.OffkitTonalButton
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrMark
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.text.TextLayoutResult
 
 const val TAG_OCR_RESULT = "ocr_result"
 const val TAG_OCR_SUMMARY = "ocr_summary"
@@ -47,6 +58,19 @@ const val TAG_OCR_TRY_OTHER_ENGINE = "ocr_try_other_engine"
 
 /** Test tag of the preview block of page [number] (1-based). */
 fun ocrPageTag(number: Int): String = "ocr_page_$number"
+
+/** The explanatory line shown when the text on screen has marked words. */
+const val TAG_OCR_MARKS_NOTE = "ocr_marks_note"
+
+/** The text node of page [number] when it has marked words. */
+fun ocrMarkedTextTag(number: Int): String = "ocr_marked_text_$number"
+
+/** The marked words of a text node ("Underlined words may be misread"), for tests. */
+val OcrMarkedWords = SemanticsPropertyKey<List<String>>("OcrMarkedWords")
+var SemanticsPropertyReceiver.ocrMarkedWords by OcrMarkedWords
+
+/** At most this many marked words are named to TalkBack per page. */
+private const val MAX_SPOKEN_MARKS = 20
 
 /**
  * The result: a summary line, the text page by page (a lazy list; each block shows at most
@@ -127,11 +151,21 @@ internal fun OcrResultScreen(
                     )
                 }
             }
+            if (text.hasMarks) {
+                item(key = "marksNote") {
+                    Text(
+                        stringResource(R.string.ocr_marks_note),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().testTag(TAG_OCR_MARKS_NOTE),
+                    )
+                }
+            }
             if (result.hasUncertain) {
                 item(key = "uncertain") { UncertainSwitch(state.showUncertain, enabled = busy == null, onChange = onShowUncertain) }
             }
             itemsIndexed(shown, key = { _, i -> i }) { _, i ->
-                PageBlock(result.pageNumbers[i], text.pages[i])
+                PageBlock(result.pageNumbers[i], text.pages[i], text.marksOf(i))
             }
         }
     }
@@ -196,8 +230,9 @@ private fun Summary(state: OcrState.Done) {
 }
 
 @Composable
-private fun PageBlock(number: Int, text: String) {
+private fun PageBlock(number: Int, text: String, marks: List<OcrMark>) {
     val shown = remember(text) { capText(text, ExtractLimits.PREVIEW_PAGE_CHARS) }
+    val shownMarks = remember(shown, marks) { clipMarks(marks, shown.length) }
     Column(Modifier.fillMaxWidth().testTag(ocrPageTag(number))) {
         Text(
             stringResource(R.string.ocr_page_heading, number),
@@ -206,12 +241,16 @@ private fun PageBlock(number: Int, text: String) {
             modifier = Modifier.semantics { heading() },
         )
         SelectionContainer {
-            Text(
-                shown,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            if (shownMarks.isEmpty()) {
+                Text(
+                    shown,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            } else {
+                MarkedText(number, shown, shownMarks)
+            }
         }
         if (shown.length < text.length) {
             Text(
@@ -222,6 +261,55 @@ private fun PageBlock(number: Int, text: String) {
             )
         }
     }
+}
+
+/**
+ * [text] with a dotted underline (in the theme's error colour, which has light and dark values)
+ * under each of [marks]: a pattern, not a colour change of the text, so it does not rely on
+ * colour alone. The text itself is unchanged (selection and copy give plain text). The node has
+ * the tag [ocrMarkedTextTag], the marked words as [OcrMarkedWords], and a state description
+ * naming them for TalkBack ("May be misread: ...").
+ */
+@Composable
+private fun MarkedText(number: Int, text: String, marks: List<OcrMark>) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val color = MaterialTheme.colorScheme.error
+    val words = remember(text, marks) { marks.map { text.substring(it.start, it.end) } }
+    val spoken = stringResource(R.string.ocr_marked_words, words.take(MAX_SPOKEN_MARKS).joinToString(", "))
+    val density = LocalDensity.current
+    val stroke = with(density) { 1.5.dp.toPx() }
+    val dash = with(density) { 2.dp.toPx() }
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        onTextLayout = { layout = it },
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .semantics {
+                ocrMarkedWords = words
+                stateDescription = spoken
+            }
+            .testTag(ocrMarkedTextTag(number))
+            .drawBehind {
+                val l = layout ?: return@drawBehind
+                if (l.layoutInput.text.text != text) return@drawBehind
+                val effect = PathEffect.dashPathEffect(floatArrayOf(dash, dash))
+                for (m in marks) {
+                    if (m.end > text.length) continue
+                    val first = l.getLineForOffset(m.start)
+                    val last = l.getLineForOffset(m.end - 1)
+                    for (line in first..last) {
+                        val from = if (line == first) l.getHorizontalPosition(m.start, true) else l.getLineLeft(line)
+                        val to = if (line == last) l.getHorizontalPosition(m.end, false).let { x ->
+                            if (l.getLineForOffset(m.end) != line) l.getLineRight(line) else x
+                        } else l.getLineRight(line)
+                        val y = l.getLineBaseline(line) + stroke * 1.5f
+                        drawLine(color, Offset(minOf(from, to), y), Offset(maxOf(from, to), y), stroke, pathEffect = effect)
+                    }
+                }
+            },
+    )
 }
 
 /** The summary line naming the engine that read the pages. */

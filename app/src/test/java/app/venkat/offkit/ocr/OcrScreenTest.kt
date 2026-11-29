@@ -39,6 +39,11 @@ import app.venkat.offkit.core.CoreTestSupport
 import app.venkat.offkit.core.RecentFilesStore
 import app.venkat.offkit.core.textexport.DocxWriter
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
+import app.venkat.offkit.feature.ocr.TAG_OCR_MARKS_NOTE
+import app.venkat.offkit.feature.ocr.OcrMarkedWords
+import app.venkat.offkit.feature.ocr.ocrMarkedTextTag
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.feature.ocr.OcrScreen
@@ -518,5 +523,47 @@ class OcrScreenTest {
         assertFalse(exists(TAG_OCR_TRY_OTHER_ENGINE))
         assertFalse(textShown(string(R.string.ocr_result_engine_standard)))
         assertFalse(textShown(string(R.string.ocr_result_engine_enhanced)))
+    }
+
+    private fun markedWords(page: Int): List<String> =
+        rule.onNodeWithTag(ocrMarkedTextTag(page)).fetchSemanticsNode()
+            .config[OcrMarkedWords]
+
+    @Test
+    fun doubtfulWordsAreMarkedAndExplainedButCopiedAsPlainText() {
+        val d = OcrMarkKind.DOUBTFUL
+        // Page 1: "pqge" doubtful; the full text has an uncertain line first, so its mark sits later.
+        fake.ocrFullTexts[0] = "zq ~~\nFirst pqge\n\nreads well"
+        fake.ocrMarks[0] = listOf(OcrMark(6, 10, d))
+        fake.ocrFullMarks[0] = listOf(OcrMark(12, 16, d))
+        toResult(mapOf(0 to "First pqge\n\nreads well", 1 to "Plain second page"))
+        val note = string(R.string.ocr_marks_note)
+        assertTrue(exists(TAG_OCR_MARKS_NOTE))
+        assertTrue(textShown(note))
+        assertEquals(listOf("pqge"), markedWords(1))
+        assertFalse("page 2 has no marks", exists(ocrMarkedTextTag(2)))
+        val state = rule.onNodeWithTag(ocrMarkedTextTag(1)).fetchSemanticsNode()
+            .config[SemanticsProperties.StateDescription]
+        assertEquals(app.getString(R.string.ocr_marked_words, "pqge"), state)
+        rule.onNodeWithTag(TAG_OCR_COPY).performClick()
+        rule.waitForIdle()
+        assertEquals("First pqge\n\nreads well\n\nPlain second page", clipText())
+        // The other view: the same word, at its own offset.
+        toggle()
+        assertTrue(textShown("zq ~~"))
+        assertEquals(listOf("pqge"), markedWords(1))
+        assertTrue(exists(TAG_OCR_MARKS_NOTE))
+        rule.onNodeWithTag(TAG_OCR_COPY).performClick()
+        rule.waitForIdle()
+        assertEquals("zq ~~\nFirst pqge\n\nreads well\n\nPlain second page", clipText())
+    }
+
+    @Test
+    fun aResultWithoutMarksHasNoNoteAndNoMarkedText() {
+        toResult(mapOf(0 to "Plain words", 1 to "More plain words"))
+        assertFalse(exists(TAG_OCR_MARKS_NOTE))
+        assertFalse(textShown(string(R.string.ocr_marks_note)))
+        assertFalse(exists(ocrMarkedTextTag(1)))
+        assertFalse(exists(ocrMarkedTextTag(2)))
     }
 }

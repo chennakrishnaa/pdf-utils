@@ -61,7 +61,7 @@ class PaddleConfidenceFilterTest {
         assertEquals("Title\n\nfirst para\n\nsecond para\n\ntail\n", PaddleConfidenceFilter.filteredText(lines))
         assertEquals("Title\n\nfirst para\n\nnoise\nsecond para\n\ntail\n", PaddleConfidenceFilter.fullText(lines))
         // The same lines with every score high enough give Tesseract's layout exactly.
-        val confident = lines.map { l -> OcrLine(l.words.map { it.copy(confidence = 95f) }, l.newParagraph) }
+        val confident = lines.map { l -> OcrLine(l.words.map { it.copy(confidence = 95f, lineConfidence = 95f) }, l.newParagraph) }
         assertEquals(OcrConfidenceFilter.fullText(confident), PaddleConfidenceFilter.filteredText(confident))
         assertEquals(OcrConfidenceFilter.fullText(confident), PaddleConfidenceFilter.fullText(confident))
     }

@@ -2,6 +2,7 @@ package app.venkat.offkit.feature.ocr
 
 import app.venkat.offkit.core.textexport.TextExport
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.feature.reader.ReaderDocState
 
@@ -36,7 +37,13 @@ enum class RangeProblem {
  * One variant of the text of a run: [pages] in page order. The counts are worked out once, here,
  * so switching between variants on the main thread costs nothing.
  */
-class OcrText(val pages: List<String>) {
+class OcrText(val pages: List<String>, private val marks: List<List<OcrMark>> = emptyList()) {
+    /** The marks of page entry [index] (offsets into `pages[index]`), empty when it has none. */
+    fun marksOf(index: Int): List<OcrMark> = marks.getOrNull(index).orEmpty()
+
+    /** Some page has a mark: the result screen explains the underline. */
+    val hasMarks: Boolean = marks.any { it.isNotEmpty() }
+
     /** Pages that gave some text. */
     val pagesWithText: Int = pages.count { it.isNotBlank() }
 
@@ -67,12 +74,19 @@ data class OcrResult(
     val fullPages: List<String> = pages,
     /** At least one page went to recognition (not only text layers): the engine mattered. */
     val recognised: Boolean = false,
+    /**
+     * The marks of each entry of [pages] ([OcrMark], offsets into that page's text; doubtful
+     * words of the Enhanced engine). Shorter than [pages] or empty: the rest have none.
+     */
+    val marks: List<List<OcrMark>> = emptyList(),
+    /** The marks of each entry of [fullPages], as [marks]. */
+    val fullMarks: List<List<OcrMark>> = marks,
 ) {
     /** The default variant. */
-    val filtered: OcrText = OcrText(pages)
+    val filtered: OcrText = OcrText(pages, marks)
 
     /** The variant with every recognised word. */
-    val full: OcrText = if (fullPages === pages) filtered else OcrText(fullPages)
+    val full: OcrText = if (fullPages === pages) filtered else OcrText(fullPages, fullMarks)
 
     /** At least one page left out uncertain words: the "Show uncertain text" switch is offered. */
     val hasUncertain: Boolean = full !== filtered && pages.indices.any { pages[it] != fullPages[it] }
@@ -185,6 +199,10 @@ fun OcrEngineKind.other(): OcrEngineKind = when (this) {
     OcrEngineKind.TESSERACT -> OcrEngineKind.PADDLE
     OcrEngineKind.PADDLE -> OcrEngineKind.TESSERACT
 }
+
+/** The marks of [marks] that lie wholly within the first [length] chars (after [capText]). */
+fun clipMarks(marks: List<OcrMark>, length: Int): List<OcrMark> =
+    if (marks.all { it.end <= length }) marks else marks.filter { it.end <= length }
 
 /** Number of characters in [s] that are not whitespace. */
 fun nonWhitespaceCount(s: String): Int = s.count { !it.isWhitespace() }

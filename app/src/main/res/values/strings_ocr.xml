@@ -54,6 +54,8 @@
     <string name="ocr_switch_on">On</string>
     <string name="ocr_switch_off">Off</string>
     <string name="ocr_page_heading">Page %d</string>
+    <string name="ocr_marks_note">Underlined words may be misread. Please check them.</string>
+    <string name="ocr_marked_words">May be misread: %1$s</string>
     <string name="ocr_page_cut">The rest of this page is not shown here, but it is copied, saved and shared.</string>
     <string name="ocr_copy">Copy</string>
     <string name="ocr_save_word">Save as Word</string>

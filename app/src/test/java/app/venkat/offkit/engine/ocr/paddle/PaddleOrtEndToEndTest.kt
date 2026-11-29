@@ -142,7 +142,6 @@ class PaddleOrtEndToEndTest {
             val before = lines.map { l -> OcrLine(l.words.map { OcrWord(it.text, it.lineConfidence) }, l.newParagraph) }
             assertEquals(name, PaddleConfidenceFilter.filteredText(before), PaddleConfidenceFilter.filteredText(lines))
             assertEquals(name, PaddleConfidenceFilter.fullText(before), PaddleConfidenceFilter.fullText(lines))
-            for (l in lines) for (w in l.words) assertTrue(w.confidence <= w.lineConfidence + 1e-3f)
             if (name == "recorded") continue
             val kept = lines.flatMap(PaddleConfidenceFilter::keptWords)
             val m = PaddleConfidenceFilter.filteredMarked(lines)

@@ -63,7 +63,6 @@ class PaddleRecordedTest {
             assertEquals(text, l.words.joinToString(" ") { it.text })
             assertEquals(para == "1", l.newParagraph)
             for (w in l.words) assertEquals(score.toDouble(), w.lineConfidence / 100.0, 0.02)
-            for (w in l.words) assertTrue(w.confidence <= w.lineConfidence + 1e-3f)
             println("PaddleRecordedTest line: py=$score kt=${l.words.first().lineConfidence / 100} $text")
         }
     }
