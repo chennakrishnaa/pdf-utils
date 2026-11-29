@@ -14,9 +14,11 @@ import kotlin.math.min
  * - A vertical cut is taken only when both sides hold line-like boxes (median box width at
  *   least 40% of that side's width); otherwise the region is cut into rows only, at every
  *   horizontal gap, so table cells stay in their rows.
- * - Inside a block (a leaf), a box joins the first row whose slope-corrected centre lies within
- *   half a line height (the smaller of the two) of its centre; rows top to bottom, boxes left
- *   to right.
+ * - Inside a block (a leaf), a box joins the row whose reference box (its member of median
+ *   height) it overlaps vertically by more than half of the smaller height, along the reference
+ *   box's slope; rows top to bottom, boxes left to right ([rows]). The prototype's rule (centres
+ *   within half the smaller height of the row's first box) put a handwritten word written above
+ *   the printed baseline in a row of its own, before its own line's printed lead-in.
  *
  * The result is blocks, each a list of rows, each a list of indices into the input.
  *
@@ -41,6 +43,12 @@ internal object ReadingOrder {
      * column of 41 evenly spaced rows already reached, merging any columns below it line by line.
      */
     const val MAX_CUT_WORK = 500_000L
+
+    /** A box joins a row when it overlaps the row's reference box by more than this share of the smaller height ([rows])... */
+    const val ROW_OVERLAP = 0.5
+
+    /** ...and the larger height is at most this many times the smaller (or the centres are within half the smaller height). */
+    const val ROW_HEIGHT_RATIO = 2.0
 
     private class G(val xc: Double, val yc: Double, val h: Double, val slope: Double)
 
@@ -94,6 +102,36 @@ internal object ReadingOrder {
     const val HEADING_HEIGHT_RATIO = 1.3
 
     /**
+     * The height rule ([HEADING_HEIGHT_RATIO]) does not apply when the taller row is one box
+     * narrower than this share of the other row's width and not centred on it
+     * ([HEADING_CENTRE_TOLERANCE]): a lone tall word inside running text (a handwritten word
+     * filled in on a form, a word with a superscript), not a heading.
+     *
+     * Why these: a heading is a line of its own, set wide (a title across the text) or centred
+     * over it; a row's height is the median of its boxes' heights, so a tall row of several boxes
+     * is a line set in a larger size throughout and stays a heading. A single box less than half
+     * as wide as its neighbour and off its centre line is what a filled-in or handwritten word on
+     * a row of its own looks like (on a real scanned form such a box measured 1.36 times its
+     * neighbour's height and split a sentence). A short left-aligned heading (one word over body
+     * text) loses the height break; it keeps the gap break, which a heading normally has.
+     */
+    const val LONE_BOX_WIDTH = 0.5
+
+    /**
+     * A row of one box is a heading by height only when it is at least this many times the other
+     * row and the median row ([HEADING_HEIGHT_RATIO] for rows of several boxes). One box's height
+     * is not a median: a superscript, descenders, brackets or a handwritten word inside it make the
+     * whole box taller. Measured: a full-width printed line holding a superscript and a handwritten
+     * word was 1.36 times its neighbour on a real scanned form, and REVIEW.md FR-7 estimates a
+     * line with descenders at 1.36 times a caps-only line; a heading in a clearly larger type set
+     * as one box measures 1.5 times and more (the 60 px over 40 px case of PD-6).
+     */
+    const val LONE_BOX_HEADING_RATIO = 1.5
+
+    /** A lone box is centred when its centre is within this share of the other row's width of that row's centre. */
+    const val HEADING_CENTRE_TOLERANCE = 0.1
+
+    /**
      * For [rows] in reading order (each a list of indices into [boxes]), whether each row starts
      * a new paragraph. The first row never does. A later row does when
      *
@@ -106,7 +144,9 @@ internal object ReadingOrder {
      *   taller row's height; on a page with fewer than [MIN_PITCHES] such pitches, when that
      *   empty space is over [PARAGRAPH_GAP] times the taller row's height instead; or
      * - the two rows' heights differ clearly ([HEADING_HEIGHT_RATIO]): a heading and the body text
-     *   below it, or body text and a heading after it, even with a small gap between them.
+     *   below it, or body text and a heading after it, even with a small gap between them; but
+     *   when the taller row is one box, only at [LONE_BOX_HEADING_RATIO], and never when it is one
+     *   narrow box off the other row's centre ([LONE_BOX_WIDTH]).
      *
      * Pitch rather than box gaps alone: detected boxes are about as tall as the line pitch of
      * ordinary text, so an empty line between paragraphs leaves a gap of less than one box height,
@@ -127,6 +167,16 @@ internal object ReadingOrder {
         val short = DoubleArray(rows.size)
         val heights = DoubleArray(rows.size) { h(rows[it]) }
         val pitches = ArrayList<Double>()
+        fun x0(r: List<Int>) = r.minOf { boxes[it].x0 }
+        fun x1(r: List<Int>) = r.maxOf { boxes[it].x1 }
+        // Whether the taller of rows k-1 and k is one narrow box off the other row's centre.
+        fun loneNarrow(k: Int): Boolean {
+            val (t, o) = if (heights[k - 1] >= heights[k]) rows[k - 1] to rows[k] else rows[k] to rows[k - 1]
+            if (t.size != 1) return false
+            val ow = x1(o) - x0(o)
+            val centred = abs((x0(t) + x1(t)) / 2 - (x0(o) + x1(o)) / 2) <= HEADING_CENTRE_TOLERANCE * ow
+            return x1(t) - x0(t) < LONE_BOX_WIDTH * ow && !centred
+        }
         for (k in 1 until rows.size) {
             val prev = rows[k - 1]
             val cur = rows[k]
@@ -151,8 +201,11 @@ internal object ReadingOrder {
             } else {
                 gap[k] > PARAGRAPH_GAP * tall[k]
             }
-            val byHeight = tall[k] >= HEADING_HEIGHT_RATIO * short[k] &&
-                tall[k] >= HEADING_HEIGHT_RATIO * (if (rows.size >= MIN_PITCHES) medianHeight else short[k])
+            val lone = rows[if (heights[k - 1] >= heights[k]) k - 1 else k].size == 1
+            val ratio = if (lone) LONE_BOX_HEADING_RATIO else HEADING_HEIGHT_RATIO
+            val byHeight = tall[k] >= ratio * short[k] &&
+                tall[k] >= ratio * (if (rows.size >= MIN_PITCHES) medianHeight else short[k]) &&
+                !loneNarrow(k)
             out[k] = byGap || byHeight
         }
         return out
@@ -228,15 +281,71 @@ internal object ReadingOrder {
         return median(DoubleArray(items.size) { boxes[items[it]].x1 - boxes[items[it]].x0 }) >= 0.4 * w
     }
 
-    /** Rows of one block (the prototype's `group_simple`). */
+    /**
+     * Rows of one block. Boxes are taken top to bottom (by centre); a box joins the row whose
+     * reference box it overlaps vertically by more than half of the smaller of the two heights
+     * (when the larger is at most [ROW_HEIGHT_RATIO] times the smaller; for more different
+     * heights, only when the centres are within half the smaller height, the prototype's rule),
+     * the one it overlaps most (relative to that smaller height) when several do, the first of
+     * equals; otherwise it starts a row. The overlap is measured at the box's centre, the reference
+     * box moved there along the block's slope, so a skewed line stays one row. The block's slope is
+     * the median slope of its line-like boxes (at least twice as wide as tall; of all its boxes when
+     * it has none): the page's skew is common to its lines, while the angle of a short box (one
+     * handwritten word, a stamp) is noise that, carried across the page, would move the line by
+     * more than half a height. Two extents overlap by more than half
+     * of the smaller height exactly when their centres are less than half of the LARGER height
+     * apart (or one contains the other), so this is the prototype's centre rule (half the smaller
+     * height) widened for boxes of different heights: a handwritten word written above the printed
+     * baseline, and taller, joins the printed lead-in on its line. The height limit keeps a
+     * small box (a logo's caption, a footnote mark) that lies within the middle of a much taller
+     * one (a title in large type) out of its row: measured on a real scanned certificate, a caption
+     * 63 px tall overlapped a 149 px title beside it by 51 px.
+     *
+     * The reference box of a row is its member of median height (the lower median, the earlier of
+     * equal heights), not the first box and not the union of its boxes: the union grows with every
+     * box (on a skewed page, or with one tall box, it would chain lines together), the first box
+     * may be the odd one (a tall handwritten word, a stamp). A tall box that spans two lines (a
+     * large initial, a stamp) is more than twice a line's height and its centre lies between the
+     * lines, so it joins neither (it becomes a row of its own between them); if it joins one, the
+     * median of that row is a line box again, so the next line does not join. Lines of body text overlap by little or
+     * nothing, far below half a height, so consecutive lines never merge. Rows top to bottom by
+     * their reference box's centre (moved along the block's slope to the block's mean centre x, so
+     * skew does not reorder them), boxes left to right. Every box is in exactly one row; the result
+     * depends only on the input order through ties, which are broken by index order.
+     */
     private fun rows(g: List<G>, boxes: List<TextBox>, items: List<Int>): List<List<Int>> {
-        class Row(val g: G, val items: MutableList<Int>)
-        val rows = ArrayList<Row>()
-        for (i in items.sortedBy { g[it].yc }) {
-            val gi = g[i]
-            val r = rows.firstOrNull { abs(gi.yc - (it.g.yc + it.g.slope * (gi.xc - it.g.xc))) < 0.5 * min(gi.h, it.g.h) }
-            if (r != null) r.items.add(i) else rows.add(Row(gi, mutableListOf(i)))
+        class Row(val items: MutableList<Int>, val byHeight: MutableList<Int>) {
+            /** The member of median height (lower median; equal heights keep their arrival order). */
+            val ref get() = byHeight[(byHeight.size - 1) / 2]
         }
-        return rows.sortedBy { it.g.yc }.map { r -> r.items.sortedBy { boxes[it].x0 } }
+        val lines = items.filter { boxes[it].x1 - boxes[it].x0 >= 2 * g[it].h }.ifEmpty { items }
+        val slope = median(DoubleArray(lines.size) { g[lines[it]].slope })
+        val rows = ArrayList<Row>()
+        for (i in items.sortedWith(compareBy({ g[it].yc }, { it }))) {
+            val gi = g[i]
+            var best: Row? = null
+            var bestScore = 0.0
+            for (r in rows) {
+                val gr = g[r.ref]
+                val c = gr.yc + slope * (gi.xc - gr.xc)
+                val ov = min(c + gr.h / 2, gi.yc + gi.h / 2) - max(c - gr.h / 2, gi.yc - gi.h / 2)
+                val m = min(gi.h, gr.h)
+                val near = abs(gi.yc - c) < 0.5 * m
+                if (!(near || ov > ROW_OVERLAP * m && max(gi.h, gr.h) <= ROW_HEIGHT_RATIO * m)) continue
+                val score = ov / m
+                if (best == null || score > bestScore) { best = r; bestScore = score }
+            }
+            if (best == null) {
+                rows.add(Row(mutableListOf(i), mutableListOf(i)))
+            } else {
+                best.items.add(i)
+                var at = best.byHeight.size
+                while (at > 0 && g[best.byHeight[at - 1]].h > gi.h) at--
+                best.byHeight.add(at, i)
+            }
+        }
+        val xm = items.sumOf { g[it].xc } / items.size
+        fun key(r: Row) = g[r.ref].let { it.yc + slope * (xm - it.xc) }
+        return rows.sortedBy(::key).map { r -> r.items.sortedBy { boxes[it].x0 } }
     }
 }

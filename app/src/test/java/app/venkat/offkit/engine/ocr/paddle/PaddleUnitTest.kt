@@ -311,6 +311,129 @@ class PaddleUnitTest {
         assertEquals(listOf(false, true, false, false, true, true, false, false), starts(headed))
     }
 
+    // ---- ReadingOrder: rows by vertical overlap (F2) ----
+
+    @Test
+    fun aFillInLineIsOneRowWithTheLeadInFirst() {
+        // A printed lead-in (40 px) and a handwritten word 60 px tall whose centre is 27 px higher:
+        // centres more than half the smaller height apart, so the prototype's rule made the
+        // handwritten word a row of its own, before the lead-in. They overlap by 23 px (> 20).
+        val lead = box(50.0, 200.0, 400.0, 240.0)
+        val word = box(430.0, 163.0, 700.0, 223.0)
+        val of = box(730.0, 200.0, 780.0, 240.0)
+        assertEquals(listOf(listOf(0, 1, 2)), ReadingOrder.order(listOf(lead, word, of)).flatten())
+        // Several handwritten words written above the line, the first one the highest (its
+        // centre 27.5 px above the lead-in's, against a tolerance of 18.5 px from its height):
+        // measured against the row's box of median height, the lead-in joins.
+        val line = listOf(
+            box(88.0, 501.0, 395.0, 541.0),                                  // printed lead-in
+            box(512.0, 475.0, 654.0, 512.0), box(668.0, 478.0, 761.0, 511.0), // handwritten, raised
+            box(1023.0, 489.0, 1164.0, 537.0), box(1141.0, 484.0, 1282.0, 526.0), box(1272.0, 492.0, 1478.0, 541.0),
+        )
+        assertEquals(listOf(listOf(0, 1, 2, 3, 4, 5)), ReadingOrder.order(line).flatten())
+        assertEquals(listOf(false), starts(line))
+    }
+
+    /** Lines of [n] boxes 150 px wide, 20 px apart, heights alternating 36 and 44 around [h] = 40, from y = 100. */
+    private fun lines(rows: Int, n: Int, pitch: Double, skewDeg: Double = 0.0): List<TextBox> {
+        val t = Math.tan(Math.toRadians(skewDeg))
+        return (0 until rows).flatMap { r ->
+            (0 until n).map { c ->
+                val x = 50.0 + c * 170
+                val hh = if ((r + c) % 2 == 0) 36.0 else 44.0
+                val y = 100.0 + r * pitch + (40 - hh) / 2 + x * t
+                box(x, y, x + 150, y + hh, slopeDy = 150 * t)
+            }
+        }
+    }
+
+    @Test
+    fun consecutiveLinesNeverMerge() {
+        for (leading in listOf(1.0, 1.2, 1.5)) {
+            val boxes = lines(8, 6, 40 * leading)
+            val rows = ReadingOrder.order(boxes).flatten()
+            assertEquals("leading $leading", (0 until 8).map { r -> (0 until 6).map { r * 6 + it } }, rows)
+            assertEquals("leading $leading", List(8) { false }, ReadingOrder.paragraphStarts(boxes, rows).toList())
+        }
+    }
+
+    @Test
+    fun aPageSkewedByTwoDegreesKeepsItsRows() {
+        // 20 rows x 6 boxes, pitch 60: across the row the line drifts by 30 px, half a pitch, so
+        // the axis-aligned extents of neighbouring rows overlap and XY-cut finds no gap.
+        for (deg in listOf(2.0, -2.0)) {
+            val boxes = lines(20, 6, 60.0, deg)
+            assertEquals(1, ReadingOrder.order(boxes).size)
+            assertEquals("$deg degrees", (0 until 20).map { r -> (0 until 6).map { r * 6 + it } }, ReadingOrder.order(boxes).flatten())
+        }
+    }
+
+    @Test
+    fun aTallBoxSpanningTwoLinesDoesNotMergeThem() {
+        // Two lines of four boxes (40 px, pitch 50) beside a large initial covering both (90 px),
+        // and beside a stamp whose top lies above the first line (its centre at that line's foot).
+        val text = (0 until 2).flatMap { r -> (0 until 4).map { c -> box(160.0 + c * 170, 100.0 + r * 50, 310.0 + c * 170, 140.0 + r * 50) } }
+        for (tall in listOf(box(50.0, 100.0, 140.0, 190.0), box(50.0, 70.0, 140.0, 210.0))) {
+            val boxes = text + tall
+            val rows = ReadingOrder.order(boxes).flatten()
+            assertEquals(boxes.indices.toList(), rows.flatten().sorted())
+            assertTrue(rows.toString(), rows.none { r -> r.any { it in 0..3 } && r.any { it in 4..7 } })
+            assertTrue(rows.toString(), listOf(0, 1, 2, 3) in rows.map { r -> r.filter { it < 8 } })
+            assertTrue(rows.toString(), listOf(4, 5, 6, 7) in rows.map { r -> r.filter { it < 8 } })
+        }
+    }
+
+    @Test
+    fun aSmallBoxBesideAMuchTallerOneKeepsItsOwnRow() {
+        // A logo's caption 30 px tall beside a title 75 px tall, its centre 28 px above the title's:
+        // it overlaps the title by 24 px (more than half its own height), but the title is over
+        // twice as tall, so only the centre rule applies, and it fails.
+        val boxes = listOf(box(50.0, 100.0, 300.0, 140.0), box(50.0, 145.0, 300.0, 175.0), box(800.0, 151.0, 1300.0, 226.0))
+        assertEquals(listOf(listOf(0), listOf(1), listOf(2)), ReadingOrder.order(boxes).flatten())
+    }
+
+    @Test
+    fun aLoneTallBoxInRunningTextIsNoHeading() {
+        // Body rows 40 px, pitch 50, 400 px wide; the fourth row is one box 1.4 times as tall:
+        // over HEADING_HEIGHT_RATIO, under LONE_BOX_HEADING_RATIO.
+        fun page(fourth: TextBox) = (0 until 7).map { r -> if (r == 3) fourth else box(50.0, 100.0 + r * 50, 450.0, 140.0 + r * 50) }
+        assertEquals(List(7) { false }, starts(page(box(50.0, 242.0, 450.0, 298.0))))
+        // A handwritten word on a row of its own: one narrow box, off the centre, 1.6 times as tall.
+        assertEquals(List(7) { false }, starts(page(box(50.0, 238.0, 150.0, 302.0))))
+    }
+
+    @Test
+    fun aRealHeadingStillBreaks() {
+        fun page(fourth: List<TextBox>) =
+            (0 until 3).map { r -> box(50.0, 100.0 + r * 50, 450.0, 140.0 + r * 50) } + fourth +
+                (4 until 7).map { r -> box(50.0, 100.0 + r * 50, 450.0, 140.0 + r * 50) }
+        val brk = List(7) { it == 3 || it == 4 }
+        // A wide heading of one box, 1.5 times the body.
+        assertEquals(brk, starts(page(listOf(box(50.0, 240.0, 450.0, 300.0)))))
+        // A heading of three boxes, each 1.4 times the body (the row's median).
+        assertEquals(brk, starts(page(listOf(box(50.0, 242.0, 150.0, 298.0), box(170.0, 242.0, 300.0, 298.0), box(320.0, 242.0, 400.0, 298.0)))))
+        // A short centred heading of one box, 1.6 times the body.
+        assertEquals(brk, starts(page(listOf(box(200.0, 238.0, 300.0, 302.0)))))
+    }
+
+    @Test
+    fun randomLayoutsComeOutExactlyOnceAndDeterministically() {
+        val rnd = java.util.Random(11)
+        repeat(2000) { n ->
+            val boxes = (0 until 1 + rnd.nextInt(60)).map {
+                val x = rnd.nextInt(1000).toDouble(); val y = rnd.nextInt(1000).toDouble()
+                val w = if (rnd.nextInt(10) == 0) 0.0 else rnd.nextInt(400).toDouble()
+                val h = if (rnd.nextInt(10) == 0) 0.0 else 5.0 + rnd.nextInt(if (rnd.nextInt(8) == 0) 300 else 60)
+                box(x, y, x + w, y + h, slopeDy = (rnd.nextDouble() - 0.5) * w * 0.1)
+            }
+            val got = ReadingOrder.order(boxes)
+            assertEquals("layout $n", boxes.indices.toList(), got.flatten().flatten().sorted())
+            assertEquals("layout $n", got, ReadingOrder.order(boxes))
+            val rows = got.flatten()
+            assertEquals(rows.size, ReadingOrder.paragraphStarts(boxes, rows).size)
+        }
+    }
+
     // ---- ReadingOrder: deep layouts ----
 
     @Test
