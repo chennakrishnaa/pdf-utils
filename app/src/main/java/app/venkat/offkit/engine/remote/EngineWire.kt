@@ -668,7 +668,12 @@ object EngineWire {
         return sb.toString()
     }
 
-    private fun percentDown(p: Float): Int = if (p.isNaN()) 0 else Math.floor(p * 100.0).toInt().coerceIn(0, 100)
+    /** The largest whole percent whose probability (as decoded, `n / 100f`) is not above [p]. */
+    private fun percentDown(p: Float): Int {
+        if (p.isNaN()) return 0
+        val n = percentNear(p)
+        return if (n > 0 && n / 100f > p) n - 1 else n
+    }
 
     private fun percentNear(p: Float): Int = if (p.isNaN()) 0 else Math.round(p * 100.0).toInt().coerceIn(0, 100)
 

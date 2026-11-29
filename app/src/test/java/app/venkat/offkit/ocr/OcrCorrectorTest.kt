@@ -3,7 +3,7 @@ package app.venkat.offkit.ocr
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.ocr.OcrAlternative
-import app.venkat.offkit.engine.ocr.OcrChar
+import app.venkat.offkit.engine.ocr.OcrCandidate
 import app.venkat.offkit.feature.ocr.OcrCorrector
 import app.venkat.offkit.feature.ocr.OcrResult
 import org.junit.Assert.assertEquals
@@ -19,12 +19,45 @@ class OcrCorrectorTest {
      * alternatives, except those in [low]: position to (own probability, alternatives).
      */
     private fun doubt(start: Int, word: String, low: Map<Int, Pair<Float, List<Pair<String, Float>>>>): OcrMark {
-        val chars = word.mapIndexed { i, c ->
-            val l = low[i]
-            if (l == null) OcrChar(c.toString(), 0.99f, emptyList())
-            else OcrChar(c.toString(), l.first, l.second.map { OcrAlternative(it.first, it.second) })
+        val cands = low.entries.sortedBy { it.key }.map { (i, l) ->
+            OcrCandidate(i, word[i].toString(), l.first, l.second.map { OcrAlternative(it.first, it.second) })
         }
-        return OcrMark(start, start + word.length, d, chars = chars)
+        return OcrMark(start, start + word.length, d, candidates = cands)
+    }
+
+    @Test
+    fun theNewLetterTakesTheCaseOfTheLetterItReplaces() { // FR-2
+        // Lower-case word, upper-case alternative: lower-case result.
+        val lower = doubt(4, "vlasker", mapOf(2 to (0.4f to listOf("O" to 0.3f, "o" to 0.2f))))
+        assertEquals("The vlosker ran.", one("The vlasker ran.", lower, anchors("vlosker")).first)
+        // Title case, the capital replaced by a lower-case alternative: upper-case result.
+        val title = doubt(0, "Vlosker", mapOf(0 to (0.4f to listOf("b" to 0.3f))))
+        assertEquals("Blosker", one("Vlosker", title, anchors("blosker")).first)
+        // All caps word, lower-case alternative: upper-case result.
+        val caps = doubt(0, "VLASKER", mapOf(2 to (0.4f to listOf("o" to 0.3f))))
+        assertEquals("VLOSKER", one("VLASKER", caps, anchors("vlosker")).first)
+        // Guard c stays case-insensitive: an anchor in another case still matches.
+        assertEquals("vlosker", one("vlasker", doubt(0, "vlasker", mapOf(2 to (0.4f to listOf("o" to 0.3f)))), anchors("VLOSKER")).first)
+        assertEquals("o", OcrCorrector.inCaseOf("O", "a"))
+        assertEquals("O", OcrCorrector.inCaseOf("o", "A"))
+        assertEquals("o", OcrCorrector.inCaseOf("o", "א")) // no case: as given
+    }
+
+    @Test
+    fun aFaintAlternativeDoesNotOverruleAClearerReading() { // FR-3, d2
+        // Reading 0.49, alternative 0.021 (over the floor, under 0.15 x 0.49): not corrected.
+        assertUnchanged("glarp", doubt(0, "glarp", mapOf(2 to (0.49f to listOf("e" to 0.021f)))), anchors("glerp"))
+        // Reading 0.40, alternative 0.30: corrected.
+        assertEquals("glerp", one("glarp", doubt(0, "glarp", mapOf(2 to (0.40f to listOf("e" to 0.30f)))), anchors("glerp")).first)
+        assertEquals(0.15f, app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.MIN_ALTERNATIVE_RATIO)
+    }
+
+    @Test
+    fun aCandidateThatDoesNotSitOnTheWordIsIgnored() {
+        val off = OcrMark(0, 7, d, candidates = listOf(OcrCandidate(3, "x", 0.3f, listOf(OcrAlternative("n", 0.6f)))))
+        assertUnchanged("quimdle", off, anchors("quindle"))
+        val past = OcrMark(0, 7, d, candidates = listOf(OcrCandidate(7, "m", 0.3f, listOf(OcrAlternative("n", 0.6f)))))
+        assertUnchanged("quimdle", past, anchors("quindle"))
     }
 
     private fun anchors(vararg a: String) = OcrCorrector.anchorSet(a.toList())

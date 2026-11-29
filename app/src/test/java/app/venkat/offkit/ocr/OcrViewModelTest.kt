@@ -21,7 +21,7 @@ import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.ocr.OcrAlternative
-import app.venkat.offkit.engine.ocr.OcrChar
+import app.venkat.offkit.engine.ocr.OcrCandidate
 import app.venkat.offkit.feature.ocr.OcrCorrector
 import app.venkat.offkit.engine.OcrEngineLoadException
 import app.venkat.offkit.engine.PageDims
@@ -394,12 +394,10 @@ class OcrViewModelTest {
     @Test
     fun readerRunCorrectsFromAnchorsOfItsOwnPagesOnly() {
         pages(2)
-        val chars = "quimdle".mapIndexed { i, c ->
-            if (i == 3) OcrChar("m", 0.3f, listOf(OcrAlternative("n", 0.6f))) else OcrChar(c.toString(), 0.99f, emptyList())
-        }
+        val chars = listOf(OcrCandidate(3, "m", 0.3f, listOf(OcrAlternative("n", 0.6f))))
         fake.ocrTexts[0] = "The quimdle ran"
         fake.ocrTexts[1] = "Quindle again"
-        fake.ocrMarks[0] = listOf(OcrMark(4, 11, OcrMarkKind.DOUBTFUL, chars = chars))
+        fake.ocrMarks[0] = listOf(OcrMark(4, 11, OcrMarkKind.DOUBTFUL, candidates = chars))
         fake.ocrAnchors[1] = listOf("Quindle")
         val doc = openInReader()
         val vm = newVm()

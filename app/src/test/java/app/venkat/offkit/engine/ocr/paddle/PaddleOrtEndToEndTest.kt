@@ -176,14 +176,14 @@ class PaddleOrtEndToEndTest {
         val anchors = HashSet<String>()
         for (name in names) {
             val lines = run(page("$name-300.png"))
-            fun wire(ms: List<OcrMark>) = ms.map { it.copy(chars = EngineWire.decodeChars(EngineWire.encodeChars(it.chars))) }
+            fun wire(ms: List<OcrMark>) = ms.map { it.copy(candidates = EngineWire.decodeCands(EngineWire.encodeCands(it.candidates), it.end - it.start)) }
             val f = PaddleConfidenceFilter.filteredMarked(lines)
             val (ft, _, fm) = OcrLimits.cleanMarked(f.text.trimEnd('\n'), f.marks)
             val u = PaddleConfidenceFilter.fullMarked(lines)
             val (ut, _, um) = OcrLimits.cleanMarked(u.text.trimEnd('\n'), u.marks)
             texts += ft; marks += wire(fm); fullTexts += ut; fullMarks += wire(um)
             val a = PaddleConfidenceFilter.anchorWords(lines)
-            println("PaddleOrtEndToEndTest corrector $name: ${a.size} anchors, ${fm.size} doubtful, ${fm.count { it.chars.isNotEmpty() }} with candidates")
+            println("PaddleOrtEndToEndTest corrector $name: ${a.size} anchors, ${fm.size} doubtful, ${fm.count { it.candidates.isNotEmpty() }} with candidates")
             anchors += OcrCorrector.anchorSet(a)
         }
         val before = OcrResult(texts, listOf(1, 2, 3), 0, false, fullTexts, true, marks, fullMarks)
