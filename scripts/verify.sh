@@ -7,7 +7,12 @@
 #   - the Enhanced OCR models and dictionary in assets/paddle/ with their expected SHA-256s,
 #     ONNX Runtime's libraries for exactly arm64-v8a and x86_64, and exactly the app's own
 #     components in the merged manifest (none from ONNX Runtime),
-#   - no telemetry class in any dex and no Microsoft telemetry endpoint in libonnxruntime.so.
+#   - no telemetry class in any dex and no Microsoft telemetry endpoint (7-bit or 16-bit LE strings)
+#     in any .so of any ABI,
+#   - every .so's LOAD segments aligned to >= 16 KB, and the APK 16 KB zip-aligned (zipalign -c -P 16;
+#     SKIPPED, said so, without build-tools' zipalign).
+# Every run starts with a self-test that makes those APK checks fail on built negative cases
+# (VERIFY_SELFTEST=1 runs only that).
 # Before building: the pinned ONNX Runtime AAR in app/libs/ (no Maven one), and the package-name
 # guards (MuPDF, Tesseract, ONNX Runtime only where allowed under app/src/main).
 set -euo pipefail
@@ -65,6 +70,32 @@ zip_entry_stored() {
     info="$(unzip -Zv "$1" "$2")" || return 2
     grep -qE 'compression method: +none \(stored\)' <<<"$info"
 }
+# endpoint_hits FILE: prints how many Microsoft telemetry endpoint strings FILE holds, as 7-bit
+# strings and as 16-bit little-endian ones (RD-4). Returns 2, with nothing on stdout, if strings fails:
+# a tool failure must never read as "0 matches".
+TELEMETRY_RE='events\.data\.microsoft\.com|OneCollector'
+endpoint_hits() {
+    local s7 s16
+    s7="$(strings -a "$1")" || { echo "strings -a failed on $1" >&2; return 2; }
+    s16="$(strings -a -e l "$1")" || { echo "strings -a -e l failed on $1" >&2; return 2; }
+    grep -ciE "$TELEMETRY_RE" <<<"$s7"$'\n'"$s16" || true
+}
+# elf_align_problems FILE: prints one line per LOAD segment of FILE aligned below 16 KB (0x4000), the
+# page size Android 15+ devices may use (RD-5). Returns 2 if readelf fails or finds no LOAD segment.
+elf_align_problems() {
+    local ph n=0 align
+    local -a f
+    ph="$(readelf -lW "$1" 2>&1)" || { echo "readelf -lW failed on $1: $ph" >&2; return 2; }
+    while read -r -a f; do
+        [[ "${f[0]:-}" == LOAD ]] || continue
+        n=$((n + 1))
+        align="${f[${#f[@]} - 1]}"
+        [[ "$align" =~ ^0x[0-9a-fA-F]+$ ]] || { echo "unreadable LOAD alignment '$align' in $1" >&2; return 2; }
+        (( align >= 0x4000 )) || echo "LOAD segment $n aligned $align"
+    done <<<"$ph"
+    (( n > 0 )) || { echo "no LOAD segment in $1" >&2; return 2; }
+    return 0
+}
 
 DEXDUMP="$ANDROID_HOME/build-tools/36.0.0/dexdump"
 for tool in "$AAPT2" "$APKANALYZER" "$DEXDUMP"; do
@@ -73,6 +104,74 @@ done
 command -v strings >/dev/null || fail "strings (binutils) is required to read the native libraries"
 command -v python3 >/dev/null || fail "python3 is required to parse the manifest"
 command -v unzip >/dev/null || fail "unzip is required to list APK entries"
+command -v readelf >/dev/null || fail "readelf (binutils) is required to check the native libraries' alignment"
+# zipalign is optional: without it the APK zip-alignment check prints SKIPPED (it never passes silently).
+ZIPALIGN="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+
+# Self-test: each APK check below that is a function is made to fail on a built negative case, and to
+# pass on a good one, before it is trusted on the real APKs. Runs on every verify (a few seconds);
+# VERIFY_SELFTEST=1 runs only this and exits.
+# shellcheck disable=SC2015 # `test && expect ... || expect ...`: expect always returns 0.
+selftest() {
+    local t ok=1 big i rc out
+    t="$(mktemp -d)"
+    expect() { # expect pass|fail DESCRIPTION: records whether the last case behaved as required.
+        local want="$1" got="$2" what="$3"
+        if [[ "$want" == "$got" ]]; then echo "    ok: $what -> $got"; else echo "    WRONG: $what -> $got (wanted $want)"; ok=0; fi
+    }
+    echo "==> Self-test of the APK checks (negative cases must be rejected)"
+
+    # RD-3: a bad ABI line followed by far more good lines than a pipe buffer holds.
+    big="lib/mips/libbad.so"$'\n'
+    for ((i = 0; i < 20000; i++)); do big+="lib/arm64-v8a/libgood$i.so"$'\n'; done
+    [[ -n "$(bad_abi_entries "$big")" ]] && expect fail fail "bad ABI first, then 20000 good entries" \
+        || expect fail pass "bad ABI first, then 20000 good entries"
+    [[ -z "$(bad_abi_entries "lib/arm64-v8a/a.so"$'\n'"lib/x86_64/a.so"$'\n'"assets/x")" ]] \
+        && expect pass pass "only arm64-v8a and x86_64 entries" || expect pass fail "only arm64-v8a and x86_64 entries"
+
+    # RD-3: the stored-entry check, on a deflated and a stored entry.
+    python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("assets/m.ort", b"0" * 65536, compress_type=zipfile.ZIP_DEFLATED)
+    z.writestr("assets/s.ort", b"0" * 65536, compress_type=zipfile.ZIP_STORED)
+    z.writestr("a.txt", b"x" * 100, compress_type=zipfile.ZIP_STORED)
+    z.writestr("lib/x86_64/libx.so", b"\x7fELF" + b"0" * 5000, compress_type=zipfile.ZIP_STORED)
+' "$t/t.zip" || { rm -rf "$t"; fail "self-test: cannot write the test zip"; }
+    zip_entry_stored "$t/t.zip" assets/m.ort && expect fail pass "deflated .ort" || expect fail fail "deflated .ort"
+    zip_entry_stored "$t/t.zip" assets/s.ort && expect pass pass "stored .ort" || expect pass fail "stored .ort"
+    zip_entry_stored "$t/t.zip" assets/none.ort >/dev/null 2>&1 && expect fail pass "missing .ort" || expect fail fail "missing .ort"
+
+    # RD-4: the endpoint in 7-bit and in 16-bit little-endian form; a clean library; a failing strings.
+    printf '\177ELF....events.data.microsoft.com....' >"$t/ascii.so"
+    python3 -I -c 'import sys; open(sys.argv[1], "wb").write(b"\x7fELF" + b"\0" * 64 + "https://mobile.events.data.microsoft.com/OneCollector/1.0".encode("utf-16-le") + b"\0" * 64)' "$t/utf16.so"
+    out="$(endpoint_hits "$t/ascii.so")"; [[ "$out" != 0 ]] && expect fail fail "endpoint, 7-bit ($out hits)" || expect fail pass "endpoint, 7-bit"
+    out="$(endpoint_hits "$t/utf16.so")"; [[ "$out" != 0 ]] && expect fail fail "endpoint, 16-bit LE only ($out hits; strings -a alone finds $(strings -a "$t/utf16.so" | grep -ciE "$TELEMETRY_RE" || true))" \
+        || expect fail pass "endpoint, 16-bit LE only"
+    unzip -p "$ROOT/$ORT_AAR" jni/x86_64/libonnxruntime4j_jni.so >"$t/good.so" || { rm -rf "$t"; fail "self-test: cannot read the AAR"; }
+    out="$(endpoint_hits "$t/good.so")"; [[ "$out" == 0 ]] && expect pass pass "committed libonnxruntime4j_jni.so" || expect pass fail "committed libonnxruntime4j_jni.so ($out)"
+    rc=0; endpoint_hits "$t/missing.so" >/dev/null 2>&1 || rc=$?
+    [[ "$rc" == 2 ]] && expect fail fail "strings fails (missing file): status $rc, not 0 matches" || expect fail pass "strings fails (missing file): status $rc"
+
+    # RD-5: a 4 KB-aligned ELF (this machine's /bin/true), the committed 16 KB library, a non-ELF.
+    out="$(elf_align_problems /bin/true)" || true
+    [[ -n "$out" ]] && expect fail fail "4 KB ELF /bin/true ($(head -n1 <<<"$out"))" || expect fail pass "4 KB ELF /bin/true"
+    out="$(elf_align_problems "$t/good.so")" && [[ -z "$out" ]] && expect pass pass "committed 16 KB library" || expect pass fail "committed 16 KB library ($out)"
+    rc=0; elf_align_problems "$t/ascii.so" >/dev/null 2>&1 || rc=$?
+    [[ "$rc" == 2 ]] && expect fail fail "not an ELF: status $rc" || expect fail pass "not an ELF: status $rc"
+
+    # RD-5: zip alignment of an uncompressed .so (the test zip stores lib/x86_64/libx.so unaligned).
+    if [[ -x "$ZIPALIGN" ]]; then
+        "$ZIPALIGN" -c -P 16 -v 4 "$t/t.zip" >/dev/null 2>&1 && expect fail pass "unaligned stored .so" || expect fail fail "unaligned stored .so"
+        "$ZIPALIGN" -f -P 16 4 "$t/t.zip" "$t/aligned.zip" >/dev/null || { rm -rf "$t"; fail "self-test: zipalign could not align the test zip"; }
+        "$ZIPALIGN" -c -P 16 -v 4 "$t/aligned.zip" >/dev/null 2>&1 && expect pass pass "16 KB-aligned stored .so" || expect pass fail "16 KB-aligned stored .so"
+    else
+        echo "    SKIPPED: zip-alignment self-test ($ZIPALIGN not found)"
+    fi
+    rm -rf "$t"
+    [[ "$ok" == 1 ]] || fail "self-test: an APK check did not behave as required (see WRONG above)"
+    echo "--- self-test OK"
+}
 
 # ONNX Runtime is the minimal, telemetry-free build made from source by scripts/build-onnxruntime.sh,
 # committed as app/libs/; the app must link exactly that file and no Maven ONNX Runtime AAR.
@@ -85,6 +184,12 @@ if grep -nE 'com\.microsoft\.onnxruntime:onnxruntime-android|name = "onnxruntime
     fail "a Maven ONNX Runtime Android AAR is referenced (use $ORT_AAR)"
 fi
 echo "==> ONNX Runtime AAR is $ORT_AAR, SHA-256 $ORT_AAR_SHA256"
+
+selftest
+if [[ "${VERIFY_SELFTEST:-}" == 1 ]]; then
+    echo "SELF-TEST OK (VERIFY_SELFTEST=1: nothing else checked)"
+    exit 0
+fi
 
 # Native libraries load only in the :engine process. The guards below search every file under
 # app/src/main except the licence/privacy texts in assets/, for the package name anywhere in a line
@@ -256,17 +361,32 @@ for el in sorted((app if app is not None else []), key=lambda e: (e.tag, e.get(A
     [[ "$ort_classes" -gt 0 ]] || { rm -rf "$tmp"; fail "$label: no ai/onnxruntime class found in the dex (is the check reading the right files?)"; }
     tele="$(grep -iE 'telemetry|TelemetryInitializer' <<<"$classes" || true)"
     [[ -z "$tele" ]] || { rm -rf "$tmp"; fail "$label APK has telemetry classes: $(tr '\n' ' ' <<<"$tele")"; }
-    for abi in arm64-v8a x86_64; do
-        unzip -p "$apk" "lib/$abi/libonnxruntime.so" >"$tmp/libonnxruntime.so" \
-            || { rm -rf "$tmp"; fail "$label: cannot read lib/$abi/libonnxruntime.so"; }
-        # grep -c, not -q: with pipefail, -q's early exit kills strings (SIGPIPE) and a match
-        # would read as "no match".
-        if [[ "$(strings -a "$tmp/libonnxruntime.so" | grep -ciE 'events\.data\.microsoft\.com|OneCollector' || true)" != 0 ]]; then
-            rm -rf "$tmp"; fail "$label APK: lib/$abi/libonnxruntime.so contains a Microsoft telemetry endpoint"
-        fi
-    done
+    # Every .so in every ABI directory (RD-4), 7-bit and 16-bit LE strings; and (RD-5) every LOAD
+    # segment of every .so aligned to at least 16 KB.
+    local so_list so hits probs n_so=0
+    so_list="$(grep -E '^lib/[^/]+/[^/]+\.so$' <<<"$entries" || true)"
+    [[ -n "$so_list" ]] || { rm -rf "$tmp"; fail "$label: no lib/*/*.so entry found (is the check reading the right APK?)"; }
+    unzip -q -o "$apk" 'lib/*' -d "$tmp" || { rm -rf "$tmp"; fail "$label: cannot extract lib/"; }
+    while IFS= read -r so; do
+        [[ -f "$tmp/$so" ]] || { rm -rf "$tmp"; fail "$label: $so listed but not extracted"; }
+        hits="$(endpoint_hits "$tmp/$so")" || { rm -rf "$tmp"; fail "$label: strings failed on $so"; }
+        [[ "$hits" == 0 ]] || { rm -rf "$tmp"; fail "$label APK: $so contains a Microsoft telemetry endpoint ($hits strings)"; }
+        probs="$(elf_align_problems "$tmp/$so")" || { rm -rf "$tmp"; fail "$label: cannot read the ELF program headers of $so"; }
+        [[ -z "$probs" ]] || { rm -rf "$tmp"; fail "$label APK: $so is not 16 KB aligned: $(tr '\n' ';' <<<"$probs")"; }
+        n_so=$((n_so + 1))
+    done <<<"$so_list"
     rm -rf "$tmp"
-    echo "--- no telemetry class in the dex, no telemetry endpoint in libonnxruntime.so ($label)"
+    echo "--- no telemetry class in the dex; no telemetry endpoint (7-bit or 16-bit LE) and all LOAD segments >= 0x4000 in all $n_so .so files ($label)"
+
+    # 3c. Uncompressed .so entries 16 KB zip-aligned (RD-5), if the SDK's zipalign is there.
+    if [[ -x "$ZIPALIGN" ]]; then
+        local za
+        za="$("$ZIPALIGN" -c -P 16 -v 4 "$apk" 2>&1)" \
+            || fail "$label APK is not 16 KB zip-aligned: $(grep -vE '\(OK' <<<"$za" | tr '\n' ';')"
+        echo "--- zipalign -c -P 16 -v 4: $(grep -cE '^ *[0-9]+ lib/.*\.so \(OK' <<<"$za" || true) .so entries OK ($label)"
+    else
+        echo "--- SKIPPED: 16 KB zip-alignment check ($ZIPALIGN not found) ($label)"
+    fi
 
     # 4. The OCR model.
     local model_sha
