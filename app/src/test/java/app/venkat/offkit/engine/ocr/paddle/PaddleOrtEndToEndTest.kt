@@ -2,6 +2,7 @@ package app.venkat.offkit.engine.ocr.paddle
 
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.ocr.OcrLine
+import app.venkat.offkit.engine.ocr.OcrWord
 import app.venkat.offkit.engine.ocr.PaddleConfidenceFilter
 import app.venkat.offkit.engine.ocr.PaddleRecognizer
 import org.junit.AfterClass
@@ -90,7 +91,7 @@ class PaddleOrtEndToEndTest {
         assertEquals(expected.map { it.split('\t')[2] }, lines.map { l -> l.words.joinToString(" ") { it.text } })
         // One real paragraph break: the "Chapter two" line follows a gap (README.md: flags).
         assertEquals(listOf(false, false, false, true, false, false), lines.map { it.newParagraph })
-        for ((e, l) in expected.zip(lines)) assertEquals(e.split('\t')[1].toDouble(), l.words[0].confidence / 100.0, 0.02)
+        for ((e, l) in expected.zip(lines)) assertEquals(e.split('\t')[1].toDouble(), l.words[0].lineConfidence / 100.0, 0.02)
     }
 
     private fun checkPage(name: String, maxCer: Double, breaks: Int): String {
@@ -123,6 +124,35 @@ class PaddleOrtEndToEndTest {
     @Test
     fun digitsAndPunctuationPage() {
         checkPage("symbols", maxCer = 0.03, breaks = 0)
+    }
+
+    /**
+     * Per-word confidence changes no kept line: on the recorded page and the three A4 pages the
+     * texts built with every word carrying its line score (the rule before per-word scores) are
+     * the same. And on this clean print at most 1 % of the kept words are marked doubtful.
+     */
+    @Test
+    fun keptLinesAreUnchangedAndFewWordsAreDoubtfulOnCleanPrint() {
+        var words = 0
+        var marked = 0
+        val pages = listOf("recorded" to PaddleFixtures.gray("page.gray.gz")) +
+            listOf("paras", "twocol", "symbols").map { it to page("$it-300.png") }
+        for ((name, p) in pages) {
+            val lines = run(p)
+            val before = lines.map { l -> OcrLine(l.words.map { OcrWord(it.text, it.lineConfidence) }, l.newParagraph) }
+            assertEquals(name, PaddleConfidenceFilter.filteredText(before), PaddleConfidenceFilter.filteredText(lines))
+            assertEquals(name, PaddleConfidenceFilter.fullText(before), PaddleConfidenceFilter.fullText(lines))
+            for (l in lines) for (w in l.words) assertTrue(w.confidence <= w.lineConfidence + 1e-3f)
+            if (name == "recorded") continue
+            val kept = lines.flatMap(PaddleConfidenceFilter::keptWords)
+            val m = PaddleConfidenceFilter.filteredMarked(lines)
+            words += kept.size
+            marked += m.marks.size
+            val low = kept.sortedBy { it.confidence }.take(5).joinToString { "%s %.1f".format(it.text, it.confidence) }
+            println("PaddleOrtEndToEndTest $name: ${m.marks.size} of ${kept.size} words doubtful; lowest: $low")
+        }
+        println("PaddleOrtEndToEndTest doubtful share %.4f (%d of %d)".format(marked.toDouble() / words, marked, words))
+        assertTrue("$marked of $words doubtful", marked * 100 <= words)
     }
 
     /** Time, heap and the longest single model call for an A4 page at 300 dpi and a 12 MP page. */

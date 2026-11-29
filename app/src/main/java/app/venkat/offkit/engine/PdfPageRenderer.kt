@@ -241,11 +241,46 @@ sealed interface PdfOcrText {
      * words left out, the default view) of [units] UTF-16 units, then right after it the full
      * text (every recognised word) of [fullUnits] units; `units <= fullUnits`, both 0 for a page
      * without text. [truncated]: either text was cut at [OcrLimits.MAX_UNITS].
+     *
+     * [marks] and [fullMarks]: the marked words of each text ([OcrMark], offsets into that text,
+     * in text order, not overlapping, at most [OcrLimits.MAX_MARKS] each). Empty for Tesseract.
      */
-    data class Ok(val units: Int, val fullUnits: Int, val truncated: Boolean) : PdfOcrText
+    data class Ok(
+        val units: Int,
+        val fullUnits: Int,
+        val truncated: Boolean,
+        val marks: List<OcrMark> = emptyList(),
+        val fullMarks: List<OcrMark> = emptyList(),
+    ) : PdfOcrText
 
     /** `out` does not exist. */
     data class Err(val error: PdfError) : PdfOcrText
+}
+
+/**
+ * A marked stretch of an OCR page text: UTF-16 offsets [start] (inclusive) to [end] (exclusive)
+ * into that text, of [kind]. [original]: the text as first read, for a mark that stands for a
+ * change (null otherwise, and always null for [OcrMarkKind.DOUBTFUL]). Marks travel beside the
+ * text (never inside it), so copied, shared and exported text is plain.
+ */
+data class OcrMark(val start: Int, val end: Int, val kind: OcrMarkKind, val original: String? = null)
+
+/**
+ * What an [OcrMark] says. [wireName] is its stable name on the wire; a reader that does not know
+ * a name ignores that mark, so a kind can be added without breaking an older reader.
+ *
+ * - [DOUBTFUL]: the Enhanced engine was unsure of this word (a character below
+ *   [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE]) in a line it
+ *   kept. The result screen underlines it.
+ */
+enum class OcrMarkKind(val wireName: String) {
+    DOUBTFUL("doubtful"),
+    ;
+
+    companion object {
+        /** The kind named [name] on the wire, or null for an unknown name. */
+        fun fromWire(name: String?): OcrMarkKind? = entries.firstOrNull { it.wireName == name }
+    }
 }
 
 /**
@@ -254,8 +289,8 @@ sealed interface PdfOcrText {
  *
  * - [TESSERACT]: Tesseract, words with their own confidence
  *   ([app.venkat.offkit.engine.ocr.OcrConfidenceFilter]). The default ("Standard" in the UI).
- * - [PADDLE]: PaddleOCR, every word carrying its line's score
- *   ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter]). "Enhanced (experimental)" in the UI.
+ * - [PADDLE]: PaddleOCR, lines kept or dropped on their score, words marked by their own
+ *   ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter]). "Enhanced" in the UI.
  */
 enum class OcrEngineKind(val wireName: String) {
     TESSERACT("tesseract"),
@@ -272,6 +307,12 @@ enum class OcrEngineKind(val wireName: String) {
 object OcrLimits {
     /** Most UTF-16 units of recognised text kept per page (as page text). */
     const val MAX_UNITS = 200_000
+
+    /** Most [OcrMark]s per text of a page (they travel in the reply bundle); later ones are dropped. */
+    const val MAX_MARKS = 2_000
+
+    /** Longest [OcrMark.original] accepted, in UTF-16 units; a mark with a longer one is ignored. */
+    const val MAX_MARK_ORIGINAL_UNITS = 200
 
     /**
      * Most bytes of the UTF-8 file, which holds two texts of at most [MAX_UNITS] units each:
@@ -311,18 +352,47 @@ object OcrLimits {
      * space is trimmed, and text past [maxUnits] units is cut before the first code point that
      * does not fit. Returns the text and whether it was cut.
      */
-    fun clean(raw: String, maxUnits: Int = MAX_UNITS): Pair<String, Boolean> {
+    fun clean(raw: String, maxUnits: Int = MAX_UNITS): Pair<String, Boolean> = clean(raw, maxUnits, null)
+
+    /**
+     * [clean], and [marks] (offsets into [raw]) moved to the cleaned text: a mark whose stretch
+     * was cut off or became empty is dropped, and at most [MAX_MARKS] are kept.
+     */
+    fun cleanMarked(raw: String, marks: List<OcrMark>, maxUnits: Int = MAX_UNITS): Triple<String, Boolean, List<OcrMark>> {
+        if (marks.isEmpty()) return clean(raw, maxUnits).let { Triple(it.first, it.second, emptyList()) }
+        val map = IntArray(raw.length + 1) { -1 }
+        val (text, cut) = clean(raw, maxUnits, map)
+        val out = ArrayList<OcrMark>()
+        for (m in marks) {
+            if (out.size >= MAX_MARKS) break
+            if (m.start < 0 || m.end > raw.length || m.start >= m.end) continue
+            val s = map[m.start]
+            val e = map[m.end]
+            if (s < 0 || e < 0 || e > text.length || s >= e) continue
+            if (out.isNotEmpty() && s < out.last().end) continue
+            out.add(m.copy(start = s, end = e))
+        }
+        return Triple(text, cut, out)
+    }
+
+    /**
+     * [map], when given (size `raw.length + 1`): for each index of [raw] up to the cut, the length
+     * of the output before it; indices past the cut stay as they are (-1 from the caller).
+     */
+    private fun clean(raw: String, maxUnits: Int, map: IntArray?): Pair<String, Boolean> {
         val sb = StringBuilder(minOf(raw.length, maxUnits))
         var truncated = false
         var i = 0
         while (i < raw.length) {
             var cp = raw.codePointAt(i)
             val len = Character.charCount(cp)
+            val from = i
             if (cp == 0xD) {
                 cp = 0xA
                 if (i + 1 < raw.length && raw[i + 1] == '\n') i++
             }
             i += len
+            if (map != null) for (k in from until i) map[k] = sb.length
             if (!isAllowed(cp)) continue
             if (sb.length + Character.charCount(cp) > maxUnits) {
                 truncated = true
@@ -330,6 +400,7 @@ object OcrLimits {
             }
             sb.appendCodePoint(cp)
         }
+        if (map != null && !truncated) map[raw.length] = sb.length
         var end = sb.length
         while (end > 0 && (sb[end - 1] == ' ' || sb[end - 1] == '\n' || sb[end - 1] == '\t')) end--
         sb.setLength(end)

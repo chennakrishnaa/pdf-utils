@@ -30,8 +30,9 @@ class PaddlePipeline(
     /**
      * Text lines of the 8-bit gray page [gray] (`width * height` bytes, rows top to bottom,
      * 0 black, 255 white) in reading order. Each line is one text row; its words are the row's
-     * text split on spaces, and every word of a detected box carries that box's recognition
-     * score (mean character probability) x 100 as its confidence. `newParagraph` marks a line
+     * text split on spaces; every word carries its own confidence (lowest character probability
+     * x 100), its box's recognition score (mean character probability) x 100 as
+     * [OcrWord.lineConfidence], and its characters with their alternatives ([addWords]). `newParagraph` marks a line
      * after a real vertical gap or a column change ([ReadingOrder.paragraphStarts], measured
      * between the rows that have text). Rows with no text are left out.
      *
@@ -51,10 +52,7 @@ class PaddlePipeline(
         val lineWords = ArrayList<List<OcrWord>>()
         for (row in blocks.flatten()) {
             val words = ArrayList<OcrWord>()
-            for (i in row) {
-                val conf = (texts[i].score * 100).toFloat()
-                for (w in texts[i].text.split(' ')) if (w.isNotEmpty()) words.add(OcrWord(w, conf))
-            }
+            for (i in row) addWords(texts[i], words)
             if (words.isEmpty()) continue
             rows.add(row)
             lineWords.add(words)
@@ -135,6 +133,30 @@ class PaddlePipeline(
         const val MAX_BOXES = 4000
         private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+
+        /**
+         * Adds the words of one decoded box to [out]: its text split on spaces (empty pieces
+         * skipped), each word with its own confidence (its lowest character probability x 100),
+         * the box score x 100 as [OcrWord.lineConfidence], and its characters. Without per-character
+         * data (a hand-built [Decoded]) a word gets the box score as its own confidence too.
+         */
+        internal fun addWords(d: Decoded, out: MutableList<OcrWord>) {
+            val line = (d.score * 100).toFloat()
+            if (d.chars.isEmpty()) {
+                for (w in d.text.split(' ')) if (w.isNotEmpty()) out.add(OcrWord(w, line, line))
+                return
+            }
+            var start = 0
+            for (k in 0..d.chars.size) {
+                if (k < d.chars.size && d.chars[k].text != " ") continue
+                if (k > start) {
+                    val cs = d.chars.subList(start, k).toList()
+                    val text = cs.joinToString("") { it.text }
+                    out.add(OcrWord(text, cs.minOf { it.probability } * 100, line, cs))
+                }
+                start = k + 1
+            }
+        }
 
         /** Detection input size (width, height): long side <= 1600, never upscaled, multiples of 32. */
         internal fun detSize(width: Int, height: Int): Pair<Int, Int> {

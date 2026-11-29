@@ -3,6 +3,7 @@ package app.venkat.offkit.engine.ocr
 import android.content.Context
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrMark
 
 /** How the two texts of a page are built from recognised lines (one rule per [OcrEngineKind]). */
 interface OcrTextRule {
@@ -11,7 +12,16 @@ interface OcrTextRule {
 
     /** [fullText] without what the rule leaves out (the default view). */
     fun filteredText(lines: List<OcrLine>): String
+
+    /** [fullText] with its marks (offsets into it). None by default (Tesseract). */
+    fun fullMarked(lines: List<OcrLine>): MarkedText = MarkedText(fullText(lines), emptyList())
+
+    /** [filteredText] with its marks (offsets into it). None by default (Tesseract). */
+    fun filteredMarked(lines: List<OcrLine>): MarkedText = MarkedText(filteredText(lines), emptyList())
 }
+
+/** A page text and its [marks], in text order, offsets into [text]. */
+class MarkedText(val text: String, val marks: List<OcrMark>)
 
 /** The text rule of [kind]: words with their own confidence for Tesseract, line scores for Paddle. */
 fun ocrTextRuleFor(kind: OcrEngineKind): OcrTextRule = when (kind) {

@@ -1,7 +1,33 @@
 package app.venkat.offkit.engine.ocr
 
-/** One recognised word: its [text] and Tesseract's word [confidence] (0 to 100). */
-data class OcrWord(val text: String, val confidence: Float)
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
+
+/**
+ * One recognised word: its [text] and its [confidence] (0 to 100): Tesseract's word confidence,
+ * or for the Enhanced engine the lowest probability of its characters x 100.
+ *
+ * [lineConfidence]: the score x 100 of the detected text line the word came from (Enhanced: the
+ * box's mean character probability, the value [PaddleConfidenceFilter] keeps or drops lines by);
+ * the word's own confidence for Tesseract.
+ *
+ * [chars]: the Enhanced engine's characters of the word, each with its probability and the
+ * model's next most probable characters at that position (empty for Tesseract). Engine-internal:
+ * this never crosses the process boundary; it is there for a later correction step (see
+ * [PaddleConfidenceFilter]).
+ */
+data class OcrWord(
+    val text: String,
+    val confidence: Float,
+    val lineConfidence: Float = confidence,
+    val chars: List<OcrChar> = emptyList(),
+)
+
+/** One character the Enhanced engine read: [text], its [probability] (0 to 1), [alternatives] highest first. */
+data class OcrChar(val text: String, val probability: Float, val alternatives: List<OcrAlternative>)
+
+/** Another character the model considered at the same position, with its [probability] (0 to 1). */
+data class OcrAlternative(val text: String, val probability: Float)
 
 /**
  * One recognised text line, words in reading order. [newParagraph]: the line starts a paragraph
@@ -65,8 +91,19 @@ object OcrConfidenceFilter : OcrTextRule {
      * no word picked disappears; its paragraph start carries over to the next line that has words.
      * Shared with [PaddleConfidenceFilter], so both engines lay text out the same way.
      */
-    internal inline fun build(lines: List<OcrLine>, words: (OcrLine) -> List<OcrWord>): String {
+    internal fun build(lines: List<OcrLine>, words: (OcrLine) -> List<OcrWord>): String = buildMarked(lines, words, null).text
+
+    /**
+     * [build], and a mark over each picked word (its trimmed text) for which [mark] answers a
+     * kind; offsets are UTF-16 indices into the returned text. With a null [mark], no marks.
+     */
+    internal fun buildMarked(
+        lines: List<OcrLine>,
+        words: (OcrLine) -> List<OcrWord>,
+        mark: ((OcrLine, OcrWord) -> OcrMarkKind?)?,
+    ): MarkedText {
         val sb = StringBuilder()
+        val marks = ArrayList<OcrMark>()
         var paragraphBreak = false
         for (line in lines) {
             if (line.newParagraph) paragraphBreak = true
@@ -74,9 +111,15 @@ object OcrConfidenceFilter : OcrTextRule {
             if (kept.isEmpty()) continue
             if (paragraphBreak && sb.isNotEmpty()) sb.append('\n')
             paragraphBreak = false
-            kept.joinTo(sb, " ") { it.text.trim() }
+            for ((i, w) in kept.withIndex()) {
+                if (i > 0) sb.append(' ')
+                val start = sb.length
+                sb.append(w.text.trim())
+                val kind = mark?.invoke(line, w)
+                if (kind != null && sb.length > start) marks.add(OcrMark(start, sb.length, kind))
+            }
             sb.append('\n')
         }
-        return sb.toString()
+        return MarkedText(sb.toString(), marks)
     }
 }
