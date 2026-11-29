@@ -337,17 +337,23 @@ const val TAG_LEAVE_CONFIRM = "leave_confirm"
  * "Discard this PDF?" dialog (SPEC §5): `discard_title` (`titleLarge`), `discard_body`, a `keep`
  * button (tag [TAG_LEAVE_STAY], `onSurface`) calling [onKeep] and an `action_discard` button
  * (tag [TAG_LEAVE_CONFIRM], `offkit_link`) calling [onDiscard]. 28dp radius, white. Dismissing
- * (outside tap or back) counts as Keep.
+ * (outside tap or back) counts as Keep. [title] and [body] replace the wording for other
+ * kinds of result (the "Extract text" tool's text).
  */
 @Composable
-fun OffkitDiscardDialog(onKeep: () -> Unit, onDiscard: () -> Unit) {
+fun OffkitDiscardDialog(
+    onKeep: () -> Unit,
+    onDiscard: () -> Unit,
+    @StringRes title: Int = R.string.discard_title,
+    @StringRes body: Int = R.string.discard_body,
+) {
     val colors = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onKeep,
         shape = MaterialTheme.shapes.extraLarge,
         containerColor = colors.surfaceContainerLowest,
-        title = { Text(stringResource(R.string.discard_title), style = MaterialTheme.typography.titleLarge, color = colors.onSurface) },
-        text = { Text(stringResource(R.string.discard_body), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant) },
+        title = { Text(stringResource(title), style = MaterialTheme.typography.titleLarge, color = colors.onSurface) },
+        text = { Text(stringResource(body), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant) },
         confirmButton = {
             TextButton(
                 onClick = onDiscard,
@@ -386,6 +392,10 @@ fun OffkitErrorScreen(
     onAction: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    actionTag: String = TAG_JOB_RESET,
+    secondaryLabel: String? = null,
+    onSecondary: () -> Unit = {},
+    secondaryTag: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     OffkitScaffold(
@@ -394,7 +404,12 @@ fun OffkitErrorScreen(
         onNavigate = onBack,
         modifier = modifier,
         bottomBar = {
-            OffkitPrimaryButton(actionLabel, onAction, Modifier.fillMaxWidth(), testTag = TAG_JOB_RESET)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OffkitPrimaryButton(actionLabel, onAction, Modifier.fillMaxWidth(), testTag = actionTag)
+                if (secondaryLabel != null) {
+                    OffkitOutlinedButton(secondaryLabel, onSecondary, Modifier.fillMaxWidth(), testTag = secondaryTag)
+                }
+            }
         },
     ) {
         Surface(

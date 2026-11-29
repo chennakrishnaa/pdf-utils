@@ -9,6 +9,10 @@
     <uses-permission
         android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         tools:node="remove" />
+    <!-- ONNX Runtime (Enhanced OCR) is the minimal build in app/libs/: its manifest has only
+         uses-sdk, so no INTERNET / ACCESS_NETWORK_STATE request and no telemetry provider arrive
+         (removal entries for them only made the merger warn). scripts/verify.sh fails on any
+         permission and on any component outside its expected list. -->
 
     <application
         android:name=".PdfUtilApp"

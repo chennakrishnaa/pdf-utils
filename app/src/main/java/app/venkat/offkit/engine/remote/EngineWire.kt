@@ -5,12 +5,19 @@ import android.os.Process
 import app.venkat.offkit.core.ImagePreparer
 import app.venkat.offkit.core.PreparedImage
 import app.venkat.offkit.engine.CompressionLevel
+import app.venkat.offkit.engine.CtcEvidence
 import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrEngineLoadException
+import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.PageSize
 import app.venkat.offkit.engine.PdfEngine
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfEstimate
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
@@ -93,6 +100,21 @@ sealed interface EngineRequest {
     }
 
     /**
+     * [PdfPageRenderer.ocrPage] of [page] of [pdf] into [out] (two UTF-8 texts); the reply is
+     * [EngineWire.encodeOcr].
+     */
+    data class OcrPage(
+        val pdf: String,
+        val page: Int,
+        override val out: String,
+        val password: String? = null,
+        val engine: OcrEngineKind = OcrEngineKind.TESSERACT,
+    ) : EngineRequest {
+        override val paths get() = listOf(pdf, out)
+        override fun toString() = "OcrPage(pdf=$pdf, page=$page, out=$out, password=${redacted(password)}, engine=${engine.wireName})"
+    }
+
+    /**
      * [PdfPageRenderer.decryptCopy] of [pdf] into [out]; the reply is [EngineWire.encodeResult].
      * The engine also requires [pdf] and [out] to share one `reader-*` folder directly under the
      * jobs directory ([EngineServer.checkReaderPair]).
@@ -129,13 +151,14 @@ internal fun EngineRequest.execute(
     is EngineRequest.PageInfo -> renderer().pageInfo(File(pdf), password, job)
     is EngineRequest.RenderPage -> renderer().renderPage(File(pdf), request, File(out), password, job)
     is EngineRequest.PageText -> renderer().pageText(File(pdf), page, File(out), password, job)
+    is EngineRequest.OcrPage -> renderer().ocrPage(File(pdf), page, File(out), password, job, this.engine)
     is EngineRequest.DecryptCopy -> renderer().decryptCopy(File(pdf), File(out), password, job)
     else -> execute(engine(), job)
 }
 
 private fun EngineRequest.execute(engine: PdfEngine, job: JobControl): Any = when (this) {
     is EngineRequest.NormalizeImage, is EngineRequest.PageInfo, is EngineRequest.RenderPage, is EngineRequest.PageText,
-    is EngineRequest.DecryptCopy ->
+    is EngineRequest.OcrPage, is EngineRequest.DecryptCopy ->
         error("not an engine request")
     is EngineRequest.ImagesToPdf -> engine.imagesToPdf(images.map(::File), pageSize, File(out), job, compression)
     is EngineRequest.Estimate -> engine.estimateImage(File(image))
@@ -174,6 +197,7 @@ object EngineWire {
     private const val HEIGHT = "height"
     private const val SIZES = "sizes"
     private const val PASSWORD = "password"
+    private const val OCR_ENGINE = "ocrEngine"
     private const val FLAGS = "flags"
     private const val FLAG_ENCRYPTED = 1
     private const val FLAG_NO_PRINT = 2
@@ -185,6 +209,9 @@ object EngineWire {
     private const val ERROR = "error"
     private const val IO_CLASS = "ioClass"
     private const val IO_MESSAGE = "ioMessage"
+    /** Present (value [IO_KIND_ENGINE_LOAD]) when an `Io`'s cause is an [OcrEngineLoadException]. */
+    private const val IO_KIND = "ioKind"
+    private const val IO_KIND_ENGINE_LOAD = "engineLoad"
     private const val ORIGINAL = "original"
     private const val LEVEL_PREFIX = "level_"
 
@@ -196,8 +223,36 @@ object EngineWire {
     private const val KIND_INFO_OK = "infoOk"
     private const val KIND_RENDER_OK = "renderOk"
     private const val KIND_TEXT_OK = "textOk"
+    private const val KIND_OCR_OK = "ocrOk"
     private const val UNITS = "units"
     private const val TRUNCATED = "truncated"
+    private const val FULL_UNITS = "fullUnits"
+
+    /** Marks of an OCR reply, per text (prefix "" filtered, "full" full): see [encodeMarks]. */
+    private const val MARK_RANGES = "markRanges"
+    private const val MARK_KINDS = "markKinds"
+    private const val MARK_ORIGINALS = "markOriginals"
+    private const val FULL_PREFIX = "full:"
+
+    /**
+     * Per mark of a text, the index of its CTC evidence in the reply's evidence pool, -1 for none;
+     * left out when no mark has any. Replaces E1's `markCands` / `full:markCandsSame` (neither
+     * written nor read any more: both processes ship in one APK, and a missing key means none).
+     */
+    private const val MARK_CTC = "markCtc"
+
+    /**
+     * The evidence pool, one entry per distinct [CtcEvidence] of the reply (a word marked in both
+     * texts is sent once, which is what `full:markCandsSame` did): its label table (string array),
+     * its step count (int array) and all entries' slot bytes one after the other (byte array).
+     */
+    private const val CTC_LABELS = "ctcLabels"
+    private const val CTC_STEPS = "ctcSteps"
+    private const val CTC_DATA = "ctcData"
+
+    /** The page's anchor words, a string array ([PdfOcrText.Ok.anchors]); left out when none. */
+    private const val OCR_ANCHORS = "ocrAnchors"
+
 
     // ---------------------------------------------------------------- requests
 
@@ -247,6 +302,14 @@ object EngineWire {
                 putString(PDF, r.pdf)
                 putString(OUT, r.out)
                 putInt(PAGE, r.page)
+                r.password?.let { putString(PASSWORD, it) }
+            }
+            is EngineRequest.OcrPage -> {
+                putString(OP, "ocrPage")
+                putString(PDF, r.pdf)
+                putString(OUT, r.out)
+                putInt(PAGE, r.page)
+                putString(OCR_ENGINE, r.engine.wireName)
                 r.password?.let { putString(PASSWORD, it) }
             }
             is EngineRequest.DecryptCopy -> {
@@ -306,6 +369,15 @@ object EngineWire {
                 val page = int(PAGE)
                 require(page >= 0) { "bad page $page" }
                 EngineRequest.PageText(str(PDF), page, str(OUT), password())
+            }
+            "ocrPage" -> {
+                val page = int(PAGE)
+                require(page >= 0) { "bad page $page" }
+                // A request without the field (an older client) is Tesseract; an unknown name is malformed.
+                val engine = b.getString(OCR_ENGINE)?.let { name ->
+                    requireNotNull(OcrEngineKind.fromWire(name)) { "unknown OCR engine" }
+                } ?: OcrEngineKind.TESSERACT
+                EngineRequest.OcrPage(str(PDF), page, str(OUT), password(), engine)
             }
             "decryptCopy" -> EngineRequest.DecryptCopy(str(PDF), str(OUT), password())
             "renderPage" -> {
@@ -492,6 +564,213 @@ object EngineWire {
         else -> PdfPageText.Err(malformed())
     }
 
+    /**
+     * Encodes a [PdfOcrText] (`truncated` as an int 0 / 1). Written to a Parcel, an `Ok` bundle
+     * never exceeds [OcrLimits.MAX_REPLY_BYTES] (measured with [parcelSize], not estimated): when
+     * it would, advisory data is dropped in this order until it fits: anchors (the later ones
+     * first), then CTC evidence entry by entry (the largest, i.e. longest span, first), then the
+     * full text's marks, then the filtered text's marks. Units and `truncated` are always sent
+     * (the texts travel in the output file).
+     */
+    fun encodeOcr(r: PdfOcrText): Bundle = when (r) {
+        is PdfOcrText.Ok -> fitOcr(r, OcrLimits.MAX_REPLY_BYTES)
+        is PdfOcrText.Err -> encodeResult(PdfResult.Err(r.error))
+    }
+
+    /** [encodeOcr] of [r] within [budget] bytes (a parameter for tests). */
+    internal fun fitOcr(r: PdfOcrText.Ok, budget: Int): Bundle {
+        val anchors = r.anchors.take(OcrLimits.MAX_ANCHORS)
+        val all = LinkedHashSet<CtcEvidence>()
+        for (m in r.marks) m.ctc?.let { if (m.kind == OcrMarkKind.DOUBTFUL) all.add(it) }
+        for (m in r.fullMarks) m.ctc?.let { if (m.kind == OcrMarkKind.DOUBTFUL) all.add(it) }
+        val whole = ocrBundle(r, anchors, all, marks = true, fullMarks = true)
+        if (parcelSize(whole) <= budget) return whole
+        // 1. Anchors: the longest prefix that fits, guessed from the per-string cost, then measured.
+        val bare = if (anchors.isEmpty()) whole else ocrBundle(r, emptyList(), all, marks = true, fullMarks = true)
+        var size = parcelSize(bare)
+        if (size <= budget) {
+            var room = budget - size - ANCHOR_KEY_COST
+            var n = 0
+            while (n < anchors.size && room >= stringCost(anchors[n])) room -= stringCost(anchors[n++])
+            while (n > 0) {
+                val b = ocrBundle(r, anchors.subList(0, n), all, marks = true, fullMarks = true)
+                if (parcelSize(b) <= budget) return b
+                n = n * 3 / 4
+            }
+            return bare
+        }
+        // 2. Evidence, the largest entries first: drop as many as the excess asks for (estimated), then measure.
+        val order = all.sortedByDescending { it.byteSize }
+        var dropped = 0
+        while (dropped < order.size) {
+            var excess = size - budget
+            while (dropped < order.size && excess > 0) excess -= evidenceCost(order[dropped++])
+            val b = ocrBundle(r, emptyList(), order.subList(dropped, order.size).toSet(), marks = true, fullMarks = true)
+            size = parcelSize(b)
+            if (size <= budget) return b
+        }
+        // 3. the full text's marks; 4. all marks.
+        ocrBundle(r, emptyList(), emptySet(), marks = true, fullMarks = false).let { if (parcelSize(it) <= budget) return it }
+        return ocrBundle(r, emptyList(), emptySet(), marks = false, fullMarks = false)
+    }
+
+    /** Bytes of the anchor array's key and header (a generous bound). */
+    private const val ANCHOR_KEY_COST = 64
+
+    /** Bytes a string takes in a Parcel string array: its length, then UTF-16 and a terminator, padded to 4. */
+    private fun stringCost(s: String): Int = 4 + ((s.length + 1) * 2 + 3) / 4 * 4
+
+    /** Bytes one pool entry adds (a lower bound: slot bytes, label string, step count). */
+    private fun evidenceCost(e: CtcEvidence): Int = e.byteSize + stringCost(e.labels) + 4
+
+    /** Bytes [b] takes written to a Parcel (as the Binder transaction carries it). */
+    internal fun parcelSize(b: Bundle): Int {
+        val p = android.os.Parcel.obtain()
+        return try {
+            p.writeBundle(b)
+            p.dataSize()
+        } finally {
+            p.recycle()
+        }
+    }
+
+    /** The reply with the anchors given, the evidence entries in [evidence] only, and the marks asked for. */
+    private fun ocrBundle(r: PdfOcrText.Ok, anchors: List<String>, evidence: Set<CtcEvidence>, marks: Boolean, fullMarks: Boolean) = Bundle().apply {
+        putString(KIND, KIND_OCR_OK)
+        putInt(UNITS, r.units)
+        putInt(FULL_UNITS, r.fullUnits)
+        putInt(TRUNCATED, if (r.truncated) 1 else 0)
+        val pool = LinkedHashMap<CtcEvidence, Int>()
+        if (marks) encodeMarks(this, "", r.marks, evidence, pool)
+        if (fullMarks) encodeMarks(this, FULL_PREFIX, r.fullMarks, evidence, pool)
+        if (pool.isNotEmpty()) {
+            val entries = pool.keys.toList()
+            putStringArray(CTC_LABELS, Array(entries.size) { entries[it].labels })
+            putIntArray(CTC_STEPS, IntArray(entries.size) { entries[it].steps })
+            val data = ByteArray(entries.sumOf { it.byteSize })
+            var o = 0
+            for (e in entries) {
+                val bytes = e.bytes()
+                System.arraycopy(bytes, 0, data, o, bytes.size)
+                o += bytes.size
+            }
+            putByteArray(CTC_DATA, data)
+        }
+        if (anchors.isNotEmpty()) putStringArray(OCR_ANCHORS, anchors.toTypedArray())
+    }
+
+    /**
+     * Marks under keys starting with [prefix]: an int array of start, end pairs, a string array of
+     * kind wire names ([OcrMarkKind.wireName]) and a string array of originals (null entries for
+     * none; left out when every entry is null); and, when a doubtful mark has evidence in
+     * [allowed], [MARK_CTC] with its index in [pool] (added to it when new). No keys for no marks.
+     */
+    private fun encodeMarks(b: Bundle, prefix: String, marks: List<OcrMark>, allowed: Set<CtcEvidence>, pool: MutableMap<CtcEvidence, Int>) {
+        if (marks.isEmpty()) return
+        val ranges = IntArray(marks.size * 2)
+        for ((i, m) in marks.withIndex()) { ranges[2 * i] = m.start; ranges[2 * i + 1] = m.end }
+        b.putIntArray(prefix + MARK_RANGES, ranges)
+        b.putStringArray(prefix + MARK_KINDS, Array(marks.size) { marks[it].kind.wireName })
+        if (marks.any { it.original != null }) b.putStringArray(prefix + MARK_ORIGINALS, Array(marks.size) { marks[it].original })
+        val idx = IntArray(marks.size) { i ->
+            val e = marks[i].ctc
+            if (e == null || marks[i].kind != OcrMarkKind.DOUBTFUL || e !in allowed) -1 else pool.getOrPut(e) { pool.size }
+        }
+        if (idx.any { it >= 0 }) b.putIntArray(prefix + MARK_CTC, idx)
+    }
+
+    /**
+     * The evidence pool of a reply, by index; an entry that is malformed ([CtcEvidence.of]) is
+     * null. Missing keys, arrays that do not agree in length, a step count outside
+     * `1..CtcEvidence.MAX_STEPS` or slot bytes that do not add up give an empty pool (no evidence).
+     */
+    internal fun decodePool(b: Bundle): List<CtcEvidence?> {
+        val labels = b.getStringArray(CTC_LABELS) ?: return emptyList()
+        val steps = b.getIntArray(CTC_STEPS) ?: return emptyList()
+        val data = b.getByteArray(CTC_DATA) ?: return emptyList()
+        if (labels.size != steps.size || labels.size > 2 * OcrLimits.MAX_MARKS) return emptyList()
+        var total = 0L
+        for (s in steps) {
+            if (s !in 1..CtcEvidence.MAX_STEPS) return emptyList()
+            total += s.toLong() * CtcEvidence.STEP_BYTES
+        }
+        if (total != data.size.toLong()) return emptyList()
+        val out = ArrayList<CtcEvidence?>(labels.size)
+        var o = 0
+        for (i in labels.indices) {
+            val n = steps[i] * CtcEvidence.STEP_BYTES
+            out.add(labels[i]?.let { CtcEvidence.of(it, data.copyOfRange(o, o + n)) })
+            o += n
+        }
+        return out
+    }
+
+    /** Anchor words of a reply: missing gives none; a bad entry is dropped; at most [OcrLimits.MAX_ANCHORS]. */
+    private fun decodeAnchors(b: Bundle): List<String> {
+        val raw = b.getStringArray(OCR_ANCHORS) ?: return emptyList()
+        val out = ArrayList<String>()
+        for (a in raw) {
+            if (out.size >= OcrLimits.MAX_ANCHORS) break
+            if (a == null || a.length > OcrLimits.MAX_ANCHOR_UNITS || !a.codePoints().allMatch { Character.isLetter(it) } || a.isEmpty()) continue
+            out.add(a)
+        }
+        return out
+    }
+
+    /**
+     * The marks under [prefix] for a text of [units] units. Marks are advisory, so a bad one never
+     * fails the reply: missing keys give no marks, arrays of different lengths give no marks, and
+     * a mark of an unknown kind, outside `0..units`, empty, overlapping the one before, or with an
+     * original over [OcrLimits.MAX_MARK_ORIGINAL_UNITS] units is ignored; at most
+     * [OcrLimits.MAX_MARKS] are kept.
+     */
+    private fun decodeMarks(b: Bundle, prefix: String, units: Int, pool: List<CtcEvidence?>): List<OcrMark> {
+        val ranges = b.getIntArray(prefix + MARK_RANGES) ?: return emptyList()
+        val kinds = b.getStringArray(prefix + MARK_KINDS) ?: return emptyList()
+        val originals = b.getStringArray(prefix + MARK_ORIGINALS)
+        // Evidence: one pool index per mark; a wrong length, a bad index or a malformed entry gives none.
+        val idx = b.getIntArray(prefix + MARK_CTC)?.takeIf { it.size == kinds.size }
+        if (ranges.size != kinds.size * 2 || (originals != null && originals.size != kinds.size)) return emptyList()
+        val out = ArrayList<OcrMark>()
+        for (i in kinds.indices) {
+            if (out.size >= OcrLimits.MAX_MARKS) break
+            val kind = OcrMarkKind.fromWire(kinds[i]) ?: continue
+            val start = ranges[2 * i]
+            val end = ranges[2 * i + 1]
+            if (start < 0 || end > units || start >= end) continue
+            if (out.isNotEmpty() && start < out.last().end) continue
+            val original = originals?.get(i)
+            if (original != null && original.length > OcrLimits.MAX_MARK_ORIGINAL_UNITS) continue
+            val ctc = if (kind == OcrMarkKind.DOUBTFUL) idx?.get(i)?.let { pool.getOrNull(it) } else null
+            out.add(OcrMark(start, end, kind, original, ctc))
+        }
+        return out
+    }
+
+    /**
+     * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, fullUnits outside
+     * `0..OcrLimits.MAX_UNITS`, units outside `0..fullUnits`, truncated not 0 or 1) becomes `Err(Io)`;
+     * bad marks, evidence and anchors are only dropped ([decodeMarks], [decodePool]). The file is checked by
+     * the caller ([RemoteEngine.ocrPage]).
+     */
+    fun decodeOcr(b: Bundle): PdfOcrText = when (b.getString(KIND)) {
+        KIND_OCR_OK -> {
+            val units = b.getInt(UNITS, -1)
+            val fullUnits = b.getInt(FULL_UNITS, -1)
+            val truncated = b.getInt(TRUNCATED, -1)
+            if (b.containsKey(UNITS) && b.containsKey(FULL_UNITS) && fullUnits in 0..OcrLimits.MAX_UNITS &&
+                units in 0..fullUnits && (truncated == 0 || truncated == 1)
+            ) {
+                val pool = decodePool(b)
+                PdfOcrText.Ok(units, fullUnits, truncated == 1, decodeMarks(b, "", units, pool), decodeMarks(b, FULL_PREFIX, fullUnits, pool), decodeAnchors(b))
+            } else {
+                PdfOcrText.Err(malformed())
+            }
+        }
+        KIND_ERR -> PdfOcrText.Err(getError(b))
+        else -> PdfOcrText.Err(malformed())
+    }
+
     /** The engine process id carried by an `Ok` [encodePrepared] bundle, or 0. */
     fun preparedPid(b: Bundle): Int = b.getInt(PID, 0)
 
@@ -503,6 +782,7 @@ object EngineWire {
         is PdfPageInfo -> encodePageInfo(value)
         is PdfRender -> encodeRender(value)
         is PdfPageText -> encodePageText(value)
+        is PdfOcrText -> encodeOcr(value)
         else -> throw IllegalArgumentException("not a result: $value")
     }
 
@@ -524,6 +804,9 @@ object EngineWire {
             is PdfError.Io -> {
                 b.putString(IO_CLASS, e.cause.javaClass.name)
                 e.cause.message?.let { b.putString(IO_MESSAGE, it) }
+                // The one signal the UI's fallback decides on (feature/ocr/OcrFallback.kt), carried
+                // explicitly so the class need not be matched by name.
+                if (e.cause is OcrEngineLoadException) b.putString(IO_KIND, IO_KIND_ENGINE_LOAD)
                 "Io"
             }
         }
@@ -545,7 +828,9 @@ object EngineWire {
         "Io" -> {
             val cls = b.getString(IO_CLASS) ?: "?"
             val msg = b.getString(IO_MESSAGE)
-            PdfError.Io(IOException(if (msg == null) cls else "$cls: $msg"))
+            val text = if (msg == null) cls else "$cls: $msg"
+            // An unknown or missing kind is a plain IOException: never a fallback case.
+            PdfError.Io(if (b.getString(IO_KIND) == IO_KIND_ENGINE_LOAD) OcrEngineLoadException(text) else IOException(text))
         }
         else -> malformed()
     }

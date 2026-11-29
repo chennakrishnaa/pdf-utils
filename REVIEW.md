@@ -784,3 +784,537 @@ No finding on: path checks of `JobInput.ReaderCopy` (canonical paths; symlink te
 W7 result: the share carries exactly the name the reader shows (receiver-side query tested). A provider that refuses the name-and-size projection lost the name; fixed by the retry. The owner's WhatsApp case is different: the provider itself reports `DOC-…-WA0011.pdf`; see `HANDOFF.md`.
 
 Gates on `2fef701`: `VERIFY OK`, emulator smoke `tests=49 failures=0 errors=0`, `ISOLATION SMOKE OK`. On `ad52329` (privacy text only): `VERIFY OK`, `RELEASE OK`, `RELEASE SMOKE OK`.
+
+## Review (OCR: Extract text)
+
+2026-11-27. Review T6: an independent, read-only review of branch `ocr` at `2b8db5c` (`git diff main..ocr`: 58 files, about 4,960 lines; T1 engine, T2 export, T3 tool, T4 reader entry, T5 docs). The reviewer did not write any of it, changed no product code, and ran the gate on a fast-forward of `ocr`.
+
+**Verdict.** Sound enough for phone testing. Nothing found breaks a standing rule: no permission, no network, no new component, Tesseract only in `:engine` and given raw pixels only, the text on disk only in the per-page engine file, the shared `.txt` and the user's own save. `OcrPageOp` runs the same pre-checks as `RenderPageOp`, in the same order. The two-sided reply checks and the deletion paths are correct. No High finding.
+
+**What blocks a merge to `main`:**
+1. Real Tesseract has never run in the app: no emulator, `OcrOnDeviceTest` not run. Run `emulator-smoke.sh`, `isolation-smoke.sh` and `OcrOnDeviceTest` on a machine with KVM, plus a release (R8) build on a phone. That build checks the JNI keep rules and that the native cancel flag resets after a cancel (OCR-9).
+2. OCR-1: scans that carry a short text layer, such as a scanner's footer, silently skip recognition.
+3. OCR-2: up to 100,000 characters are shared inline, which may be over WhatsApp's message limit.
+4. OCR-3: the native code from JitPack is not pinned by hash.
+5. The docs corrections below.
+
+The owner has also asked that `ocr` not be merged for now (`HANDOFF.md`).
+
+### Gate results
+
+On `2b8db5c` (fast-forward of `ocr`), JDK 21 and the Android SDK on this machine:
+
+- `./scripts/verify.sh`: **`VERIFY OK`**, with `BUILD SUCCESSFUL in 6m 42s` for its Gradle step.
+- Unit tests, first run: **1046 run, 0 failures, 0 errors, 7 skipped**. This matches T3/T4's report.
+- `assembleDebugAndroidTest`: **BUILD SUCCESSFUL** (1m 2s).
+- Unit tests, second run (`cleanTestDebugUnitTest testDebugUnitTest`): **1046 run, 0 failures, 0 errors, 7 skipped**. No test differed between the two runs: no flaky test found. Only the totals and failures were compared; the first run's per-test reports were overwritten.
+- APK sizes: debug 54,680,353 bytes (54.7 MB); release, unsigned, 50,210,568 bytes (50.2 MB). These agree with `HANDOFF.md`.
+- Native libraries, the same in both APKs, for `arm64-v8a` and `x86_64` each: `libandroidx.graphics.path.so`, `libjpeg.so`, `libleptonica.so`, `libmupdf_java.so`, `libpngx.so`, `libtesseract.so`. No other ABI.
+- The model's SHA-256 in both APKs matches `OcrModel.kt`.
+- Not run: emulator smoke, isolation smoke, `OcrOnDeviceTest` (no KVM), `release.sh`.
+
+### Off-device check of the model (desktop Tesseract, not the Android build)
+
+The distribution's `tesseract` 5.5.0 (Leptonica 1.86.0, x86_64) was run with the app's own model file `app/src/main/assets/tessdata/eng.traineddata` (`--oem 1 --psm 3 --dpi 300`). The input was a 300 dpi gray render (`pdftoppm -gray -r 300`) of a generated A4 page: 62 lines, 1,022 words of `PRIVACY.md`, 10.5 pt Times-Roman.
+
+- **Accuracy:** 998 of 1,022 words matched exactly (97.7 %); character similarity 0.990. The differences were these:
+  - every straight apostrophe came out as U+2019 (`app's` became `app’s`, 7 cases);
+  - `COPYING` was split into `COPY ING`;
+  - the last line was lost. It sat 7 pt from the page's bottom edge in this fixture, so this is a quirk of the fixture, not of the model.
+
+  For clean printed text the tessdata_fast English model is usable.
+- **Time:** 3.6 s wall for the page with 1 thread, 3.4 s with 4 threads; 82 MB peak RSS. The CPU is an AMD EPYC 9354P server core. A phone core is likely 2 to 5 times slower, so expect roughly 7 to 20 s per dense A4 page. That is an estimate, not a measurement.
+- These numbers describe the model, not the app's binaries, its JNI path or its memory on a phone.
+
+### Findings
+
+1. **OCR-1 (Medium): a page with a short text layer is never recognised.** `feature/ocr/OcrViewModel.kt:194-201`; rule in `OcrModel.kt` `ExtractLimits.MIN_TEXT_LAYER_CHARS = 50`.
+   - **What is wrong:** a page is recognised only when its text layer has fewer than 50 non-whitespace characters. Many scanned PDFs carry a little real text: a scanner app's footer ("Scanned with …" plus a date and URL), a Bates number, a stamped header, a fax line or a form's printed labels. U+FFFD from fonts without a usable ToUnicode map also counts as text.
+   - **Scenario:** a 10-page scan whose every page has a 60-character footer in its text layer. "Extract text" returns 10 pages of footer only and says "10 pages with text". The body is never recognised and the user is not told.
+   - **Fix:** do not count U+FFFD or private-use characters. Recognise when the text layer covers little of the page, for example fewer than N characters per square inch, or when the page has a large image. Or offer a "Recognise all pages" switch. At the least, say in the result which pages used the PDF's own text.
+2. **OCR-2 (Medium, unverified limit): inline share may be cut by WhatsApp.** `core/textexport/TextExport.kt:68-75` (`MAX_INLINE_CHARS = 100_000`), `:123-129`.
+   - **What is wrong:** up to 100,000 characters go out as `EXTRA_TEXT`. WhatsApp is reported to cap a message at 65,536 characters; this was not tested here.
+   - **Scenario:** 20 pages of recognised text, about 80,000 characters, shared to WhatsApp, the target the owner named. If the cap holds, the message is cut or refused with no sign in Offkit.
+   - **Fix:** share as text only up to about 60,000 characters and as a `.txt` file above that, or always attach the `.txt` as well as `EXTRA_TEXT` above that size. Confirm the cap on a phone first.
+3. **OCR-3 (Medium): the OCR native code from JitPack is not pinned.** `settings.gradle.kts` (`exclusiveContent` for `cz.adaptech.tesseract4android`), `scripts/verify.sh`.
+   - **What is wrong:** the restriction to one group is correct. But JitPack builds the AAR from a Git tag on its own servers and can rebuild it. Tags can move. Gradle dependency verification is off (SB-4). So the four prebuilt `.so` files that run in `:engine` can change between builds without any check failing. `verify.sh` pins the model's SHA-256 but not the libraries.
+   - **Scenario:** a re-tag or a JitPack rebuild ships different `libtesseract.so` bytes in the next release, and nothing notices.
+   - **Fix:** pin the SHA-256 of `lib/arm64-v8a/lib{tesseract,leptonica,jpeg,pngx}.so` in `verify.sh`, as the model is pinned, or enable `gradle/verification-metadata.xml` for at least this group. Or build Tesseract4Android from source.
+4. **OCR-4 (Low): a cancel during image analysis can kill the engine.** `engine/ocr/TesseractRecognizer.kt:53-60`, `engine/remote/RemoteEngine.kt:586-597` (`cancelGraceMs = 2_000`).
+   - **What is wrong:** Tesseract calls the progress monitor, and so `stop()`, only while it recognises words. Thresholding and page layout analysis of a 12 M pixel image run first, with no callback. If they take more than 2 s after the user taps Cancel, `RemoteEngine` kills `:engine`.
+   - **Scenario:** a slow phone, a dense page, Cancel at the start of a page. The engine is killed, then rebound. The reader below loses its engine state (`ScanMemo`), and the next OCR loads Tesseract again. Recoverable, but it happens on an ordinary Cancel.
+   - **Fix:** accept it and document it (see the docs corrections), or give OCR a longer cancel grace.
+5. **OCR-5 (Low): a failed Tesseract set-up shows as unreadable pages.** `engine/ocr/TesseractRecognizer.kt:49`, `:72-87`; `OcrViewModel.kt:205-217`.
+   - **What is wrong:** when the model install or `init` fails (storage full, hash mismatch, missing library), each page answers `Err(Io)`. The run goes on through every page, and each page tries the install again: it hashes the 4 MB target and copies the 4 MB asset.
+   - **Scenario:** a phone with a full disk, 200 scanned pages. Every page tries and fails. The result is "No text found. 200 pages could not be read", with nothing about why.
+   - **Fix:** report a set-up failure as its own error (for example `EngineUnavailable`, or a new `OcrUnavailable` with a "free some space" body) and stop the run at once.
+6. **OCR-6 (Low): starting the share can crash the app.** `feature/ocr/OcrScreen.kt:115-116`; `ui/components/Pickers.kt:45-55`.
+   - **What is wrong:** `launchOrExplain` catches only `ActivityNotFoundException`. A chooser carrying 100,000 characters (about 200 KB in the parcel) that fails as a binder transaction throws a `RuntimeException` on the main thread.
+   - **Scenario:** a large inline share while the system is short of binder space. The app crashes and the result is lost.
+   - **Fix:** in this call, also catch `RuntimeException` (a wrapped `TransactionTooLargeException`), call `vm.shareFailed()` and show a message. OCR-2's lower limit also lowers the risk.
+7. **OCR-7 (Low): a newer share can break an earlier one.** `TextExport.kt:144-148`.
+   - **What is wrong:** making a new `.txt` deletes the previous one. The next tool job's `wipeShared` also deletes it.
+   - **Scenario:** share a long text to a mail app and leave it as a draft, then share another long text. The first draft's attachment Uri now points at a deleted file and the mail goes out without it. This is the RD-6 trade-off, made more likely because Extract text shares repeatedly.
+   - **Fix:** keep the last few `.txt` files and delete files older than about an hour, or accept and document it.
+8. **OCR-8 (Low): choosing a PDF from Ready loses the open one first.** `OcrViewModel.kt:96-100` (`open` calls `abandon()` first).
+   - **What is wrong:** choosing another PDF closes the open document, and deletes its copy, before the new one is copied.
+   - **Scenario:** the new pick fails, or its password prompt is cancelled. The user is left on Empty or Failed and must pick the first PDF again. The reader keeps the old document until the new one opens.
+   - **Fix:** keep the old document until `settle` gets `Opened`, as `ReaderViewModel` does.
+9. **OCR-9 (Note, not verified): after one cancel, later pages might come back empty.** `TesseractRecognizer.kt:52-61`, `:89-100`.
+   - **What is wrong:** after a cancel, recognition of later pages depends on the native binding clearing its `cancel_ocr` flag at the start of each `getHOCRText`. tess-two's `initStateVariables` does, and tesseract4android is believed to keep it. This was not checked against 4.9.0.
+   - **Scenario:** if the flag stays set, every later page comes back empty, shown as "no text", in that engine process.
+   - **Fix:** add a step to `OcrOnDeviceTest`: start recognition, cancel it from the progress callback, then recognise the same page again and assert the words.
+10. **OCR-10 (Low): Tesseract's memory is kept for the life of the engine process.** `TesseractRecognizer.kt:41`, `engine/remote/EngineService.kt:43-47`.
+    - **What is wrong:** `close()` is never called. The model and Tesseract's working memory stay in `:engine` until the process dies, and they count towards the RSS cap of later Merge and Compress jobs in that process.
+    - **Fix:** call `close()` when no OCR request has come for a minute or so, or before tool jobs.
+11. **OCR-11 (Note): the hOCR text is built and thrown away on every page.** `TesseractRecognizer.kt:58`.
+    - **What is wrong:** each page's hOCR string, several times the size of the plain text, is built and then dropped.
+    - **Fix:** none needed for correctness. It is the cost of the binding's only call with a monitor. Mention it in the KDoc.
+12. **OCR-12 (Note): the engine's reply file is read and checked twice.** `RemoteEngine.kt` (`ocrPage`) and `PdfReader.kt` (`ocr`).
+    - **What is wrong:** both read the same file, up to 600 KB, and run the same strict UTF-8 check: double work per page.
+    - **Fix:** none needed; the second check is defence in depth. A comment saying so would help.
+13. **OCR-13 (Note): the About screen credits MuPDF but not Tesseract.** `ui/about/AboutScreen.kt`.
+    - **What is wrong:** the licences do not require a credit line. Apache-2.0, BSD-2, IJG (its "based in part on the work of the Independent JPEG Group" sentence is present) and libpng are met by `THIRD_PARTY_NOTICES.md`, which About shows. Tesseract and Tesseract4Android ship no NOTICE file, so nothing more is owed. All of these licences can be combined with the AGPL.
+    - **Fix:** a line "Text recognition: Tesseract (Apache 2.0)" next to the MuPDF credit would match the README.
+
+**Checks that held:**
+- `OcrPageOp` against `RenderPageOp`, line by line: the same `openForReader` with the same `ScanMemo` key and password, the page index, `checkPageAnnots`, `RenderImageGate` (memoised and shared), the same bounds and `pageDimsOf`, the same cookie and watcher, and the same classification of failures.
+- `scaleFor`: double arithmetic, then shrunk until the ceil-ed size is within 12 M pixels and 30,000 px a side. No overflow from tiny, huge or very elongated pages. Rotation comes from `Page.getBounds`.
+- Tesseract gets `stride == width` bytes, with the size checked against `w × h`.
+- The document, page and pixmap are freed before recognition. `out` is deleted on every `Err` on both sides.
+- `EngineServer.checkPaths` covers both paths. The reply size is checked before the read. UTF-8 is decoded strictly. Units are compared.
+- `clear()` runs in `finally`, so no result survives into the next page or document. With LSTM only, no adaptive state carries over between pages.
+- `OcrModel.install`: an atomic rename from a hashed temporary file, which is deleted in every case. Only one `:engine` process exists, so two installs cannot race.
+- `OcrLimits.clean` and `DocxWriter`: surrogate pairs are never split, at the 16,384-character split or at the cut. Text is escaped in every position. The zip parts and content types are correct.
+- The share file name: a `..` name falls back to `document.txt`. `/ \ :` are removed. The directory is a random UUID under `cache/shared/` only.
+- The borrowed document is never closed. The owned one is closed in `abandon` on every path, including `onCleared`, a new pick, reset and cancelling the password. The hand-off slot is taken once (`LaunchedEffect(vm)` survives rotation and finds it empty).
+- "Open with" while the tool is on top pushes a second reader and leaves the first reader's document open.
+- No saved state is used. Copy and inline share stay at or under 100,000 characters. Save streams. The preview shows at most 10,000 characters per page in a lazy list.
+
+### Docs statements to correct
+
+| Where | Statement | Problem | Corrected wording |
+| --- | --- | --- | --- |
+| `PRIVACY.md` (and the asset and HTML copies) | "The app reads the PDF once and keeps a copy in its private cache, as the reader does, and deletes that copy at the same times." | Wrong for the reader entry, which makes no copy. The tool's deletion times also differ from the reader's: the copy is deleted when you choose another PDF, before the new one opens (OCR-8). | "When you choose a PDF in Extract text, the app reads it once and keeps a copy in its private cache. The copy is deleted when you leave Extract text, choose another PDF or tap Extract from another PDF. When you start Extract text from the reader, it uses the reader's copy, which the reader deletes as usual." |
+| `PRIVACY.md` | "The text of each page passes through a file in the app's private cache that is deleted at once." | Imprecise. The file is deleted once it has been read, on every outcome; one left by a crash goes with the document's folder. | "…passes through a file in the app's private cache that is deleted as soon as it has been read." |
+| `PRIVACY.md` | "kept only in memory while its result screen is open" | The text stays in memory while Extract text remains in the back stack: in the background, or under a reader opened from another app. | "kept only in memory until you leave Extract text" |
+| `docs/play-listing.md` | "Offkit must stay open until it is done." | Unproven. The run is tied to the screen. Leaving the screen stops it; switching apps does not, but Android may then kill the process. | "Leaving Extract text stops it; if you switch to another app, Android may stop it." |
+| `security/engine-audit.md`, "Cancel" | "Tesseract stops at its next check." | Incomplete (OCR-4). | Add: "The monitor runs only during word recognition; a cancel during thresholding or layout analysis waits for it, and after `cancelGraceMs` (2 s) the client kills the engine." |
+| `security/engine-audit.md`, "Model install" | "checked on each install call, that is once per engine process" | True only when set-up succeeds. | Add: "…and again on every request while initialisation keeps failing (OCR-5)." |
+| `security/platform-audit.md`, "Not verified" | "The Extract text screen, the reader's menu entry, the 'not added to Recent files' rule and the per-run limit: not on `ocr` at `99d4061`." | Now on `ocr`. | "Checked at `2b8db5c` by reading: `saveDocx` records nothing in Recent files; the run stops at 5,000,000 characters (`ExtractLimits.MAX_TOTAL_CHARS`)." |
+| `README.md` | "Pages that carry their own text use it" | Hides the 50-character rule (OCR-1). | "Pages that carry at least a few lines of their own text use it" (or state the rule once OCR-1 is decided). |
+
+`cmp PRIVACY.md app/src/main/assets/PRIVACY.md` and `cmp THIRD_PARTY_NOTICES.md app/src/main/assets/THIRD_PARTY_NOTICES.md`: identical.
+
+### Most valuable missing tests
+
+1. A JVM test of `OcrModel.install`: first install; reuse; a corrupted target is replaced; a truncated asset, a too-long asset or a wrong hash leaves no `.tmp` and no target; a read-only directory gives `IOException`.
+2. `OcrPageOpTest`: a page over the image gate and a page over the per-page annotation bound, refused with `OutOfMemory` and the recogniser never called. Today the parity with `RenderPageOp` holds only by reading.
+3. A device test that cancels and then recognises again (OCR-9), plus one real recognition in a release (R8) build.
+4. ViewModel tests: a new pick from Ready that fails or is cancelled (OCR-8); `shareFailed`; `COPY_FAILED`; Back during Save; process death with the OCR route on top of a reader.
+5. A view-model test for a scan with a footer text layer (OCR-1), once the rule is decided.
+
+Everything else important is tested against the real host MuPDF. The recogniser is always the fake.
+
+### Not verified
+
+- Review areas from the brief not covered in depth because of the turn limit:
+  - accessibility of the new screens;
+  - the Home card and the icons;
+  - every test file except the names of the OCR tests;
+  - `EngineWire` decoding beyond the diff;
+  - the full licence texts in `THIRD_PARTY_NOTICES.md` (only spot-checked: the IJG sentence, and no NOTICE files);
+  - `docs/privacy/index.html` against `PRIVACY.md` (the HTML was not compared);
+  - the clipboard on each API level 26 to 36.
+- Tesseract, Leptonica and the JNI binding on any device or emulator, in debug or release (R8). The native cancel-flag reset (OCR-9). Memory and time on a phone.
+- WhatsApp's message length limit (OCR-2) and the behaviour of real share targets, clipboard and save providers.
+- Whether the prebuilt `.so` files match the tagged source. No CVE query for Tesseract 5.5.1, Leptonica 1.85.0, libjpeg 9f or libpng 1.6.48.
+- That `.docx` files open in Word, LibreOffice or Google Docs. By reading, the package is a valid minimal WordprocessingML package.
+- Accessibility with TalkBack.
+
+### Risks
+
+- The scanned-page heuristic (OCR-1) decides most of the feature's perceived quality.
+- One engine thread serves the reader and OCR. A 180 s OCR page blocks the reader below it, which is invisible while the tool is on top.
+- Tesseract's native code is a second large native code base in `:engine`. It is reached only with raw pixels from MuPDF, but it was never fuzzed, and the model file is code-like input (pinned by hash).
+
+### After the review (F1)
+
+2026-11-27, written in F3 from the commit and the F1 worker's report; not part of review T6.
+
+- **Why.** The owner's first phone test (debug build `2b8db5c`) showed real Tesseract reading printed text well, while signatures, logos and handwriting came out as garbage lines.
+- **What F1 changed (`112c5fb`).** `TesseractRecognizer` now reads words with Tesseract's result iterator, each with its confidence, after the same `getHOCRText` recognition (the hOCR string is still built and discarded, now said in the KDoc: OCR-11). `OcrConfidenceFilter` keeps a word at confidence 40 or above, or at 20 or above when the other words of its line average 80 or more, and drops lines left without a letter or digit. `OcrPageOp` writes the filtered text followed by the full text to the reply file; the reply carries both lengths, `OcrLimits.readTexts` checks both on the client, and `MAX_FILE_BYTES` doubled to 1,200,000. `ReaderOcr.Ok` gained `fullText`. The result screen's "Show uncertain text" switch, which shows and exports the full text, is F2, being built.
+- **Tuning (desktop Tesseract 5.5.0, the app's `eng` model; never measured on a phone).** Clean print: 0 of 1,008 words dropped on one page, 3 of 497 on another; the three were two words with an apostrophe that Tesseract scored near 0 and one Markdown link fragment. On the sample scan (six pages) 60 of 401 words were left out. Logo text that Tesseract scores at medium confidence still gets through, and some real handwritten or superscript text is removed from the default view. The sample is small: one scan and two clean pages.
+- **Not reviewed.** F1 has had no independent review. The findings of T6 other than OCR-11 still stand; OCR-9 now has a device test in `OcrOnDeviceTest` that has not been run.
+- **Docs.** F3 applied the eight "Docs statements to correct" above, after checking each against the code at `112c5fb`, and described F1 in `README.md`, `docs/play-listing.md`, `PRIVACY.md` (with its two copies) and `security/engine-audit.md`.
+
+## Review (Enhanced OCR engine, branch ocr-paddle)
+
+2026-11-28. An independent review of branch `ocr-paddle` at `d253f0c` (`git diff df56ba0..d253f0c`: 63 files, +4,036/-53). It adds the "Enhanced" engine: PP-OCRv5 mobile on ONNX Runtime 1.32.0, in `:engine`. The reviewer did not write any of it and changed no product code. The scratch tests behind the measurements below have been deleted.
+
+**Summary.** Gate: `./scripts/verify.sh` on `d253f0c` (this worktree) ends **`VERIFY OK`** (`BUILD SUCCESSFUL in 8m 28s`). The pure-Kotlin pipeline matches the Python prototype on six more synthetic pages, and it held up against every hostile input tried. Isolation holds: ORT is only in `engine/`, and the provider and permissions are removed in both APKs, with verify.sh checks that bite. Nothing found breaks a standing rule *today*. Two problems keep this from being releasable as built: the stock AAR carries a complete telemetry stack that is only switched off (PD-1), and the notices are incomplete (PD-2). The engine has never run on a device. Counts: 0 High, 4 Medium (PD-1, PD-2, PD-5, PD-10), 9 Low (PD-3, PD-4, PD-6 to PD-9, PD-11 to PD-13). IDs follow the order in which the findings were found, so read the Medium ones first.
+
+### Findings
+
+**PD-1 (Medium): the stock AAR ships a complete telemetry stack (Java uploader, native 1DS client, SQLite offline store). Only the manifest removal and the missing INTERNET permission keep it off.**
+Evidence: the AAR's `classes.jar` (SHA-256 `8e8dbb41…`, the same file as the prototype's download) holds `ai.onnxruntime.TelemetryInitializer` and `ai.onnxruntime.telemetry.{HttpClient, HttpClientRequest$Factory$AndroidUrlConnection, ConnectivityCallback, PowerInfoReceiver, Request}`. `javap -p -c` shows `HttpClient` reading `Settings.Secure` `android_id` (`calculateID`), the locale, the time zone and the device class. It registers a network callback and a `BATTERY_CHANGED` receiver, and it calls the native `setCacheFilePath` with a path under `java.io.tmpdir`. `libonnxruntime.so` (arm64-v8a) exports `Java_ai_onnxruntime_telemetry_HttpClient_*`. It contains `https://mobile.events.data.microsoft.com/OneCollector/1.0`, `telemetry_1ds.cc` and an SQLite events table (`CREATE TABLE IF NOT EXISTS events (record_id TEXT,tenant_token TEXT NOT NULL,…payload BLOB)`). It also contains the message "Android telemetry is unavailable because the 1DS Java HttpClient was not initialized". It imports no `socket`/`connect`/`getaddrinfo`: the upload goes through Java `HttpURLConnection`. Only `TelemetryInitializer.onCreate` constructs `HttpClient`. No other class in the jar references the telemetry package or `TelemetryInitializer`. `libonnxruntime4j_jni.so` names no telemetry class. So with the provider removed, nothing in our code path reaches the Java uploader. The native client then has neither an HTTP transport nor a cache path.
+Why it matters: privacy is the app's main promise. The guarantee rests on three things: a `tools:node="remove"` line, the absence of INTERNET, and strings-level reading of a 36 MB closed build. A future AAR bump, a manifest-merge change or an added library could revive it. `env.setTelemetry(false)` exists (`OrtEnvironment.setTelemetry(Z)` calls native `setTelemetry(JJZ)`, which calls `DisableTelemetryEvents`). It is called after `getEnvironment()`, though, so any event raised while the environment is created is not covered by it.
+Fix: before any release, build ONNX Runtime from source as a minimal build without telemetry (HANDOFF-NEXT already says so), or strip `ai/onnxruntime/telemetry/**` and `TelemetryInitializer` from the jar at build time. Add a verify.sh check that the dex has no `Lai/onnxruntime/telemetry/` class.
+
+**PD-2 (Medium): third-party notices for ONNX Runtime are incomplete.**
+Evidence: `THIRD_PARTY_NOTICES.md` §6 says "this list does not yet name them one by one". The AAR's `classes.jar` carries `META-INF/LICENSE-1DS` (Apache-2.0, the Microsoft 1DS SDK), and our notices do not mention it. The desktop jar of the same release carries `ThirdPartyNotices.txt` (341,120 bytes): protobuf, abseil, Eigen (MPL-2.0), flatbuffers, re2, onnx, SafeInt, nlohmann/json, Boost, among others. The .so also embeds SQLite and Dawn/Tint strings.
+Why it matters: BSD/MIT/Apache components ask for their notices in a binary distribution, and MPL-2.0 (Eigen) asks that recipients be told where the source is. Shipping as is would not comply.
+Fix: bundle ORT's `ThirdPartyNotices.txt` for v1.32.0 and `LICENSE-1DS` in `assets/`, and reference them from §6. A minimal source build would shrink the list.
+
+**PD-3 (Low): verify.sh's isolation check can be passed by a fully qualified name.**
+Evidence: `scripts/verify.sh` (new block after the Tesseract check) fails only on `ai.onnxruntime` outside `engine/`. Inside it, the check catches only an `import` line (`^import ai\.onnxruntime`). A call such as `ai.onnxruntime.OrtEnvironment.getEnvironment()` in `engine/MuPdfEngine.kt` passes. Nothing checks that UI code avoids `PaddleRecognizer` or `OrtPaddleModels`, which load ORT.
+Fix: grep for `ai\.onnxruntime` in every file under `src/main` except `OrtInference.kt`. Also fail on `PaddleRecognizer`/`engine.ocr.paddle` references outside `engine/`.
+
+**PD-4 (Low): "Better on faded text and handwriting" is stronger than the measurement.**
+Evidence: `strings_ocr.xml` `ocr_engine_enhanced_note`. The prototype's RESULTS.md counts 9–11 of 36 handwritten words read (Tesseract: 0), and README.md:12 says handwriting is not read reliably.
+Fix: "Often better on faded or low-quality scans; slower".
+
+**PD-5 (Medium): the release APK grew from 50.2 MB to 144.5 MB. The telemetry classes ship in it.**
+Evidence: `app/build/outputs/apk/release/app-release-unsigned.apk` is 144,540,077 bytes (T6 measured 50,210,568), and `app-debug.apk` is 149,059,181 bytes. `libonnxruntime.so` alone is 36,307,784 (arm64-v8a) plus 44,970,184 (x86_64) bytes, stored uncompressed. The release dex has 12 `Lai/onnxruntime/telemetry/` class references: R8 is off, so nothing is stripped.
+Why it matters: +94 MB for an optional, experimental engine roughly triples the download, and it contradicts the listing's "a small set of PDF tools".
+Fix: the minimal ORT build from PD-1, plus ABI splits or an App Bundle (arm64-v8a alone is +36 MB with the stock library). Or ship Enhanced as a separate download, which conflicts with "no network": an owner decision.
+
+**PD-6 (Low): the paragraph rule merges a heading into its first paragraph, and it never breaks on indentation alone.**
+Evidence: `ReadingOrder.paragraphStarts` (`ReadingOrder.kt`) breaks only when the pitch is over 1.4x the median *and* the gap is at least 0.5x the *taller* row's height. Take a 60-px heading 20 px above 40-px body lines (pitch 50). The pitch is 70 = 1.4x the median, which is not "over 1.4x", and the gap (20) is under 0.5 x 60. No break. Results of the scratch test are below.
+Fix: compare the gap with the *shorter* row's height (or the median line height), and treat a row whose height differs from its neighbour's by more than 1.3x as a break.
+
+**PD-7 (Low): XY-cut stops cutting after 40 levels, and its peeling order makes that reachable.**
+Evidence: `ReadingOrder.xycut` takes the first of equal widest gaps, so uniformly spaced rows are peeled one per level, and `MAX_DEPTH = 40` makes everything below the 40th cut a single leaf. If the leaf holds a two-column part, `rows()` merges the columns line by line.
+Fix: when several gaps tie, cut at all of them in one step (as the rows-only branch already does), or recurse on the larger side iteratively.
+
+**PD-8 (Low): the engine choice is lost on process death and is not part of the restored state.**
+Evidence: `OcrViewModel` doc: the engine "is never saved (a new process starts with Standard)"; `_engine = MutableStateFlow(TESSERACT)`. A user who chose Enhanced, went to another app and came back after process death sees Standard selected without notice. Text is deliberately not saved, so no result is restored with a wrong engine label. A rotation keeps the choice (the ViewModel survives).
+Fix: keep the engine (not text) in `SavedStateHandle`. It is not sensitive.
+
+**PD-9 (Low): the line-level filter drops whole correct lines.**
+Evidence: `PaddleConfidenceFilter.MIN_LINE_CONFIDENCE = 80`; every word carries its line's mean score (`PaddlePipeline.recognize`). The prototype's RESULTS.md records that one whole printed sentence was lost at 0.8 because a handwritten numeral in it pulled the line score down.
+Fix: score each word from its own characters' probabilities (`Decoded.probs` is already per character; split on the space class), and filter words as for Tesseract.
+
+### Item 1 in plain words (network and telemetry)
+
+In the built APKs (debug and unsigned release) no permission is declared (`aapt2 dump permissions` prints only the package). The only components are MainActivity, EngineService, FileProvider and InitializationProvider (`aapt2 dump xmltree`). verify.sh would fail if INTERNET came back (`verify.sh` §1 fails on any `uses-permission`), and if the telemetry provider came back (§2c compares the exact component list). The provider removal sits in `src/main`, so every variant inherits it. The androidTest APK was not inspected.
+
+The code that can still run is ONNX Runtime's native library and its JNI binding, in `:engine` only. The Java telemetry uploader (`ai.onnxruntime.telemetry.HttpClient`) is in the APK, but only the removed provider constructs it. That uploader is the part that reads `android_id`, registers a battery receiver and a network callback, and gives the native side a cache file path. Without it, the native 1DS client has no transport and no storage path, and it says so in its own log string. The .so imports no socket functions, and the app has no INTERNET permission, so the kernel would refuse a socket anyway. Nothing writes identifiers or queue files on this path, as far as static reading shows.
+
+Residual risk: (a) the conclusion about the native side comes from strings and symbols, not from running it. That covers the 1DS client staying inert without a Java client, and whether it makes an in-memory or on-disk SQLite store with a default path. A device run should list `:engine`'s files (`run-as … find`) after an Enhanced OCR. (b) `setTelemetry(false)` runs after the environment is created. (c) The whole guarantee hangs on one manifest line and one missing permission (PD-1).
+
+**PD-10 (Medium): the time limit and the memory on a phone have never been measured; the 180 s limit is a guess.**
+Evidence: HANDOFF-NEXT ("Never run on a device"). Host times through the real models, from a scratch JVM test: 1.8–3.6 s per page (degraded-300 2.2 s, clean-300 2.9 s, twocol-150 3.6 s with 124 boxes). Recognition costs about 0.03 s per box on the host. A dense page or a hostile one (4,000 boxes means 667 recognition calls of 6 crops) could plausibly pass `EngineLimits.ocrTotalMs` = 180 s on a phone 3–10x slower than the host. That is an estimate: the page would become an Err after three minutes. Memory in `:engine`, also an estimate: the 300 dpi page gray is 8.7 MB. The detection input is a Java `FloatArray` (22 MB for A4), and `FloatBuffer.wrap` on a heap array makes ORT copy it into native memory (another 22 MB). Then come the 1600x1216 output (7.8 MB), the label `IntArray` (7.8 MB) and ORT's CPU arena for the detection activations (likely 100–300 MB native, kept after the call because the arena is not shrunk). Tesseract's ~40–80 MB stays loaded once used. Total: plausibly 250–450 MB in `:engine`, and a low-memory phone may kill it.
+Fix: run `OcrOnDeviceTest` and a timing run on a low-end arm64 phone before exposing the option. Pass a direct buffer allocated once to `OnnxTensor.createTensor`. Consider arena shrinkage (run option `memory.enable_memory_arena_shrinkage`), or close the sessions when the OCR screen is left.
+
+**PD-11 (Low): docs that would be wrong if this shipped.**
+- README.md:3 "it requests no permissions, never connects to the internet, and has no ads, accounts or tracking": still true of behaviour, but the APK now contains disabled tracking code (PD-1). That is worth one honest sentence in PRIVACY.md.
+- README.md:12 "the page is recognised on the phone with Tesseract OCR (English only)": there are now two engines.
+- README.md:40 names only the Tesseract model hash. verify.sh now also checks the three `assets/paddle/` hashes and ORT's libraries.
+- README.md:44: the licence paragraph omits ONNX Runtime (MIT) and the PP-OCRv5 models (Apache-2.0).
+- PRIVACY.md:48 and docs/privacy/index.html:78 "with an English language model that comes with the app. The first time, the model is copied from the app into its private storage": wrong for Enhanced. Its two models are memory-mapped from the APK and never copied. ONNX Runtime and its disabled telemetry are not mentioned.
+- docs/play-listing.md:13 "a small set of PDF tools" against a 145 MB APK (PD-5); line 22 says nothing of the engine choice. Lines 28–30 are still true.
+- THIRD_PARTY_NOTICES.md §6: incomplete (PD-2).
+
+**PD-12 (Low): tests that assert too little.**
+- `PaddleOrtEndToEndTest` checks CER bounds and paragraph breaks on three pages only. No test compares the pipeline with the prototype on the degraded, serif, table or clean pages; this review did that by hand (below).
+- No test feeds NaN/Inf maps, a recognition output of the wrong size or a detection output of the wrong shape, though the code handles them (scratch results below).
+- No test covers `PaddleRecognizer` when the asset is missing or an `Error` (`UnsatisfiedLinkError`) is thrown at load. Reading the code: `init()` wraps only `Exception` (`PaddleRecognizer.kt`, `catch (e: Exception)`), so an `Error` escapes. `OcrPageOp.run` catches `Throwable` (`classifyRenderFailure(t)`), so the page still ends as a clean `Err`. The next page retries; after a failed static initialiser that becomes a `NoClassDefFoundError` each time, which is still a clean per-page error.
+- The new verify.sh checks were not exercised with a failing case. This review traced them (§1 permissions, §2c components, the ABI count of 4, the `stored` check). Each would fail if INTERNET, the provider, a third ABI or a compressed model came back.
+
+**PD-13 (Low): the OCR-1 50-character rule hides engine differences.**
+Evidence: a page whose text layer has 50 or more non-space characters reaches neither engine, and `OcrResult.recognised` stays false, so "Try the other engine" is hidden (`OcrResultScreen.kt`, `if (result.recognised)`). That is right for real text pages. A scan with a scanner footer (OCR-1), though, gives the same text under both engines with no button, and the user cannot tell why Enhanced changed nothing.
+Fix: part of fixing OCR-1. Say in the summary when a page used its own text layer.
+
+### Robustness (item 3), scratch JVM test with fake inference
+
+- **Sizes.** `PaddlePipeline.detSize`: 30000x40 → 1600x32, 40x30000 → 32x1600, 1x1 → 32x32, 4000x3000 → 1600x1216. All products fit in `Int`, and the largest detection tensor is 3x1600x1600 floats. `recognize` checks `gray.size` against `width.toLong() * height`. The crop width is capped at 3,200 (`BoxSampler.MAX_WIDTH`), so a batch is at most 6x3x48x3200 floats. Sampling indices are clamped (`maxX = rw - 1.001`, `xj = min(xi + 1, rw - 1)`). In the box-average branch `rw = regW / f`, so `bx0 + f <= rx1 <= pw`. No out-of-range read was found.
+- **Worst case.** A 1600x1600 map with 53,200 separate blobs, on a 4960x4960 page: the cap keeps 4,000 boxes. Labelling plus post-processing took 296 ms, the full recognise with a fake model 464 ms (667 recognition calls), reading order alone 12 ms. Nothing quadratic shows at this size: `ReadingOrder.rows` is O(n x rows), and the rows-only branch's `cuts.count` is at most 16 M steps.
+- **Hostile model output.** Detection maps with NaN, +Inf, -Inf or 1e30 in every 7th pixel, and recognition outputs of the same values: no exception and no lines, because NaN fails `>` and the argmax keeps the blank. A recognition output shorter than its shape throws `IllegalArgumentException("recognition output [1, 10, 438] for 1 crops")`, which `OcrPageOp` turns into a per-page Err. A detection shape mismatch is caught by the `require` in `detect`.
+- **Cancellation.** Checked around each model call, every 32 rows while labelling and between post-processing passes. The lag is one uninterruptible model call: 0.3–0.65 s on the host, per HANDOFF-NEXT, and an estimated several seconds on a phone.
+- **State and threads.** The sessions are kept for the life of `:engine`. `PaddleRecognizer.close()` frees them but production never calls it; process death frees them. `EngineServer` runs every request on one `newSingleThreadExecutor` worker, so two OCR requests never overlap and the non-thread-safe `pipeline` field is safe. The pipeline holds no buffers between calls.
+- **Missing asset.** `mapAsset` falls back to `assets.open`, which throws `FileNotFoundException`, an `IOException` that is rethrown as is: the page ends as `Err(Io)`.
+
+### Kotlin versus Python (item 4)
+
+Both ran on the same machine with the shipped models, the en dictionary, det side 1600, oriented boxes and 4 threads: `paddle_min.py` with `eval_ocr.xycut`, against `PaddlePipeline` in a scratch JVM test. Six synthetic pages not used by the tests: degraded-300, serif-300, table-300, clean-300, twocol-150, degraded-150.
+
+Box counts (30/30/154/59/124/30), the set of box texts and the word sequence in reading order are **identical** on all six. Box extents agree to 1 px, and scores agree to 4 decimals. The only difference in the line text is a double space in one table row in Python (an empty box joined with a space), which Kotlin collapses. The constants match the prototype: mean/std, 1/255, DB 0.3/0.6/1.5, min size 3, recognition height 48, minimum width 320, batch 6, labels blank + dictionary + space. Both misread the same table cell (`…lgpl-3.0.erBtml`): a model limit, not a port bug.
+
+New paragraph rule: 2 breaks on each prose page, 1 on twocol-150, 0 on the table. Every line passed the 80 filter on these clean synthetic pages, so the filter was not exercised.
+
+Paragraph rule on hand-built layouts (`ReadingOrder.paragraphStarts`):
+- A 60-px heading 20 px above body text: **no break** (PD-6).
+- 2+2 lines with a blank line between: a correct break.
+- Body text followed by a table at 1.5x pitch: no break between them.
+- A paragraph marked only by indentation: no break.
+- A right-aligned line after left-aligned lines: a break. The rows do not overlap, so the rule reads it as a column change. A signature line becoming its own paragraph is acceptable.
+
+### Engine choice and UI (item 5)
+
+- **Default:** unchanged, `TESSERACT` in `EngineRequest.OcrPage`, `PdfReader.ocr` and `OcrViewModel`.
+- **On the wire:** a missing `ocrEngine` field means Tesseract, and an unknown name is a malformed request (`EngineWire.kt`, `requireNotNull(OcrEngineKind.fromWire(name))`).
+- **Filter:** each engine has its own rule (`ocrTextRuleFor`).
+- **"Try the other engine":** asks before discarding unexported text (`OcrScreen.kt`, `onTryOtherEngine = { confirmDiscard(vm::tryOtherEngine) }`). It is ignored while busy, and it takes the result's engine rather than the radio button's, so it always switches.
+- **Rotation and process death:** a rotation keeps the engine; process death resets it (PD-8).
+- **Text-layer pages:** identical under both engines, because neither runs.
+- **Strings:** fine apart from PD-4.
+
+### Not verified
+
+- Anything on a device: the AAR's native libraries on arm64, `AssetManager.openFd` mapping, the removed provider at runtime, files written by `:engine` (the native 1DS/SQLite path: check with `run-as app.venkat.offkit find .` after an Enhanced OCR), speed, native memory, cancellation lag, `OcrOnDeviceTest`, emulator and isolation smokes (no KVM).
+- A disassembly of `libonnxruntime.so` (strings and symbols only). Whether `getEnvironment()` emits an event before `setTelemetry(false)` runs.
+- The androidTest APK's merged manifest. R8 with `-keep class ai.onnxruntime.**` (R8 is off).
+- Whether PaddleOCR or RapidOCR ship a NOTICE file that Apache-2.0 §4(d) would require reproducing (no network here). The Apache text (H) is present, and the models are unmodified.
+- The unit test totals of this gate run: only `VERIFY OK` and exit 0 were read.
+
+### Decisions for the owner
+
+1. Ship Enhanced only on a minimal from-source ONNX Runtime without telemetry (PD-1, PD-5)? Or accept the stock AAR, with telemetry code present but unreachable, and say so in PRIVACY.md?
+2. Is +94 MB (+36 MB arm64-only) acceptable for an experimental option, or should Enhanced wait for a smaller build or ABI splits?
+3. A line-level or a word-level filter for Enhanced (PD-9)?
+4. Keep "Enhanced (experimental)" visible in a release before any device timing (PD-10)?
+
+### After the review (R1)
+
+2026-11-28. R1a built ONNX Runtime 1.32.0 from source (minimal, no telemetry, only the two models' operators); R1b put it in the app (`app/libs/`, `scripts/build-onnxruntime.sh`), shipped the models as `.ort` and tightened verify.sh. Debug APK 74,381,364 B, unsigned release 69,670,697 B (were 149,059,181 and 144,540,077). `./scripts/verify.sh` ends `VERIFY OK` (1,118 unit tests, 0 failures, 7 skipped).
+
+- **Closed: PD-1.** No telemetry code ships: the AAR has no `TelemetryInitializer` or `ai.onnxruntime.telemetry` class, its manifest has only `uses-sdk`, and `libonnxruntime.so` has no `events.data.microsoft.com`. verify.sh now pins the AAR's SHA-256, fails on a Maven ONNX Runtime Android coordinate, on any dex class named like `telemetry`, and on that endpoint string in either ABI's `.so`.
+- **Closed: PD-2.** `THIRD_PARTY_NOTICES.md` section 6 names every component linked in this configuration with its licence text (W to AC), including Eigen's source location (MPL-2.0) and the NDK's Apache-2.0 WITH LLVM-exception text for libc++.
+- **Closed: PD-5,** as far as size goes: the native library is 3.1 MB (arm64-v8a) and 3.0 MB (x86_64) instead of 36.3 and 45.0 MB. ABI splits / an App Bundle remain an option, not done.
+- **Closed: PD-3.** The MuPDF, Tesseract/Leptonica and ONNX Runtime guards search every file under `app/src/main` (except `assets/`) for the package name anywhere in a line; only `OrtInference.kt` may name `ai.onnxruntime`; `PaddleRecognizer`/`OrtPaddleModels`/`engine.ocr.paddle` may not be named outside `engine/`.
+- PD-12's last point (new checks never shown to fail) is closed for the checks touched here: each was made to fail by a temporary edit, reverted.
+- **Still open:** PD-4, PD-6 to PD-11 (PD-11's PRIVACY/README/listing lines were not edited in this round), PD-12's missing tests, PD-13. New: the source was fetched from the `intel/onnxruntime` fork by full hash because the official repository answered 404 here; the build must be repeated from the official repository before a release. The minimal libraries have never run on Android, and arm64 numerics are unverified.
+
+## Review (R1/R2/D1 round, branch ocr-paddle)
+
+2026-11-29. Independent review of `092ee29..18dcb3b` (R2 c7c9e11, R1b 78750e6..006a852, D1 18dcb3b). PD-1..PD-13 are not repeated unless these commits made them worse. No device or emulator was available.
+
+### Findings
+
+**RD-1 (Medium): D1 makes an engine that has never run on Android the default.** `app/src/main/java/app/venkat/offkit/feature/ocr/OcrViewModel.kt:54` (`MutableStateFlow(OcrEngineKind.PADDLE)`).
+The minimal `libonnxruntime.so` has not run on any Android ABI. arm64 numerics (KleidiAI/MLAS paths) are unverified. PD-10 (time and memory on a phone) is still open. Before D1, these risks hit only users who picked Enhanced. Now they hit every first run of Extract text. If the native library fails to load, every page fails. It is a clean per-page `Err` (`OcrPageOp.run` catches `Throwable`, PD-12), and the result does offer "Try the Standard engine", because failed pages count as recognised. A native crash in `:engine` (SIGSEGV in a kernel) is different: the run stops with `EngineCrashed`, the next run uses Enhanced again, and nothing points the user to Standard.
+How confirmed: by reading (OcrViewModel.kt:276-295, OcrPageOp.kt:72-83, PaddleRecognizer.kt:51-57) and the HANDOFF-NEXT "Never run on a device" paragraph. The crash path cannot be tested without a device.
+Fix: run `OcrOnDeviceTest` and a timing run on a low-end arm64 phone before a release with this default. Or, after an `EngineCrashed`/load failure on Enhanced, switch the choice to Standard for the session and say so.
+
+**RD-2 (Medium): user-facing docs now misdescribe the default engine (PD-11, made worse by D1).** `README.md:12` says pages are "recognised on the phone with Tesseract OCR". `PRIVACY.md:48` (and `app/src/main/assets/PRIVACY.md:48`, `docs/privacy/index.html:78`) says "an English language model that comes with the app. The first time, the model is copied from the app into its private storage". For the default engine, none of this holds: the default is now Enhanced, its two models are memory-mapped from the APK and never copied, and it runs on ONNX Runtime. The PD-11 points were "would be wrong if this shipped" for an option. They are now wrong for the default path, and the PRIVACY text ships inside the app.
+How confirmed: by reading (README.md:12; PRIVACY.md:48 sentences 5-6).
+Fix: describe both engines in README, PRIVACY (both copies), the privacy page and the listing. Name Enhanced as the default, with memory-mapped models and no copy.
+
+**RD-3 (Low): verify.sh has a sibling of the b3c9381 pipefail bug.** `scripts/verify.sh:203`: `if grep -E '^lib/' <<<"$entries" | grep -qvE '^lib/(arm64-v8a|x86_64)/'; then fail ...`. Under `pipefail`, `grep -q` exits at the first disallowed line. The producer can then die of SIGPIPE, the pipeline returns 141, the `if` is false, and the check passes. Today the `lib/` list is a few hundred bytes, written in one `write()`, so the check does catch a bad ABI. Past the stdio buffer it does not. `scripts/verify.sh:263` (`unzip -Zv ... | grep -qE 'stored'`) has the same pattern, but there it can only fail spuriously, never pass vacuously.
+How confirmed: by running a `bash -c 'set -o pipefail; ...'` reproduction of line 203. A `lib/mips/libbad.so` line followed by 20,000 allowed lines gave "MISSED" 3 of 3 times. A two-line list gave "caught".
+Fix: capture first (`bad="$(grep -E '^lib/' <<<"$entries" | grep -vE '...' || true)"; [[ -z "$bad" ]] || fail`), or use `grep -c` as in b3c9381. Do the same at line 263.
+
+**RD-4 (Low): the telemetry-endpoint check covers one library and swallows tool failure.** `scripts/verify.sh:235-241`. Only `lib/$abi/libonnxruntime.so` is scanned, not `libonnxruntime4j_jni.so` or the other native libraries. `strings` reads 7-bit strings only (no `-e l`). Because of `|| true`, a failing `strings` reads as "0 matches". The check can fail: the stock Maven 1.32.0 `libonnxruntime.so` (arm64) gives 2 matches for `events.data.microsoft.com|OneCollector`, and the committed one gives 0.
+How confirmed: by running `strings -a` on both AARs, unpacked in fresh scratch directories.
+Fix: loop over every `lib/*/*.so` in the APK, and check the exit status of `strings` separately from the grep count.
+
+**RD-5 (Low): nothing guards 16 KB page alignment.** The AAR's four `.so` files have every `LOAD` segment aligned to 0x4000 (`readelf -lW`). verify.sh has no ELF-alignment or `zipalign -c -P 16` check, so a future AAR rebuild or a packaging change could regress silently. APK zip alignment was not checked (not checked: the gate's APKs were not inspected).
+How confirmed: by running `readelf -lW` on the AAR's libraries; reading verify.sh (`grep -n align` finds nothing).
+Fix: add a `readelf` LOAD-alignment check on each APK `.so`, and `zipalign -c -P 16 4` on both APKs.
+
+**RD-6 (Low): build-onnxruntime.sh claims reproducible timestamps that the committed AAR does not have.** `scripts/build-onnxruntime.sh:63-64` ("Reproducibility: fixed timestamps for Gradle/zip"; `SOURCE_DATE_EPOCH=1763013131`, 2025-11-13). The committed AAR's zip entries are dated 2026-11-28 18:06, the build time (`unzip -l`). Only the inner `classes.jar` has fixed (1981) times. A rebuild cannot reproduce the pinned SHA-256 `78a97fed...`. HANDOFF-NEXT honestly says "Byte-identical rebuilds have not been tested", but the script comment overclaims.
+How confirmed: by running `unzip -l` on the committed AAR.
+Fix: drop the claim, or re-zip the AAR with fixed mtimes and sorted entries in the `aar` step.
+
+**RD-7 (Low): the script does not show how the Java telemetry classes and provider were left out.** `scripts/build-onnxruntime.sh:146-160` (`step_aar`). The stock AAR has 13 `ai/onnxruntime/telemetry`/`TelemetryInitializer` classes and a provider. The committed AAR has neither: 71 vs 84 classes, and its manifest has only `uses-sdk` (confirmed). The Gradle call passes no telemetry-related property, and `--no_telemetry` is a native build flag. The script was edited after the build and not re-run. So it is not shown that the script as written reproduces a telemetry-free AAR. The upstream `java/build-android.gradle` was not available offline (not checked). Two smaller points: `JAVA_HOME` is forced (line 51) although the header lists environment overrides, and the "about 30 minutes" figure was not checked.
+How confirmed: by reading. verify.sh's dex, manifest and component checks would catch a regression after `install`.
+Fix: when the official-remote rebuild is done, run the script end to end exactly as committed and diff its `out/` class list and manifest against the committed AAR. Add a comment naming the mechanism that drops the Java telemetry sources.
+
+**RD-8 (Low): leftover "experimental" wording.** `app/src/main/java/app/venkat/offkit/engine/PdfPageRenderer.kt:258` says `"Enhanced (experimental)" in the UI`, which is no longer true since R2. `HANDOFF-NEXT.md:115` still has the heading "Enhanced engine (experimental, branch ocr-paddle)", while line 119 says it is "no longer labelled experimental".
+How confirmed: by reading (`grep -rn experimental`).
+Fix: change the KDoc to "Enhanced" and drop "experimental" from the heading.
+
+**RD-9 (Low): D1 tests and defaults: what the tests prove is narrower than their names and comments.**
+- `OcrViewModelTest.kt:559` `aRunStartedWithoutTouchingTheChoicePassesEnhancedToTheReader` says "as after process death". It builds a fresh ViewModel and restores no saved state. It proves the constructor default, not a restore.
+- The reader-entry path is checked only for `vm.engine.value == PADDLE` (`ReaderExtractTextTest.theEngineCanBeChosenOnTheReadersDocumentBeforeTheRun`). The ViewModel reader-document test now sets TESSERACT explicitly, so no test runs a reader-entry OCR with the default and checks that PADDLE reaches the fake.
+- Several lower layers still default to Tesseract: `OcrState.Done(engine = TESSERACT)` (`feature/ocr/OcrModel.kt:148`), `PdfReader.ocr(..., engine = TESSERACT)` (`core/PdfReader.kt:404`), and `OcrPageOp.run`/`PdfPageRenderer.ocrPage`. Production always passes the engine (OcrViewModel.kt:226/233/276), so behaviour is consistent today. A test or a new call site that omits the argument silently gets Standard and a "Read with the Standard engine" label.
+- The wire default (missing key → Tesseract, `EngineWire.kt:343-346`) is consistent with HANDOFF-NEXT ("the UI always passes the engine explicitly"). Client and server are in one APK, so the key is never missing.
+
+How confirmed: by reading.
+Fix: remove the defaults in `OcrState.Done` and `PdfReader.ocr` so the compiler forces a choice. Add one reader-entry run that asserts PADDLE reaches the fake. Reword the test comment.
+
+### Confirmed by running
+- Gate: see "Gate" at the end of this section.
+- AAR inspected in a fresh scratch directory. SHA-256 `78a97fed4227f740acb09321a78a9cbf8b8841fc361697ecca86892e9f7ccfbe`, equal to `ORT_AAR_SHA256` in `scripts/verify.sh`. Contents: manifest `uses-sdk minSdk 26` only; 71 classes, none containing "telemetry"; `jni/arm64-v8a` and `jni/x86_64` each with `libonnxruntime.so` and `libonnxruntime4j_jni.so` (sizes as in HANDOFF-NEXT); `NEEDED` only libc/libm/libdl/liblog (+libonnxruntime for JNI).
+- Native imports: `nm -D --undefined-only` finds no socket, connect, getaddrinfo, send/recv, bind or SSL import. `dlopen`/`dlsym` are present (custom-op/EP loading).
+- No `microsoft.com` or endpoint URL strings in any of the four `.so` files, apart from an LLVM toolchain URL and an ORT docs URL in an error message. Only the "Enable/DisableTelemetryEvents" and "telemetry flush" log strings remain.
+- All `LOAD` segments are 0x4000 aligned.
+- "ORT Build Info" in the committed library says `git-commit-id=fab30a4`. The stock Maven library says `fab30a464`. This matches the docs' claim that the stock AAR names the same commit.
+- Stock vs minimal class counts are 84 vs 71, as HANDOFF-NEXT states.
+- Linked components appear in the strings (protobuf, absl, onnx::, cpuinfo, KleidiAI `kai_` on arm64 only), which matches THIRD_PARTY_NOTICES §6. RE2 shows no strings; listing it is over-inclusive and harmless.
+- `THIRD_PARTY_NOTICES.md` and its asset copy are identical (`cmp`).
+- RD-3 reproduction (above).
+
+### By reading only
+RD-1, RD-2, RD-7, RD-8, RD-9; the operator-config analysis below.
+
+### Checked and found fine
+- Standing constraints in the diff: no permission or component added (the manifest only loses the now-pointless removals); `ai.onnxruntime` is named only in `OrtInference.kt` (strict-equality check, cannot pass vacuously); new UI strings are in `strings_ocr.xml`.
+- New verify.sh checks can fail: AAR SHA pin; Maven-coordinate grep; the dex telemetry check (guarded by `ort_classes > 0`, and dexdump failure is handled); the endpoint check (a stock `.so` would fail it); `main_refs` guards; `VERIFY_APKS_ONLY` never prints VERIFY OK.
+- build-onnxruntime.sh provenance:
+  - The default remote is the official repository. The fork fallback is stated honestly in the script header, HANDOFF-NEXT "Provenance caveat" and the R1 note. The full hash is checked after checkout.
+  - The notices name the official URL and commit, which pins the same content. They do not mention the fork; acceptable, since the content is identical by hash.
+  - Flags, NDK 28.0.13004108, API 26 and the operator config path match HANDOFF-NEXT and the notices.
+- Operator config vs models: the config is the converter's output for the whole optimised graph, and kernel selection does not depend on input width or batch. Dynamic widths and batch sizes use the same ops and types (float; int64 for Shape/Slice/Concat). `--target_platform arm` avoids x86-only NCHWc nodes, so one `.ort` pair serves both ABIs. Residual risk: arm64-specific kernel paths, which have never run (RD-1).
+- `OrtInference.kt`/`OrtPaddleModels`:
+  - The input tensor and result are closed per call; the first session is closed if the second fails to load; `close()` closes both sessions; the environment singleton is kept.
+  - Threads: min(4, cores), inter-op 1, sequential.
+  - ORT copies the mapped model bytes by default, so the mapping is not needed afterwards.
+- D1 consistency: both entry paths (home and reader) go through `extract(doc, range, kind)` → `reader.ocr(doc, page, kind)` with the ViewModel's engine. The engine is kept across PDFs, and reset to Enhanced on a new process (PD-8 reversed, no worse).
+- R2 labels: "Try the Standard/Enhanced engine" names the engine not used; tests assert the exact strings and the "no library names on screen" rule.
+- `shippedModelsAreOrtFormat` checks the extension and the "ORTM" flatbuffer identifier, as its name says.
+
+### Not checked
+- Anything on a device or emulator: native load of the minimal libraries, `AssetManager.openFd` mapping of `.ort`, `OcrOnDeviceTest`, speed and memory, and the Java API calls against the minimal native library. Host tests use the full desktop runtime.
+- APK-level 16 KB zip alignment (RD-5).
+- The upstream `build-android.gradle` (RD-7).
+- Running build-onnxruntime.sh (not allowed; needs network).
+
+### Gate
+`./scripts/verify.sh` at 18dcb3b (ANDROID_HOME=/root/Android/Sdk, JDK 21): `BUILD SUCCESSFUL in 6m 57s`, ends `VERIFY OK`, exit 0.
+
+### After the review (RD round, scripts)
+
+2026-11-29. Closed RD-3 to RD-8 (scripts and wording); RD-1, RD-2 and RD-9 are left to others. The AAR, the `.ort` models and their pins are unchanged.
+
+- **Closed: RD-3.** verify.sh no longer pipes into `grep -q`: the ABI check (`bad_abi_entries`) and the stored-model check (`zip_entry_stored`) capture first and read a here-string. A comment lists every remaining pipe and why it is safe (sed, sort, grep -v, grep -c, sha256sum and cut read all their input).
+- **Closed: RD-4.** Every `lib/*/*.so` in each APK is scanned with `strings -a` and `strings -a -e l` (16-bit LE). A `strings` failure fails the check (status 2, never "0 matches").
+- **Closed: RD-5.** Every `.so` must have all `LOAD` segments aligned to at least 0x4000 (`readelf -lW`, now a required tool). Each APK must pass `zipalign -c -P 16 -v 4` (build-tools 36.0.0), or verify prints `SKIPPED` if zipalign is missing.
+- Each new or changed check is shown to fail. A self-test at the start of every run (`VERIFY_SELFTEST=1` runs only that) checks these cases. The negative cases must be rejected: a bad ABI followed by 20,000 good entries, a deflated `.ort`, a missing entry, the endpoint in 7-bit form and in 16-bit LE form only, a failing `strings`, a 4 KB ELF (`/bin/true`), a non-ELF, and an unaligned stored `.so`. The good cases must pass: the committed library and a zipaligned copy. Each check was also broken on purpose in a scratch copy, which the self-test then rejected: without `-e l`, and with a 4 KB threshold. In `VERIFY_APKS_ONLY=1` runs on tampered copies of a real APK (scratch only), verify rejected all three: an added 4 KB `.so`, a `.so` with the endpoint in UTF-16LE, and unaligned zip entries. The old line-203 pattern missed 3 of 3 times on the 20,000-line case.
+- **Closed: RD-6.** The script no longer claims fixed timestamps for the committed AAR. Its header and HANDOFF-NEXT now say that AAR predates deterministic packaging and cannot be reproduced bit for bit, only its contents. The `aar` step now re-packs the AAR: entries sorted, fixed permissions, every date `SOURCE_DATE_EPOCH`. Run on its own on the committed AAR twice, the re-pack code gave identical bytes and the same contents. A new offline `contents` step compares a rebuild with the committed AAR. It diffs per-entry SHA-256s, including each class in `classes.jar`, and was shown to fail on a one-byte change.
+- **Closed: RD-7, as far as reading allows.** The mechanism, as read in the R1a source tree at `fab30a46`: `java/build-android.gradle` adds the telemetry Java sources, the telemetry manifest (with INTERNET and the provider) and the proguard rules only when `-DtelemetryJavaSrcDir`/`-DtelemetryResourceDir` are given. Upstream's `build_aar_package.py` omits them under `--no_telemetry`, and `step_aar` never passes them. The header says so and names the lines. Still open: that the script as committed reproduces the AAR (it has not been re-run since its edits). The caller's `JAVA_HOME` is now kept, with a warning if it is not JDK 17. The timing figure now cites the R1a logs.
+- **Closed: RD-8.** The KDoc in `PdfPageRenderer.kt` and the HANDOFF-NEXT heading no longer say "experimental".
+- Gate at e65c248 (this note is the only later change): `./scripts/verify.sh` (ANDROID_HOME=/root/Android/Sdk, JDK 21) passed the self-test, then `BUILD SUCCESSFUL in 9m 29s`. All 16 `.so` per APK are clean and 0x4000-aligned, and `zipalign -c -P 16` passed for the debug and the release APK. It ends `VERIFY OK`, exit 0.
+
+### After the review (reading order)
+
+2026-11-29. Two findings of "Review (Enhanced OCR engine, branch ocr-paddle)" above, both in `engine/ocr/paddle/ReadingOrder.kt`; nothing else in recognition, filtering, marks or the wire changed.
+
+- **Closed: PD-6, the heading part.** `paragraphStarts` also breaks between two rows of one column when the taller is at least `HEADING_HEIGHT_RATIO` = 1.3 times the shorter *and* 1.3 times the page's median row height (on a page of fewer than 3 rows, the shorter row stands in for the median), heading above body and body above heading alike. A row's height is the median of its boxes' heights. Measured with the real models on the four synthetic pages: same-paragraph rows are 0.81 to 1.20 times the page median, and two neighbouring rows differ by up to 1.34 times (twocol, symbols), so a neighbour ratio alone would have split those paragraphs; the median condition keeps a short row from splitting its paragraph. Box height grows more slowly than font size: the 16 pt bold heading over 11 pt text on paras-300 measures only 1.19 times the median and is still found by its gap, so the height rule catches big headings only (about 1.5 times the body size and up). The review's example (a 60 px heading 20 px above 40 px body lines) now breaks. On all four fixture pages the rows and every paragraph break are unchanged (compared row by row before and after). The indentation part of PD-6 stays open.
+- **Closed: PD-7.** The XY-cut runs on an explicit stack in the same depth-first order (same blocks as before wherever the old limit was not reached) and has no depth limit; a cut always leaves boxes on both sides, so it ends. Its cost is bounded by `MAX_CUT_WORK` = 500,000 boxes examined (about ten times a real dense page); once spent, every region not yet cut becomes one block (rows top to bottom, boxes left to right) in the order reached, so every box appears exactly once. Tests: 50 evenly spaced full-width rows above two columns now read column by column; staircases of 4,000 boxes (`MAX_BOXES`) come out as a permutation of the input, deterministically, in 0.2 to 0.4 s on the host.
+- Gate at 7871d21 (this line is the only later change): `./scripts/verify.sh` (ANDROID_HOME=/root/Android/Sdk, JDK 21) ends `VERIFY OK`, exit 0; 1,147 unit tests, 0 failures, 7 skipped. CER unchanged: paras 0.0000, symbols 0.0008, twocol 0.0116.
+
+## Review (fix round A1/A2/B/C/D, branch ocr-paddle)
+
+2026-11-29. Independent review of `b3d1ac3..99f215c` (C a786f01..a70ca76, B 66959e7..319fb8b, A1 7f13d58..b7c73b1, A2 9ce6935..1ba55ac, D 7365839..32da291). Findings already open above (PD-*, RD-1, RD-2, RD-9) are not repeated. No device or emulator was available. The temporary tests named below were run with `./gradlew :app:testDebugUnitTest --tests ...` and then deleted; none is committed. The full `verify.sh` was not re-run: it passed on 99f215c.
+
+### Findings
+
+**FR-1 (High): an OCR reply with candidates can exceed the Binder limit, and then the reply is lost.** `app/src/main/java/app/venkat/offkit/engine/remote/EngineWire.kt:569-600` (`encodeMarks`, `encodeChars`), `EngineServer.kt:194-198`.
+`IEngineCallback` is `oneway`. A oneway transaction gets at most about half of the receiving process's 1 MB Binder buffer. Candidates travel as UTF-16 strings, and each probability is a full `Float.toString` (about 10 chars). Every character of a doubtful word is sent, not only the uncertain ones. The full view repeats the filtered view's marks and candidates under `full:`. Parcel sizes measured with Robolectric `Parcel.writeBundle(EngineWire.encodeOcr(...))`:
+- Literal caps (2000 marks × 64 chars × 3 alternatives in both views, plus 3000 anchors of 64 letters): 27.2 MB.
+- 3000 anchors of 64 letters alone: 408 KB.
+- A plausible hard page (600 doubtful words of 7 letters, 4 of them uncertain with 3 alternatives, in both views, plus 300 anchors): 636 KB. With 1200 such words: 1.27 MB.
+- 2000 marks without candidates in both views: 128 KB.
+
+So the caps are not safe. A noisy or handwritten page, which is the case A2 is meant for, can pass the limit. If it does, `callback.result` throws (TransactionTooLargeException, or DeadObjectException for an async failure). The server catches it as "client gone" and the UI gets no reply. It then waits out `ocrTotalMs` (180 s), and the page or the run fails. The brief's rule is that the new keys must never fail a reply.
+How confirmed: ran a temporary test (sizes above). The on-device failure path is by reading.
+Fix: put a byte budget (say 200 KB) on the whole OCR reply. Drop candidates first, then anchors, then marks. Send alternatives only for characters below the doubtful threshold (only those can be used, rule d), as a compact probability (for example a percent byte). Do not resend the full view's candidates when they equal the filtered view's. Or move candidates and anchors into the output file.
+
+**FR-2 (Medium): a correction can put a capital letter inside a lower-case word.** `app/src/main/java/app/venkat/offkit/feature/ocr/OcrCorrector.kt:123-133`.
+The anchor match ignores case, but the corrected word takes the alternative "as the model gave it". Take the reading `vlasker` with `a` at 0.4 and alternatives `O` 0.3 and `o` 0.2, and the anchor `vlosker`. The text becomes `The vlOsker ran.`, and that is what Copy, Share and Word export give. o/O, c/C, s/S, v/V, w/W, x/X and z/Z look almost the same at text sizes, so a recogniser often ranks the other case as the top alternative.
+How confirmed: ran a temporary test (`vlasker` → `vlOsker`).
+Fix: when the alternative's case does not fit its neighbours, take the anchor's letter in the reading's case pattern (lower, Title or UPPER). Or prefer an alternative that matches the reading's case when both cases reach the same anchor.
+
+**FR-3 (Medium): a correct reading can be changed to a different word on weak evidence.** `OcrCorrector.kt:107-136` (rules b to e).
+Rule b only asks whether the reading is itself an anchor somewhere in the run. Nothing weighs the alternative's probability against the reading's. Two cases change text that was read correctly:
+- `glarp` read with `a` at 0.49 and alternative `e` at 0.021 (just over the floor), with `glerp` an anchor: corrected to `glerp`.
+- A clearly read hyphenation fragment (`ment` from `docu-`/`ment`) is a letters-only anchor of 4+ letters. With it, a real word `mend` read with `d` at 0.45 and alternative `t` becomes `ment`.
+
+In real text, pairs one letter apart, such as then/than, form/from/farm, shall/shell and lead/load, are common. In a short run (the reader's one-page run), the right word often appears only once and so is never an anchor. The change is shown (solid underline, list), but the exported text is wrong.
+How confirmed: ran a temporary test (both cases corrected as described).
+Fix: require the alternative to be close to the reading, for example alternative probability ≥ 0.5 × the character's own probability. Exclude anchors that start a line right after a line ending in `-`. Consider requiring the anchor at least twice in the run, or at least one confident copy for a one-page run only when the alternative is the model's top alternative.
+
+**FR-4 (Low): a load or crash failure after earlier pages succeeded still stops the run, drops those pages, and switches the saved choice to Standard.** `app/src/main/java/app/venkat/offkit/feature/ocr/OcrViewModel.kt:261-263, 332-335`.
+`EngineCrashed` counts as "Enhanced cannot run" (`OcrFallback.kt:27`). This is also true when Enhanced has just read 29 pages and the 30th kills `:engine`, for example a memory peak on one page or a kill by the system in the foreground. The 29 recognised pages are discarded (as before B), and the choice is now saved as Standard for the next run. A transient ORT allocation failure during session creation is wrapped as `OcrEngineLoadException` too (`PaddleRecognizer.kt:55-58`), so it also flips the choice.
+How confirmed: by reading.
+Fix: offer Standard and flip the choice only when no Enhanced page succeeded in this run. After a later failure, finish as `Done` with the pages read so far and `textLeftOut`.
+
+**FR-5 (Low): the classification differs between the in-process and the wire path, and matches some non-engine failures.** `app/src/main/java/app/venkat/offkit/feature/ocr/OcrFallback.kt:42-56`.
+In-process, `is UnsupportedOperationException` also matches `ReadOnlyBufferException`, and `is LinkageError` matches VerifyError, AbstractMethodError and so on. Across the wire, only five exact class names match. So the same failure is classified differently depending on where the engine runs. Also, the MuPDF render runs inside the same `OcrPageOp` for an Enhanced run. A render-side `UnsatisfiedLinkError`, `NoClassDefFoundError` or `UnsupportedOperationException` (`OcrPageOp.run` → `classifyFailure` → `Io(t)`) is then blamed on Enhanced. Standard would fail the same way, so the user is sent there for nothing. There is no loop, because a Standard failure is never "cannot run".
+How confirmed: by reading.
+Fix: classify on `OcrEngineLoadException` only, which `PaddleRecognizer.init` already raises for every load failure, plus `EngineCrashed`, and drop the generic class-name list. Or tag the error at the recogniser boundary.
+
+**FR-6 (Low): the zip-alignment self-test passes even without `-P 16`.** `scripts/verify.sh:165`.
+The negative test zip has `assets/s.ort` and `a.txt` stored without 4-byte alignment. `zipalign -c -v 4 t.zip` (no `-P 16`) already rejects it, so if the real check lost `-P 16`, the self-test would still say "ok". The 16 KB property is not shown to be tested. A zip first aligned with `zipalign -f 4` passes `-c -v 4` and fails only `-c -P 16 -v 4` (`libx.so (BAD - 348)`).
+How confirmed: ran zipalign 36.0.0 on the self-test's zip in a scratch directory.
+Fix: use the `zipalign -f 4` copy as the negative case, and assert that it passes `-c 4` and fails `-c -P 16 4`. A smaller point: the 4 KB ELF negative case uses this machine's `/bin/true`. On a host built with 16 KB or 64 KB pages, that case would fail as WRONG. It is never vacuous, but it is not portable.
+
+**FR-7 (Low): the heading-height rule can split paragraphs whose median row has no descenders.** `app/src/main/java/app/venkat/offkit/engine/ocr/paddle/ReadingOrder.kt:154-155`.
+DB unclipping grows a box in proportion to its height, so ink-height ratios survive. Take a page whose median row is caps or digits only (forms, tables, ALL-CAPS legal text, cap height about 0.7 em). A row with descenders, brackets or `/|` (about 0.95 em) is then about 1.36 times taller, which is over both 1.3 thresholds, so a break appears before and after it. Mixed-case prose is protected by the median condition, and an x-height-only row never triggers. With fewer than 3 rows, the shorter row stands in for the median, so a two-line wrap whose second line is x-height only ("sauce.") can split.
+How confirmed: by reading. A synthetic temporary test was inconclusive: the rows did not touch, so the XY-cut separated them before `paragraphStarts` ran.
+Fix: measure on a caps or table fixture, and raise the ratio, or require the taller row to also be at least 1.3 times the median of all rows of its block over a minimum count.
+
+**FR-8 (Low): small UI and documentation mismatches.**
+- `app/src/main/java/app/venkat/offkit/feature/ocr/OcrModel.kt:46` `hasMarks` counts marks beyond the preview cap (`PREVIEW_PAGE_CHARS`). A long page whose only doubtful words are past the preview shows "Words with a dotted underline may be misread" with nothing underlined.
+- A word's confidence is the lowest probability of any character, punctuation included (`PaddlePipeline.addWords`). So `quindle,` with an uncertain comma is marked doubtful. HANDOFF-NEXT says "a word with a letter or digit below 50".
+- HANDOFF-NEXT quotes the note as "Underlined words may be misread", but the string is "Words with a dotted underline…".
+- The corrector runs on the main thread (`viewModelScope`, `extract`). Up to 5 M chars in two views are copied once per corrected page. Probably tens of ms, not measured.
+
+How confirmed: by reading.
+Fix: count only marks within the shown prefix. Base doubtfulness on letters and digits only, or reword the docs. Align the quoted string.
+
+### Checked and fine
+- Corrector guards: rules a to f hold as written. Lower-casing uses `Locale.ROOT` everywhere (engine `anchorWords`, `anchorSet`, ViewModel, corrector), so a Turkish default locale changes nothing. `lowercase()` changing length (`İ` → `i̇`) affects only the lookup key: the output keeps the reading's length (the `check` cannot fire, because alternatives must have the same unit length). Surrogate pairs: characters and alternatives are compared by unit length, and the characters must spell the word exactly. Combining marks are not `isLetter`, so such words are never corrected or anchors. Words with attached punctuation are neither corrected nor anchors (less recall, never wrong text). A reading that is an anchor on a later page is left alone (anchors are a run-wide set). Doubtful status is per word, so both views get the same correction. Idempotent: CORRECTED marks are not looked at again.
+- Mark offsets: `cleanMarked` maps offsets through CR LF folding, dropped characters and the cut, and drops marks that straddle the cut, become empty or overlap. `clipMarks` at the total cap and the preview cap drops straddling marks. Correction keeps the length, so no offset moves. The result screen uses marks clipped to the shown text and checks the layout's text before drawing.
+- Wire parsing with hostile content: wrong lengths, kinds, ranges, overlaps, NaN or out-of-range probabilities, wrong field counts, null entries, separators and wrong-type keys all drop the mark, candidate or anchor without failing the reply. U+001E/U+001F cannot appear in cleaned text (`isAllowed`), and CTC characters containing them make the word's candidates empty (`wireSafe`). Memory in the UI is bounded: anchors are at most those of the pages read, and the text is capped at 5 M chars.
+- Fallback: no trap. Standard stays selected but Enhanced can be picked again on the ready screen. "Try the Standard engine" requires `Failed.offerStandard` and an open document. `run` is guarded by `generation`, so a cancelled or superseded run cannot flip the choice. A Standard failure never offers anything. Cancelled, EngineUnavailable, TimedOut and OOM are not "cannot run". Saved state holds only `ocr_engine` = the enum name. An unknown saved name falls back to Enhanced.
+- Reading order: a temporary fuzz test with 3000 random layouts of 1 to 60 boxes (zero-size, duplicate, large overlapping and skewed boxes) found every box exactly once and the same output on repeated calls. `paragraphStarts` ran on every block without error. Reading the code shows that a cut in a coverage gap always leaves boxes on both sides. Cost is bounded by `MAX_CUT_WORK` plus O(n²) `rows()` at n ≤ 4000.
+- Standing constraints in the diff: no manifest, Gradle or dependency change; `ai.onnxruntime` is imported only in `OrtInference.kt`; no `Log.`/`println`/`printStackTrace` added; no recognised text written anywhere except the existing per-request output file; new UI text is in `strings_ocr.xml`. `createSavedStateHandle` comes from the lifecycle library already present.
+- verify.sh: the ABI, stored-entry, endpoint (7-bit and 16-bit LE, `strings` failure) and ELF-alignment self-test cases each isolate their property (apart from FR-6). The real `.so` loop fails on a listed but missing file.
+
+### Not checked
+- Anything on a device: real Binder behaviour for FR-1 (which exception, and how the client classifies the timeout), TalkBack output, the rendering of underlines with wrapping, RTL or mixed-direction text (the model is English-only), and selection behaviour over `MarkedText`.
+- Whether the new tests assert exactly what their names claim was checked only from the names, plus `OcrCorrectorTest`'s first case. Not covered by any test: FR-1 sizes; corrections with an alternative of the other case; the corrector together with the total cap (`clipMarks` on the last page); `hasMarks` past the preview; classification of a render-side LinkageError on an Enhanced run.
+- `build-onnxruntime.sh` edits (not re-run; needs network).
+- PaddleOCR box heights on real caps, table or superscript pages for FR-7 (no fixture).
+- A full `./scripts/verify.sh` run (it passed on 99f215c, per the brief).
+
+### After the review (fix round, E2)
+
+2026-11-29, branch `worktree-agent-abab80b484eef4f6b` on `ocr-paddle` 5aeeb1f. Closes FR-4, FR-5 and FR-6. FR-1, FR-2, FR-3 and FR-8 are another task's; FR-7 stays open. No device or emulator was available.
+
+- **FR-4: closed.** `OcrViewModel.extract` remembers whether an Enhanced page of the run was recognised. A "cannot run" failure (below) after one ends the run as `Done` with the pages read so far: the failing page counts as not read (`failedPages`), and `textLeftOut` is set when pages of the range were not reached. No offer, and the saved choice stays Enhanced. The offer and the switch to Standard apply only when Enhanced fails before any of its pages succeeded (a text-layer page does not count). Standard runs are unchanged (an engine death still stops them). ONNX Runtime has no error code for an allocation failure (`ORT_FAIL` or `ORT_RUNTIME_EXCEPTION` carry it beside other failures), so `OrtInference.kt` matches the messages of the bundled 1.32.0 libraries ("Failed to allocate memory…", "Memory allocation failed", "Allocation failed", `bad_alloc`, the binding's "Not enough memory" and "Out of memory…"). It throws such a failure as an `OutOfMemoryError` (`PdfError.OutOfMemory`) and any other `OrtException` from session creation as `OcrEngineLoadException`. `PaddleRecognizer.init` now wraps only `IOException` (model or dictionary not readable), `LinkageError` and an invalid dictionary. Other exceptions stay ordinary per-page `Io`. Tests: `OcrViewModelTest.enhancedFailureAfterAReadPageKeepsThePagesAndTheChoice`, `aTextLayerPageDoesNotCountAsAnEnhancedPageRead`, `PaddleLoadFailureTest` (host ORT: unparsable model, unreadable file, unlinked runtime, OOM passed through, allocation messages).
+- **FR-5: closed.** `enhancedCannotRun` decides on `Io` whose cause *is* an `OcrEngineLoadException`, `NotImplemented` and `EngineCrashed`. Class names are no longer matched, and causes are no longer walked. `EngineWire` sends `ioKind=engineLoad` for such an `Io` and rebuilds an `OcrEngineLoadException`. A reply without the key, or with an unknown value, decodes to a plain `IOException` and is never a fallback case. `OcrPageOp` with no recogniser for the kind now answers `Io(OcrEngineLoadException)` instead of `UnsupportedOperationException`, as does `FakePdfEngine.ocrUnsupported`. A render-side `LinkageError` or any `UnsupportedOperationException` is now an ordinary page failure. Tests: `OcrFallbackTest` (the same throwables through `classifyRenderFailure` in process and through `EngineWire`, with the same answer both ways; render-side linkage errors, `ReadOnlyBufferException`, a spoofed class-name message, missing and unknown kind), `RemoteEngineTest.ocrEngineKindReachesTheEngineProcess` (the signal survives the real server and client), and the `OcrViewModelTest` fallback lists.
+- **FR-6: closed.** The APK check and the self-test share `zip_aligned_16k`. The negative zip stores `libx.so` at byte 4096 (padding in the extra field). The self-test asserts that this zip passes `zipalign -c 4` and `-c -p 4` and fails `-c -P 16 4` and the real check. A 2-byte-offset and a 16 KB-offset case are added. `/bin/true` is replaced by ELFs built byte by byte (LOAD alignment 4 KB and 8 KB rejected, 16 KB and 64 KB accepted). Mutation runs on scratch copies of the script with `VERIFY_SELFTEST=1`: with `-P 16` dropped from `zip_aligned_16k`, `WRONG: 4 KB .so: the real check -> pass`, exit 1. With `-P 16` weakened to `-p`, the same, exit 1. With the ELF threshold lowered to `0x1000`, `WRONG` for the 4 KB and 8 KB ELFs, exit 1.
+- Not checked: anything on a device, including a real ORT allocation failure (only its messages, from the libraries' strings) and a real `:engine` death mid-run.
+
+### After the review (fix round, E1)
+
+- **FR-1 closed.** `OcrLimits.MAX_REPLY_BYTES` = 256 KB for the whole OCR reply bundle, measured with the real `Parcel` (`EngineWire.parcelSize`) in `encodeOcr`. Over it, anchors are truncated (a prefix is kept), then all candidates are dropped, then the full view's marks, then all marks; units and `truncated` always arrive. The texts are not in the reply (they are in the output file), so the text cap cannot push it over; the bare reply is about 140 bytes. Candidates are now sent only for characters below the doubtful threshold that have a usable alternative (`OcrCandidate` with its offset; whole percents; key `markCands`, `markChars` retired), only for words the corrector would look at, and once for both views (`full:markCandsSame`). `OcrReplyBudgetTest`: 600 hard words in both views plus 300 anchors 145 KB, nothing dropped (was 636 KB); 1,200 words 75 KB, anchors and candidates dropped (was 1.27 MB); 3,000 anchors of 64 letters 255 KB, prefix kept (was 408 KB); everything at the caps 125 KB (was 27.2 MB); the dropping order and the small-page case are tested. Still open: at 1,200 hard words all candidates go at once; a per-mark partial drop or a denser encoding would keep some.
+- **FR-2 closed.** The replacing letter takes the case of the character it replaces (`OcrCorrector.inCaseOf`): `vlasker` + `O` + anchor `vlosker` gives `vlosker`. Tests for lower, Title and ALL-CAPS words.
+- **FR-3 closed (both cases).** Rule d2: alternative >= `MIN_ALTERNATIVE_RATIO` = 0.15 x the reading's character (the engine also applies it when choosing what to send): `glarp` 0.49 / 0.021 is left alone, 0.40 / 0.30 is corrected. The first word of a line after a line ending in `-`, U+2010 or U+00AD is never an anchor (also across a paragraph or column break), so `mend` is no longer turned into `ment`. The suggestion to require two copies of an anchor was not taken. No-harm run after E1: 86, 204 and 3 anchors on the three pages, 3 doubtful words, 0 corrections, no CER change.
+- **FR-8 closed.** The marks note needs a doubtful mark inside the shown preview (`OcrText.hasMarks`). A word's confidence counts letters and digits only (decision recorded in HANDOFF-NEXT). Kept lines are unchanged; the doubtful share on the three fixture pages is 3 of 1551 (0.19 %). HANDOFF-NEXT now quotes the note's wording correctly. The corrector runs on `Dispatchers.Default` via `withContext` in `OcrViewModel.extract`.
+- Not checked: anything on a device (real Binder limits, TalkBack, rendering).
+
+### After the device test (F2, reading order)
+
+2026-11-29, worktree branch on `ocr-paddle` 31c3141. Fixes two reading-order defects measured on the owner's 6-page scan of certificates (printed forms with handwritten fill-ins). Only `ReadingOrder.kt`, `PaddleUnitTest` and the docs changed. No device or emulator was available.
+
+- **Fill-in lines read in the wrong order: fixed.** `rows()` compared each box with the row's first box, with a tolerance of half the smaller height. A handwritten word written above the baseline started its own row, and the printed lead-in on its line came after it. On one page the lead-in's centre was 68 px below the first handwritten box's, against a tolerance of 46.5 px. Now a box joins the row whose reference box it overlaps by more than half the smaller height (`ROW_OVERLAP` = 0.5). The reference box is the row's member of median height, not the first box and not the union of the boxes, which could grow or chain. The larger height may be at most `ROW_HEIGHT_RATIO` = 2 times the smaller; otherwise the prototype's centre rule applies. Without that limit, on one page a 63 px logo caption joined a 149 px title 850 px away. Skew is corrected with the block's median slope of its line-like boxes. The slope of a single box was not enough: a short handwritten box's angle, carried 2,400 px across the page, kept the lead-in out of its row.
+- **Heading rule splitting sentences: fixed (FR-7 family).** A row of one box needs `LONE_BOX_HEADING_RATIO` = 1.5 instead of 1.3, because one box's height is not a median. On the scan, a full-width printed line holding a superscript and a handwritten word was 1.36 times its neighbour and broke a sentence. A lone box less than half as wide as the other row and off its centre (`LONE_BOX_WIDTH`, `HEADING_CENTRE_TOLERANCE`) never counts as a heading. **FR-7:** partly addressed. A one-box row with descenders over caps-only rows (about 1.36) no longer breaks. A row of several boxes is still judged by its median at 1.3, as before.
+- **Tests (synthetic geometry only):** a fill-in line with a 60 px word 27 px above a 40 px lead-in, and a fill-in line of five raised handwritten boxes, each read as one row with the lead-in first; consecutive lines at leading 1.0, 1.2 and 1.5 stay separate; 20 rows x 6 boxes at +-2 degrees keep their 20 rows; a large initial and a stamp spanning two lines do not merge them; a small box beside a box 2.5 times taller keeps its own row; lone tall boxes (wide at 1.4x, narrow at 1.6x) cause no break; a wide 1.5x heading, a three-box 1.4x heading and a centred narrow 1.6x heading still break; 2,000 random layouts give every box exactly once, deterministically. Existing heading tests are unchanged and pass.
+- **Fixtures:** the recorded page, paras-300, twocol-300 and symbols-300 have the same rows, row order and paragraph breaks as before (compared row by row with the real models). Text and CER bounds are unchanged.
+- **Private scan (temporary test, deleted; nothing from it is in the repository):**
+  - Page 1: rows unchanged. 2 breaks removed, between a logo and its tagline and between a signature scribble and the line under it (neutral).
+  - Page 2: 2 rows regrouped, now correct. A printed field label and the handwritten value on its line now read left to right, and so does the next fill-in line; before, these two lines were interleaved. 2 breaks removed. One was a break inside a sentence that runs onto a handwritten line (fixed). The other was a break before a centred heading under a logo ribbon (**slightly worse**: the heading box is 1.4 times the page median, under the new 1.5 for one-box rows; the break after it is kept).
+  - Page 3: rows unchanged. 2 breaks inside a three-line logo removed (better).
+  - Page 4: the fill-in line now reads lead-in, handwritten word, closing word in one row (fixed). The next line is unchanged.
+  - Page 5: unchanged.
+  - Page 6: the fill-in line is one row with the lead-in first (fixed). The sentence break before the full-width line with a superscript and a handwritten word is gone (fixed). A short header line lost a gap-based break because the median pitch changed (neutral). A line of the left signature block and a text inside a picture in the middle of the page, at the same height about 1,000 px apart, are now one row (**slightly worse**).
+- **Open: XY-cut across a fill-in gap.** On page 5 the XY-cut makes a vertical cut across a 410 px gap between a printed lead-in and the handwritten word on its line, because both sides are line-like. A safe fix would refuse a vertical cut whose two sides pair up into the same rows: on most rows of the region, boxes on both sides overlap vertically by more than half a height, so the cut splits lines rather than columns. Real two-column pages (twocol-300, `twoColumnsReadColumnByColumn`) also pair across the gutter, so the rule also needs a column-length criterion, for example at least 3 rows on each side, or a wrapped column of more rows. Not implemented in F2.
+
+### After the device test (F1)
+
+The corrector never fired on the case it was built for. A measurement on the owner's real scan (private, not in the repository) showed why: the handwritten word's line scored 63, under the line rule's 80, so it was only in the full view, where words were not marked; and even in a kept line the right letter was only the model's third alternative at the emitting step (0.022 against 0.438), which guard d2 rejected. Scoring whole spellings with the CTC forward algorithm separated the cases well (3.0 nats for the misread word, at least 10.1 for 178 correctly read confident words against their nearest same-length anchor).
+
+What changed:
+- Doubtful marks: in the full view, words of dropped lines are marked by the same rule as kept lines. The filtered view is unchanged; anchors still come from kept lines only.
+- Evidence instead of alternatives: each doubtful letters-only word of 4 to 64 units carries the model's top 5 classes (blank included) for every time step of its span, one byte of log-scaled probability each, the floor 1e-4 for classes not sent (`CtcEvidence`; 10 bytes a step, about 160 bytes for a 7-letter word). It travels in one pool per reply, a word of both views once. E1's `markCands` format and the alternative guards are gone. The reply budget drops anchors, then evidence entry by entry (largest first), then marks.
+- Corrector: for a doubtful word with evidence, each same-length anchor one letter away (case ignored) gives a candidate; it is accepted when ln P(reading) - ln P(candidate) <= `MAX_CTC_GAP` = 5.0 nats and it is the only anchor that qualifies. Guards a, b and f stay; d, d2 and the top-3 requirement are gone.
+- Result screen: when corrections exist only in uncertain lines, the line "Some corrected words are in uncertain text." is shown under the switch.
+
+Numbers: truncation and quantisation moved the gap by at most 0.47 nats on randomised model-like matrices where the full gap was at most 10 (larger, up to 3.7, only where the full gap is far above the threshold); the brief's target was 0.3, so this is noted, not met, on these synthetic shapes. Clean print (three fixture pages): 0 corrections, CER unchanged; the one doubtful word with evidence had no one-letter-different same-length anchor. Private scan (6 pages): 10 doubtful words in the filtered view, 36 in the full view; 2 corrections, both in the full view, both right by the page image: the handwritten first name on page 5 (gap 3.00 on the truncated evidence; 3.00 on the full matrix) and a handwritten word on page 2 (gap 0.90). No wrong correction, and no other doubtful word with evidence had a one-letter-different same-length anchor, so the run gives no gap near the threshold from the wrong side; `MAX_CTC_GAP` stays 5.0 on the earlier measurement (false positives from 10.1 for same-length substitutions).
+
+Not checked: no device run; the private validation ran on the host with the same pipeline, wire encoding (Robolectric `Parcel`) and corrector.

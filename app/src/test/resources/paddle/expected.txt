@@ -1,0 +1,6 @@
+0	0.995841	The quiet harbour opened at seven every morning.
+0	0.990578	Fresh bread and warm tea waited for the early sailors.
+0	0.999487	Nobody remembered who painted the blue door.
+1	0.982535	Chapter two: the lighthouse keeper counted 42 gulls.
+0	0.995392	A small boat drifted past the northern rocks.
+0	0.991083	Tickets cost $5.50 at the wooden kiosk today.

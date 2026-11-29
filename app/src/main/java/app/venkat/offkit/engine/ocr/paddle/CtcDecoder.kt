@@ -1,0 +1,153 @@
+package app.venkat.offkit.engine.ocr.paddle
+
+import app.venkat.offkit.engine.CtcEvidence
+import app.venkat.offkit.engine.ocr.OcrAlternative
+import app.venkat.offkit.engine.ocr.OcrChar
+
+/**
+ * A decoded recognition line: [text], one probability per character of it ([probs]) and, in the
+ * same order, each character with the alternatives the model saw at its step ([chars]). With
+ * per-step data ([steps] > 0): for each time step its [CtcEvidence.CTC_TOP_K] most probable
+ * classes ([topClasses], -1 for an empty slot) and their quantised probabilities ([topQ]).
+ */
+internal class Decoded(
+    val text: String,
+    val probs: FloatArray,
+    val chars: List<OcrChar> = emptyList(),
+    val steps: Int = 0,
+    val topClasses: ShortArray = ShortArray(0),
+    val topQ: ByteArray = ByteArray(0),
+    val labels: List<String> = emptyList(),
+) {
+    /** Mean character probability, 0 when nothing was read. */
+    val score: Double get() = if (probs.isEmpty()) 0.0 else probs.sumOf { it.toDouble() } / probs.size
+}
+
+/**
+ * Greedy CTC decoding of one `T x C` softmax block: argmax per step (first maximum wins), drop
+ * blanks (index 0) and repeats of the previous step's index; each emitted character keeps the
+ * maximum probability of the step that emitted it. Indices at or past [labels].size are ignored
+ * (they still count as the previous index), as in the prototype.
+ *
+ * Per character ([Decoded.chars]): the step that emitted it (the first step of a run of the same
+ * index, [OcrChar.step]) also gives its [ALTERNATIVES] most probable other characters, highest
+ * first (ties: the lower index first), never the blank, the character itself or an index past
+ * [labels].
+ *
+ * Per step ([Decoded.topClasses], [Decoded.topQ]): the [CtcEvidence.CTC_TOP_K] most probable
+ * classes, the blank included (ties: the lower index first), probabilities quantised with
+ * [CtcEvidence.quantise]; a class below [CtcEvidence.CTC_FLOOR] leaves its slot empty.
+ * [evidence] cuts a word's time span out of these (the span is defined in
+ * [PaddlePipeline.addWords]).
+ */
+internal object CtcDecoder {
+    /** Alternatives kept per emitted character. */
+    const val ALTERNATIVES = 3
+
+    /** Recognition labels for [dictionary]: blank, the entries, then a space. */
+    fun labels(dictionary: List<String>): List<String> = listOf("") + dictionary + listOf(" ")
+
+    fun decode(data: FloatArray, offset: Int, steps: Int, classes: Int, labels: List<String>): Decoded {
+        val sb = StringBuilder()
+        var probs = FloatArray(16)
+        val chars = ArrayList<OcrChar>()
+        val k = CtcEvidence.CTC_TOP_K
+        val topC = ShortArray(steps * k)
+        val topQ = ByteArray(steps * k)
+        val tp = FloatArray(k)
+        var n = 0
+        var prev = 0
+        for (t in 0 until steps) {
+            val o = offset + t * classes
+            topK(data, o, classes, topC, t * k, tp)
+            for (j in 0 until k) {
+                val q = if (topC[t * k + j] < 0) -1 else CtcEvidence.quantise(tp[j].toDouble())
+                if (q < 0) topC[t * k + j] = -1 else topQ[t * k + j] = q.toByte()
+            }
+            var best = 0
+            var bestP = data[o]
+            for (c in 1 until classes) if (data[o + c] > bestP) { bestP = data[o + c]; best = c }
+            if (best != 0 && best != prev && best < labels.size) {
+                val s = labels[best]
+                sb.append(s)
+                // A multi-code-unit entry (none in the English list) still counts as one character.
+                if (n == probs.size) probs = probs.copyOf(n * 2)
+                probs[n++] = bestP
+                chars.add(OcrChar(s, bestP, alternatives(data, o, classes, best, labels), t))
+            }
+            prev = best
+        }
+        return Decoded(sb.toString(), probs.copyOf(n), chars, steps, topC, topQ, labels)
+    }
+
+    /** The `p.size` most probable classes of the step at [o] into [cls] from [at] (-1 for none), probabilities into [p]. */
+    private fun topK(data: FloatArray, o: Int, classes: Int, cls: ShortArray, at: Int, p: FloatArray) {
+        val k = p.size
+        var filled = 0
+        for (c in 0 until minOf(classes, Short.MAX_VALUE.toInt())) {
+            val v = data[o + c]
+            if (filled == k && !(v > p[k - 1])) continue
+            var j = if (filled < k) filled++ else k - 1
+            while (j > 0 && v > p[j - 1]) {
+                cls[at + j] = cls[at + j - 1]; p[j] = p[j - 1]; j--
+            }
+            cls[at + j] = c.toShort(); p[j] = v
+        }
+        for (j in filled until k) cls[at + j] = -1
+    }
+
+    /**
+     * The evidence of steps [from] (inclusive) to [until] (exclusive) of [d], or null when the
+     * span is empty or over [CtcEvidence.MAX_STEPS] steps, [d] has no per-step data, or the label
+     * table would exceed [CtcEvidence.MAX_LABELS]. A class past [Decoded.labels], or whose label
+     * is not one UTF-16 unit, becomes an empty slot (so the receiver gives it the floor).
+     */
+    fun evidence(d: Decoded, from: Int, until: Int): CtcEvidence? {
+        val k = CtcEvidence.CTC_TOP_K
+        if (from < 0 || until > d.steps || from >= until || until - from > CtcEvidence.MAX_STEPS) return null
+        if (d.topClasses.size < d.steps * k || d.topQ.size < d.steps * k) return null
+        val table = StringBuilder()
+        val out = ByteArray((until - from) * CtcEvidence.STEP_BYTES)
+        for (t in from until until) {
+            for (j in 0 until k) {
+                val c = d.topClasses[t * k + j].toInt()
+                val o = (t - from) * CtcEvidence.STEP_BYTES + 2 * j
+                val v = when {
+                    c == 0 -> 0
+                    c < 0 || c >= d.labels.size || d.labels[c].length != 1 -> CtcEvidence.EMPTY
+                    else -> {
+                        val ch = d.labels[c][0]
+                        var i = table.indexOf(ch)
+                        if (i < 0) {
+                            if (table.length >= CtcEvidence.MAX_LABELS) return null
+                            table.append(ch)
+                            i = table.length - 1
+                        }
+                        i + 1
+                    }
+                }
+                out[o] = v.toByte()
+                out[o + 1] = if (v == CtcEvidence.EMPTY) CtcEvidence.EMPTY.toByte() else d.topQ[t * k + j]
+            }
+        }
+        return CtcEvidence.of(table.toString(), out)
+    }
+
+    /** The [ALTERNATIVES] most probable labels of the step at [o] other than blank and [best]. */
+    private fun alternatives(data: FloatArray, o: Int, classes: Int, best: Int, labels: List<String>): List<OcrAlternative> {
+        val idx = IntArray(ALTERNATIVES) { -1 }
+        val p = FloatArray(ALTERNATIVES)
+        val last = minOf(classes, labels.size)
+        for (c in 1 until last) {
+            if (c == best) continue
+            val v = data[o + c]
+            if (idx[ALTERNATIVES - 1] >= 0 && v <= p[ALTERNATIVES - 1]) continue
+            var k = ALTERNATIVES - 1
+            while (k > 0 && (idx[k - 1] < 0 || v > p[k - 1])) {
+                idx[k] = idx[k - 1]; p[k] = p[k - 1]; k--
+            }
+            idx[k] = c; p[k] = v
+        }
+        return (0 until ALTERNATIVES).filter { idx[it] >= 0 }.map { OcrAlternative(labels[idx[it]], p[it]) }
+    }
+}

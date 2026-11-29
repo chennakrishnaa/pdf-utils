@@ -5,6 +5,8 @@ import app.venkat.offkit.engine.ops.CompressOp
 import app.venkat.offkit.engine.ops.DecryptCopyOp
 import app.venkat.offkit.engine.ops.ImagesToPdfOp
 import app.venkat.offkit.engine.ops.MergeOp
+import app.venkat.offkit.engine.ops.OcrPageOp
+import app.venkat.offkit.engine.ocr.OcrRecognizer
 import app.venkat.offkit.engine.ops.PageInfoOp
 import app.venkat.offkit.engine.ops.PageTextOp
 import app.venkat.offkit.engine.ops.RenderPageOp
@@ -14,8 +16,23 @@ import java.io.File
  * [PdfEngine] backed by MuPDF. Each operation is implemented by its own op class in
  * [app.venkat.offkit.engine.ops]; this class only adds the common error handling of
  * [guardedRun]. See [PdfEngine] for the threading contract.
+ *
+ * [ocr] supplies the OCR recogniser of each [OcrEngineKind] for [ocrPage]; it is called once per
+ * kind, on the first OCR request of that kind, and its answer kept (in the app `EngineService`
+ * passes [app.venkat.offkit.engine.ocr.ocrRecognizerFor]; tests pass a fake). A provider that
+ * throws is asked again on the next request of that kind (the request answers `Err`). With none
+ * (the default, or a provider returning null) [ocrPage] answers `Err(Io(OcrEngineLoadException))`.
  */
-class MuPdfEngine : PdfEngine, PdfPageRenderer {
+class MuPdfEngine(private val ocr: ((OcrEngineKind) -> OcrRecognizer?)? = null) : PdfEngine, PdfPageRenderer {
+    private val recognizers = HashMap<OcrEngineKind, OcrRecognizer?>()
+
+    private fun recognizerFor(kind: OcrEngineKind): OcrRecognizer? = synchronized(recognizers) {
+        if (kind in recognizers) return recognizers[kind]
+        ocr?.invoke(kind).also { recognizers[kind] = it }
+    }
+
+    private val ocrPageOp = OcrPageOp(::recognizerFor)
+
     private val imagesToPdfOp = ImagesToPdfOp()
     private val compressOp = CompressOp()
     private val mergeOp = MergeOp()
@@ -65,6 +82,9 @@ class MuPdfEngine : PdfEngine, PdfPageRenderer {
 
     override fun pageText(pdf: File, page: Int, out: File, password: String?, job: JobControl): PdfPageText =
         PageTextOp().run(pdf, page, out, job, password)
+
+    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: OcrEngineKind): PdfOcrText =
+        ocrPageOp.run(pdf, page, out, job, password, engine)
 
     override fun decryptCopy(pdf: File, out: File, password: String?, job: JobControl): PdfResult =
         DecryptCopyOp().run(pdf, out, job, password)

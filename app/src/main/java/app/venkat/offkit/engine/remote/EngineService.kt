@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import app.venkat.offkit.engine.MuPdfEngine
+import app.venkat.offkit.engine.ocr.ocrRecognizerFor
 import java.io.File
 
 /**
@@ -41,7 +42,13 @@ class EngineService : Service() {
         /** The process-wide server, created on first bind. */
         @Synchronized
         fun serverFor(service: Service): EngineServer =
-            shared ?: EngineServer({ MuPdfEngine() }, File(service.cacheDir, JOBS_DIR)).also { shared = it }
+            shared ?: run {
+                val app = service.applicationContext
+                // OCR: each recogniser is created (and its native libraries loaded) only on the first
+                // OCR request of its kind, in this process; it lives as long as the process (see
+                // TesseractRecognizer).
+                EngineServer({ MuPdfEngine(ocr = { kind -> ocrRecognizerFor(kind, app) }) }, File(service.cacheDir, JOBS_DIR))
+            }.also { shared = it }
 
         /** Must match `PdfJobs`'s job root (`cacheDir/jobs`). */
         const val JOBS_DIR = "jobs"

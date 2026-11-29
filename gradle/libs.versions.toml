@@ -7,6 +7,8 @@ navigationCompose = "2.10.2"
 lifecycle = "2.11.1"
 coroutines = "1.11.0"
 mupdf = "1.28.5"
+tesseract4android = "4.9.0"
+onnxruntime = "1.32.0"
 junit = "4.13.2"
 robolectric = "4.18.1"
 androidxTestCore = "1.7.0"
@@ -15,6 +17,10 @@ androidxTestExtJunit = "1.3.0"
 
 [libraries]
 mupdf-fitz = { group = "com.artifex.mupdf", name = "fitz", version.ref = "mupdf" }
+tesseract4android = { group = "cz.adaptech.tesseract4android", name = "tesseract4android", version.ref = "tesseract4android" }
+# Desktop build of the same Java API (linux-x64 native library inside): JVM tests only. The app itself
+# uses the minimal from-source build in app/libs/ (scripts/build-onnxruntime.sh), not a Maven AAR.
+onnxruntime-jvm = { group = "com.microsoft.onnxruntime", name = "onnxruntime", version.ref = "onnxruntime" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }

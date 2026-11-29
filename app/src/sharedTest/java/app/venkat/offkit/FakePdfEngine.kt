@@ -13,6 +13,8 @@ import app.venkat.offkit.engine.PdfEstimate
 import app.venkat.offkit.engine.PdfPageInfo
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
+import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.PageText
 import app.venkat.offkit.engine.PageTextFormat
@@ -247,6 +249,80 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
             return PdfPageText.Err(it)
         }
         return asUnlocked { pageText(pdf, page, out, job) }
+    }
+
+    /** Every [ocrPage] call as (pdf, page, out), in order. */
+    val ocrCalls: MutableList<Triple<File, Int, File>> = CopyOnWriteArrayList()
+
+    /** The engine kind of every [ocrPage] call, in the order of [ocrCalls]. */
+    val ocrEngines: MutableList<OcrEngineKind> = CopyOnWriteArrayList()
+
+    /**
+     * Engine kinds whose [ocrPage] fails every page with `Err(Io(OcrEngineLoadException))`, as the
+     * engine does for a recogniser whose model cannot be loaded (default: none).
+     */
+    val ocrUnsupported: MutableSet<OcrEngineKind> = ConcurrentHashMap.newKeySet()
+
+    /** Canned [ocrPage] text per page index; a page without an entry has no text (`Ok(0, 0, false)`). */
+    val ocrTexts: MutableMap<Int, String> = ConcurrentHashMap()
+
+    /** Canned [ocrPage] failure per page index (checked before [ocrTexts]). [readerError] also fails it. */
+    val ocrErrors: MutableMap<Int, PdfError> = ConcurrentHashMap()
+
+    /**
+     * Canned full text ([PdfOcrText.Ok.fullUnits], every word) per page index; a page without an
+     * entry has the same full text as its [ocrTexts] (nothing left out). Should hold the
+     * [ocrTexts] text's words, so it is not the shorter one.
+     */
+    val ocrFullTexts: MutableMap<Int, String> = ConcurrentHashMap()
+
+    /** Canned marks of the filtered text per page index ([PdfOcrText.Ok.marks]); none by default. */
+    val ocrMarks: MutableMap<Int, List<app.venkat.offkit.engine.OcrMark>> = ConcurrentHashMap()
+
+    /** Canned marks of the full text per page index; a page without an entry has [ocrMarks]'s. */
+    val ocrFullMarks: MutableMap<Int, List<app.venkat.offkit.engine.OcrMark>> = ConcurrentHashMap()
+
+    /** Canned anchor words per page index ([PdfOcrText.Ok.anchors]); none by default. */
+    val ocrAnchors: MutableMap<Int, List<String>> = ConcurrentHashMap()
+
+    /** Pages whose [ocrPage] answers `truncated = true` (the text is [ocrTexts] as given). */
+    val ocrTruncated: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Milliseconds [ocrPage] takes per page (default none). While it waits it polls the job every
+     * 10 ms and answers `Err(Cancelled)` once the job is cancelled, as the engine does.
+     */
+    val ocrDelayMs: MutableMap<Int, Long> = ConcurrentHashMap()
+
+    /** Called by [ocrPage] with the page index before it answers (after any delay). */
+    @Volatile
+    var beforeOcr: (Int) -> Unit = {}
+
+    override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: OcrEngineKind): PdfOcrText {
+        fun fail(e: PdfError): PdfOcrText {
+            out.delete()
+            return PdfOcrText.Err(e)
+        }
+        passwordError(password)?.let { return fail(it) }
+        ocrCalls += Triple(pdf, page, out)
+        ocrEngines += engine
+        readerError?.let { return fail(it) }
+        if (job.isCancelled()) return fail(PdfError.Cancelled)
+        if (page !in readerPages.indices) return fail(PdfError.Io(IllegalArgumentException("page $page out of range")))
+        val deadline = System.nanoTime() + (ocrDelayMs[page] ?: 0L) * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            if (job.isCancelled()) return fail(PdfError.Cancelled)
+            Thread.sleep(10)
+        }
+        beforeOcr(page)
+        if (job.isCancelled()) return fail(PdfError.Cancelled)
+        if (engine in ocrUnsupported) return fail(PdfError.Io(app.venkat.offkit.engine.OcrEngineLoadException("${engine.wireName} recogniser unavailable")))
+        ocrErrors[page]?.let { return fail(it) }
+        val text = ocrTexts[page] ?: ""
+        val full = ocrFullTexts[page] ?: text
+        out.writeText(text + full, Charsets.UTF_8)
+        val marks = ocrMarks[page].orEmpty()
+        return PdfOcrText.Ok(text.length, full.length, page in ocrTruncated, marks, ocrFullMarks[page] ?: marks, ocrAnchors[page].orEmpty())
     }
 
     /** Every [decryptCopy] call as (pdf, out), in order. */

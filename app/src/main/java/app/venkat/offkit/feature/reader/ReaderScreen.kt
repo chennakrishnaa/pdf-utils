@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import app.venkat.offkit.ui.components.rememberPdfSaver
 import app.venkat.offkit.core.ReaderCopyHandoff
+import app.venkat.offkit.core.ReaderDocument as OpenReaderDocument
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -232,6 +233,7 @@ fun ReaderScreen(
     onReturnToCaller: () -> Unit = onBack,
     launcherReturns: Int = 0,
     onCompress: (ReaderCopyHandoff) -> Unit = {},
+    onExtractText: (OpenReaderDocument) -> Unit = {},
 ) {
     // Explicit initializer: the default factory caches the first Application process-wide.
     val vm: ReaderViewModel = viewModel {
@@ -349,7 +351,7 @@ fun ReaderScreen(
             onBack = leave,
         )
         is ReaderDocState.Open -> key(openCount) {
-            ReaderDocument(vm, d, onBack = leave, onOpenAnother = pick, onSaveCopy = saveCopy, onCompress = onCompress)
+            ReaderDocument(vm, d, onBack = leave, onOpenAnother = pick, onSaveCopy = saveCopy, onCompress = onCompress, onExtractText = onExtractText)
         }
         is ReaderDocState.Locked -> {
             ReaderFrame(title = stringResource(R.string.tool_read_title), indicator = null, onBack = leave) {}
@@ -543,6 +545,7 @@ private fun ReaderDocument(
     onOpenAnother: () -> Unit,
     onSaveCopy: () -> Unit = {},
     onCompress: (ReaderCopyHandoff) -> Unit = {},
+    onExtractText: (OpenReaderDocument) -> Unit = {},
 ) {
     val savingCopy by vm.actions.savingCopy.collectAsState()
     val listState = rememberLazyListState()
@@ -611,6 +614,8 @@ private fun ReaderDocument(
             saveCopyEnabled = !savingCopy,
             onCompress = { vm.actions.compressSource()?.let(onCompress) },
             compressEnabled = !sharing,
+            // Also for a protected document: the handed-over document carries its password.
+            onExtractText = { vm.actions.extractTextSource()?.let(onExtractText) },
         ),
         onIndicatorClick = { goToOpen = true },
         buttons = {

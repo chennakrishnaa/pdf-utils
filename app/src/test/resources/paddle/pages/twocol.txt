@@ -1,0 +1,124 @@
+Signing, Play can reset a lost upload key, but only
+through a support request. THIRD-PARTY NOTICES
+=================== Offkit is free software, licensed
+under the GNU Affero General Public License, version 3
+the LICENSE file; the app shows the full text under Its
+source code is at
+https://github.com/chennakrishnaa/pdf-utils. The app
+contains the third-party components listed below. Each
+is distributed under its own licence; the full licence texts
+follow at the end of this file. This list was derived from
+the MuPDF 1.28.5 build files the strings and symbols of
+the that ships in the app, and the Gradle
+releaseRuntimeClasspath. 1. PDF ENGINE: MUPDF
+AND THE LIBRARIES COMPILED INTO IT
+------------------------------------------------------- The native
+library and its Java binding come from the Artifex
+package com.artifex.mupdf:fitz:1.28.5. Everything in this
+section is compiled into that one library. It links
+dynamically against the zlib that is part of Android so no
+copy of zlib is shipped in the app. Each entry below
+reads: name version licence copyright. MuPDF its Java
+binding, ICC colour profiles and hyphenation 1.28.5
+AGPL-3.0-or-later Copyright 2004-2026 Artifex
+Software, Inc. jbig2dec 0.20 AGPL-3.0-or-later
+Copyright 2001-2023 Artifex Software, Inc. extract
+bundled with MuPDF 1.28.5 AGPL-3.0-or-later
+Copyright Artifex Software, Inc. MuJS bundled with
+MuPDF 1.28.5 ISC Copyright 2013-2020 Artifex
+Software, Inc. Little CMS Artifex thread-safe 2.19 MIT
+Copyright 2023 Marti Maria Saguer FreeType 2.14.3
+FreeType License Copyright 1996-2026 The FreeType
+Project HarfBuzz 13.0.1 "Old MIT" Copyright 2010-2022
+Google, Inc. and others licence Independent JPEG
+Group libjpeg 10 IJG License Copyright 1991-2026,
+Thomas G. Lane, Guido Vollbeding OpenJPEG 2.5.4
+BSD-2-Clause Copyright 2002-2014, Universite
+catholique de Louvain Belgium, and others licence
+Gumbo HTML parser bundled with MuPDF 1.28.5
+Apache-2.0 Copyright 2010 Google Inc. Brotli 1.2.0 MIT
+Copyright 2009, 2010, 2013-2016 by the Brotli Authors
+cmark-gfm bundled with MuPDF 1.28.5 BSD-2-Clause
+and others Copyright 2014, John MacFarlane; GitHub,
+Inc.; and others licence URW++ base 14 fonts Sans,
+Nimbus Roman, Nimbus Mono PS, Standard Symbols
+PS, bundled with MuPDF 1.28.5 SIL Open Font License
+1.1 Copyright 2016 by Design & Development Adobe
+CMap resources files in bundled with MuPDF 1.28.5
+BSD-3-Clause-style licence of Adobe Systems
+Incorporated Copyright 1990-2015 Adobe Systems
+Incorporated Copyright 1990-2017 Adobe Systems
+Incorporated 17 files carry no copyright header
+Hyphenation patterns from tex-hyphen
+CTAN-2025.06.02 various, one per language, see
+"Hyphenation patterns" below various, see "Hyphenation
+patterns" below This software is based in part on the
+work of the Independent JPEG Group. Not included.
+MuPDF can optionally be built with Tesseract,
+Leptonica, curl, zxing-cpp, zint, freeglut and the Noto,
+Droid, SIL and Source Han fallback fonts. The Android
+build that ships in this app does not compile them in sets
+and and builds Tesseract/Leptonica only on and none of
+their code or font data is present in Hyphenation
+may be used, modified, copied, distributed, and sold,
+both in source and binary form provided that the above
+copyright notice and these terms are retained. The
+name of the author may not be used to endorse or
+promote products derived from this software without
+prior permission. THIS SOFTWARE IS PROVIDES "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES
+ARE DISCLAIMED. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY DAMAGES ARISING
+IN ANY WAY OUT OF THE USE OF THIS SOFTWARE.
+bn pattern version 0.9.0 2016-01-16 This file is available
+under any of the following licences: MIT GNU LGPL
+version 3 or later GNU GPL version 3 or later Copyright
+2016 Santhosh Thottingal ca pattern version 1.11 15
+July 2003 15:08:12 CET LaTeX Project Public License,
+version 1 or later in the .info file: distributed in this app
+under LPPL version 1.3c Copyright December
+1991-January 1995, July 2003 Badenes cop pattern
+version not stated MIT Copyright Claudio Beccari da
+pattern version 2011-01-11 This file is available under
+any of these licences: LaTeX Project Public License,
+version 1.3 or later in the .info file: distributed in this app
+under LPPL version 1.3c MIT Copyright 1994 Frank
+Jensen de-1996 reformed pattern version 2024-02-28
+MIT Copyright 2013-2024 Stephan Hennig, Werner
+Lemberg, Milde, Sander van Geloven, Georg Pfeiffer,
+Gisbert W. Selke, Tobias Wendorf, Keno Wehr
+el-polyton Greek, polytonic pattern version 5.0 This file
+is available under any of the following licences: LaTeX
+Project Public License, no version stated in the .info file:
+distributed in this app under LPPL version 1.3c MIT
+named without a text in the .info file: Copyright
+2008-2011 Dimitrios Filippou en-us American pattern
+version 2005-05-30 unnamed licence notice Copyright
+1990, 2004, 2005 Gerard D.C. Kuiken en-us, licence
+notice, as given in the .info file: Copying and distribution
+of this file, with or without modification, are permitted in
+any medium without royalty provided the copyright
+notice and this notice are preserved. es pattern version
+5.0 2019-09-24 MIT/X11 Copyright 1993, 1997 Javier
+Bezos, 2001-2019 Javier Bezos, CervanTeX et pattern
+version not stated This file is dual-licensed under both
+these licences, at your discretion: MIT LaTeX Project
+Public License, version 1.3 or later in the .info file:
+http://www.latex-project.org/lppl.txt; status: distributed in
+this app under LPPL version 1.3c Copyright 2004-2015
+Enn Saar fi pattern version 2.2 no named licence; the
+licence entry of the .info file reads verbatim: "text:
+Patterns may be freely distributed" Copyright 1986,
+1988, 1989 Kauko Saarinen fr pattern version V2.13
+2016/05/12 MIT Copyright 1994-2002 Daniel Flipo,
+Bernard Gaulle, 2016 Arthur Reutenauer gu pattern
+version 0.9.0 2016-01-16 This file is available under any
+of the following licences: MIT GNU LGPL version 3 or
+later GNU GPL version 3 or later Copyright 2016
+Santhosh Thottingal hi pattern version 0.9.0 2016-01-16
+This file is available under any of the following licences:
+MIT GNU LGPL version 3 or later GNU GPL version 3
+or later Copyright 2016 Santhosh Thottingal hr pattern
+version not stated This file is available under any of
+these licences: LaTeX Project Public License, version 1
+or later in the .info file: distributed in this app under

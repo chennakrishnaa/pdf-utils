@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Home card and screen title -->
+    <string name="tool_ocr_title">Extract text</string>
+    <string name="tool_ocr_desc">Read the text of a PDF, even a scanned one, to copy, save or share</string>
+    <string name="screen_ocr">Extract text</string>
+
+    <!-- Empty and Ready -->
+    <string name="ocr_note">Scanned pages are recognised on this device; nothing is uploaded. Recognition is English only for now.</string>
+    <string name="ocr_opening">Opening the PDF…</string>
+    <plurals name="ocr_pages">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
+    <string name="ocr_section_pages">Pages</string>
+    <string name="ocr_from">From</string>
+    <string name="ocr_to">To</string>
+    <string name="ocr_range_not_a_number">Enter page numbers.</string>
+    <string name="ocr_range_out_of_range">Enter pages from 1 to %d.</string>
+    <string name="ocr_range_from_after_to">The first page must come before the last.</string>
+    <string name="ocr_long_note">Reading many scanned pages can take several minutes. Keep Offkit open until it finishes.</string>
+    <string name="action_extract">Extract text</string>
+    <string name="ocr_section_engine">Recognition engine</string>
+    <string name="ocr_engine_hint">You can run the other engine afterwards and compare.</string>
+    <string name="ocr_engine_standard">Standard</string>
+    <string name="ocr_engine_standard_note">Faster. Good for clean printed pages and tables.</string>
+    <string name="ocr_engine_enhanced">Enhanced</string>
+    <string name="ocr_engine_enhanced_note">Best for scans, faded text and photos of pages.</string>
+
+    <!-- Running -->
+    <string name="ocr_reading">Reading the text</string>
+    <string name="ocr_progress">Page %1$d of %2$d</string>
+
+    <!-- Result -->
+    <plurals name="ocr_result_pages">
+        <item quantity="one">Text from %d page</item>
+        <item quantity="other">Text from %d pages</item>
+    </plurals>
+    <plurals name="ocr_result_failed">
+        <item quantity="one">%d page could not be read</item>
+        <item quantity="other">%d pages could not be read</item>
+    </plurals>
+    <string name="ocr_result_left_out">Some text was left out because it was too long</string>
+    <string name="ocr_result_none">No text was found</string>
+    <!-- The summary line naming the engine that read the pages -->
+    <string name="ocr_result_engine_standard">Read with the Standard engine</string>
+    <string name="ocr_result_engine_enhanced">Read with the Enhanced engine</string>
+    <!-- The result action that reads the same pages again with the engine not used -->
+    <string name="ocr_try_standard_engine">Try the Standard engine</string>
+    <string name="ocr_try_enhanced_engine">Try the Enhanced engine</string>
+    <string name="ocr_result_unclear">No clear text was found. Turn on Show uncertain text to see what was recognised</string>
+    <string name="ocr_show_uncertain">Show uncertain text</string>
+    <string name="ocr_corrections_in_uncertain">Some corrected words are in uncertain text.</string>
+    <string name="ocr_show_uncertain_note">Marks that didn\'t look like text, such as signatures and logos, are hidden unless this is on.</string>
+    <string name="ocr_switch_on">On</string>
+    <string name="ocr_switch_off">Off</string>
+    <string name="ocr_page_heading">Page %d</string>
+    <string name="ocr_marks_note">Words with a dotted underline may be misread. Please check them.</string>
+    <string name="ocr_marked_words">May be misread: %1$s</string>
+    <string name="ocr_corrections_note">Corrected to match the same word read clearly elsewhere in this document (solid underline):</string>
+    <string name="ocr_correction_entry">%1$s → %2$s</string>
+    <plurals name="ocr_corrections_more">
+        <item quantity="one">and %d more</item>
+        <item quantity="other">and %d more</item>
+    </plurals>
+    <string name="ocr_corrected_word">%2$s, first read as %1$s</string>
+    <string name="ocr_corrected_words">Corrected: %1$s</string>
+    <string name="ocr_page_cut">The rest of this page is not shown here, but it is copied, saved and shared.</string>
+    <string name="ocr_copy">Copy</string>
+    <string name="ocr_save_word">Save as Word</string>
+    <string name="ocr_share">Share</string>
+    <string name="ocr_saving">Saving…</string>
+    <string name="ocr_sharing">Preparing…</string>
+    <string name="ocr_another">Extract from another PDF</string>
+    <string name="ocr_discard_title">Discard this text?</string>
+    <string name="ocr_discard_body">It hasn\'t been copied, saved or shared. Your PDF isn\'t affected.</string>
+
+    <!-- Error screen after the Enhanced engine could not run on this device; the button is ocr_try_standard_engine -->
+    <string name="ocr_enhanced_failed_title">The Enhanced engine stopped</string>
+    <string name="ocr_enhanced_failed_body">The Enhanced engine could not read this document on this device. The Standard engine is now selected; it often works where Enhanced does not. You can still choose Enhanced on the previous screen.</string>
+
+    <!-- Messages -->
+    <string name="ocr_copy_too_large">The text is too long to copy. Use Save as Word or Share instead.</string>
+    <string name="ocr_saved">Saved as a Word file</string>
+    <string name="ocr_save_failed">Could not save the Word file.</string>
+    <string name="ocr_share_failed">Could not prepare the text to share.</string>
+</resources>

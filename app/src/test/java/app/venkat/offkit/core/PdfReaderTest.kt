@@ -1,5 +1,6 @@
 package app.venkat.offkit.core
 
+import app.venkat.offkit.engine.OcrEngineKind
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
@@ -18,6 +19,7 @@ import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfEngine
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfPageInfo
+import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
 import app.venkat.offkit.engine.PageText
@@ -498,5 +500,72 @@ class PdfReaderTest {
             const val AUTHORITY = "app.venkat.offkit.sizedtest"
             val opened = java.util.concurrent.atomic.AtomicInteger()
         }
+    }
+
+    @Test
+    fun ocrReturnsTheTextUsesThePasswordAndDeletesTheFile() {
+        val doc = openOk()
+        fake.ocrTexts[1] = "Hello\nworld"
+        fake.ocrTruncated += 2
+        fake.ocrTexts[2] = "cut"
+        assertEquals(ReaderOcr.Ok("Hello\nworld", "Hello\nworld", false), runBlocking { reader.ocr(doc, 1) })
+        assertEquals(ReaderOcr.Ok("", "", false), runBlocking { reader.ocr(doc, 0) })
+        assertEquals(ReaderOcr.Ok("cut", "cut", true), runBlocking { reader.ocr(doc, 2) })
+        // A different full text (low-confidence words left out of the default text).
+        fake.ocrTexts[1] = "Certificate\nSigned"
+        fake.ocrFullTexts[1] = "Certificate\nqj k rr\nSigned"
+        assertEquals(ReaderOcr.Ok("Certificate\nSigned", "Certificate\nqj k rr\nSigned", false), runBlocking { reader.ocr(doc, 1) })
+        fake.ocrFullTexts[0] = "xxv"
+        assertEquals(ReaderOcr.Ok("", "xxv", false), runBlocking { reader.ocr(doc, 0) })
+        val past = runBlocking { reader.ocr(doc, 7) }
+        assertTrue(past is ReaderOcr.Err && past.error is PdfError.Io)
+        fake.ocrErrors[1] = PdfError.OutOfMemory
+        assertEquals(ReaderOcr.Err(PdfError.OutOfMemory), runBlocking { reader.ocr(doc, 1) })
+        assertEquals(listOf(doc.file), doc.dir.listFiles()!!.toList())
+        assertEquals(listOf(null, null, null, null), fake.readerPasswords.takeLast(4))
+    }
+
+    @Test
+    fun ocrReplyThatDisagreesWithItsFileIsIo() {
+        val doc = openOk()
+        for (bytes in listOf("abc".toByteArray(), byteArrayOf(0x61, 0x00, 0x62), byteArrayOf(0xC3.toByte()), "abcde".toByteArray())) {
+            (app as PdfUtilApp).engine = object : PdfEngine by fake, PdfPageRenderer by fake {
+                override fun ocrPage(pdf: File, page: Int, out: File, password: String?, job: JobControl, engine: app.venkat.offkit.engine.OcrEngineKind): PdfOcrText {
+                    out.writeBytes(bytes)
+                    return PdfOcrText.Ok(2, 2, false)
+                }
+            }
+            val r = runBlocking { reader.ocr(doc, 0) }
+            assertTrue(r.toString(), r is ReaderOcr.Err && r.error is PdfError.Io)
+            assertEquals(listOf(doc.file), doc.dir.listFiles()!!.toList())
+        }
+    }
+
+    @Test
+    fun ocrCancelsWithTheCoroutine() {
+        val doc = openOk()
+        fake.ocrDelayMs[0] = 20_000
+        val t0 = System.nanoTime()
+        val r = runBlocking { kotlinx.coroutines.withTimeoutOrNull(300) { reader.ocr(doc, 0) } }
+        assertEquals(null, r)
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 5_000)
+        assertEquals(listOf(doc.file), doc.dir.listFiles()!!.toList())
+    }
+
+    @Test
+    fun ocrPassesTheEngineKind() {
+        val doc = openOk()
+        fake.ocrUnsupported.add(OcrEngineKind.PADDLE) // an Enhanced engine whose models cannot be loaded
+        fake.ocrTexts[0] = "zero"
+        assertEquals(ReaderOcr.Ok("zero", "zero", false), runBlocking { reader.ocr(doc, 0) })
+        val paddle = runBlocking { reader.ocr(doc, 0, OcrEngineKind.PADDLE) }
+        assertTrue("$paddle", paddle is ReaderOcr.Err && paddle.error is PdfError.Io)
+        fake.ocrUnsupported.clear()
+        assertEquals(ReaderOcr.Ok("zero", "zero", false), runBlocking { reader.ocr(doc, 0, OcrEngineKind.PADDLE) })
+        assertEquals(
+            listOf(OcrEngineKind.TESSERACT, OcrEngineKind.PADDLE, OcrEngineKind.PADDLE),
+            fake.ocrEngines,
+        )
+        assertEquals(listOf(doc.file), doc.dir.listFiles()!!.toList())
     }
 }
