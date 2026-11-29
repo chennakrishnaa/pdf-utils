@@ -12,7 +12,7 @@ import java.util.Locale
  * word may be on another page.
  *
  * Inputs per page: the text, its marks (a [OcrMarkKind.DOUBTFUL] mark carries the word's
- * characters with their probabilities and alternatives, [OcrMark.chars]) and, for the whole run,
+ * uncertain characters with their probabilities and alternatives, [OcrMark.candidates]) and, for the whole run,
  * the anchor words the engine sent (`PdfOcrText.Ok.anchors`: letters only, 4+ long, own
  * confidence at least [PaddleConfidenceFilter.ANCHOR_WORD_CONFIDENCE], never doubtful).
  *
@@ -23,13 +23,19 @@ import java.util.Locale
  *   length, so no insertion or deletion) gives a string equal to an anchor, case ignored;
  * - d. that character's own probability is below the doubtful threshold
  *   ([PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE] / 100);
+ * - d2. the alternative's probability is at least
+ *   [PaddleConfidenceFilter.MIN_ALTERNATIVE_RATIO] times that character's own (besides the
+ *   engine's [PaddleConfidenceFilter.ALTERNATIVE_FLOOR]): a clear reading is not overruled by a
+ *   faint alternative;
  * - e. exactly one distinct anchor (case ignored) is reachable that way over all positions and
  *   alternatives;
  * - f. anchors come from the whole run and only from words that were not doubtful (the engine
- *   sends only such words; doubtful words' texts are never anchors here).
+ *   sends only such words, and no word that starts a line after a hyphenated line end).
  *
- * The corrected word keeps the reading's other characters and takes the alternative as the
- * model gave it (the anchor's letter case is not copied). Its mark becomes
+ * The corrected word keeps the reading's other characters; the replacing letter takes the case
+ * of the character it replaces (upper or lower case), whatever case the model gave the
+ * alternative; a replaced character without case (or an alternative whose case change would
+ * change its length) takes the alternative as given. Its mark becomes
  * [OcrMarkKind.CORRECTED] with [OcrMark.original] the first reading. The text keeps its length,
  * so no other mark moves. Words not corrected stay [OcrMarkKind.DOUBTFUL]. Running the corrector
  * on its own output changes nothing.
@@ -109,21 +115,24 @@ object OcrCorrector {
         if (word.length < PaddleConfidenceFilter.MIN_ANCHOR_LENGTH || !PaddleConfidenceFilter.isLettersOnly(word)) return null
         // b. the reading itself is confirmed elsewhere: leave it.
         if (word.lowercase(Locale.ROOT) in anchors) return null
-        val cs = mark.chars
-        if (cs.isEmpty() || cs.joinToString("") { it.text } != word) return null
+        val cs = mark.candidates
+        if (cs.isEmpty()) return null
+        // Each candidate must sit on the word as read (offsets within it, characters as sent).
+        if (cs.any { c -> c.at < 0 || c.at + c.text.length > word.length || !word.startsWith(c.text, c.at) }) return null
         val threshold = PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE / 100f
         var reached: String? = null
         var result: String? = null
-        var offset = 0
         for (c in cs) {
-            val at = offset
-            offset += c.text.length
+            val at = c.at
             // d. only a character the model was unsure of.
             if (!(c.probability < threshold)) continue
             for (alt in c.alternatives) {
-                // c. one substitution, same length.
-                if (alt.text == c.text || alt.text.length != c.text.length) continue
-                val candidate = word.substring(0, at) + alt.text + word.substring(at + c.text.length)
+                // d2. the alternative is not much weaker than the reading.
+                if (!(alt.probability >= PaddleConfidenceFilter.MIN_ALTERNATIVE_RATIO * c.probability)) continue
+                // c. one substitution, same length; the new letter in the case of the one it replaces.
+                val letter = inCaseOf(alt.text, c.text)
+                if (letter == c.text || letter.length != c.text.length) continue
+                val candidate = word.substring(0, at) + letter + word.substring(at + c.text.length)
                 val key = candidate.lowercase(Locale.ROOT)
                 if (key !in anchors) continue
                 // e. exactly one distinct anchor.
@@ -133,6 +142,21 @@ object OcrCorrector {
             }
         }
         return result
+    }
+
+    /**
+     * [alt] in the case of [read], the character it replaces: upper-cased when [read] is an
+     * upper-case letter, lower-cased when it is a lower-case one, as given otherwise (no case) or
+     * when changing its case would change its length.
+     */
+    internal fun inCaseOf(alt: String, read: String): String {
+        val cp = read.codePointAt(0)
+        val cased = when {
+            Character.isUpperCase(cp) -> alt.uppercase(Locale.ROOT)
+            Character.isLowerCase(cp) -> alt.lowercase(Locale.ROOT)
+            else -> alt
+        }
+        return if (cased.length == alt.length) cased else alt
     }
 
     /** The corrections of one variant, in page and text order. */

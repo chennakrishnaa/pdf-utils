@@ -30,6 +30,14 @@ data class OcrChar(val text: String, val probability: Float, val alternatives: L
 data class OcrAlternative(val text: String, val probability: Float)
 
 /**
+ * One uncertain character of a doubtful word, as sent to the corrector: it starts at UTF-16
+ * offset [at] within the word, reads [text] with [probability] (0 to 1), and the model's
+ * [alternatives] for it, highest first. Only characters the corrector may replace are sent (see
+ * [PaddleConfidenceFilter.candidatesOf]); other characters of the word have no entry.
+ */
+data class OcrCandidate(val at: Int, val text: String, val probability: Float, val alternatives: List<OcrAlternative>)
+
+/**
  * One recognised text line, words in reading order. [newParagraph]: the line starts a paragraph
  * (Tesseract's paragraph or block boundary); in the text a blank line comes before it.
  */
@@ -101,7 +109,7 @@ object OcrConfidenceFilter : OcrTextRule {
         lines: List<OcrLine>,
         words: (OcrLine) -> List<OcrWord>,
         mark: ((OcrLine, OcrWord) -> OcrMarkKind?)?,
-        candidates: ((OcrWord) -> List<OcrChar>)? = null,
+        candidates: ((OcrWord) -> List<OcrCandidate>)? = null,
     ): MarkedText {
         val sb = StringBuilder()
         val marks = ArrayList<OcrMark>()
@@ -119,7 +127,7 @@ object OcrConfidenceFilter : OcrTextRule {
                 val kind = mark?.invoke(line, w)
                 if (kind != null && sb.length > start) {
                     val chars = if (kind == OcrMarkKind.DOUBTFUL && candidates != null) candidates(w) else emptyList()
-                    marks.add(OcrMark(start, sb.length, kind, chars = chars))
+                    marks.add(OcrMark(start, sb.length, kind, candidates = chars))
                 }
             }
             sb.append('\n')
