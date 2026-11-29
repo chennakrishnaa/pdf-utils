@@ -15,6 +15,7 @@ import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfRender
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.PdfOcrText
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.PdfResult
@@ -144,9 +145,16 @@ sealed interface ReaderOcr {
     /**
      * [text]: low-confidence words left out (the default view). [fullText]: every recognised
      * word. Equal when nothing was left out; both empty for a page without text. [truncated]:
-     * either was cut, as `PdfOcrText.Ok`.
+     * either was cut, as `PdfOcrText.Ok`. [marks] and [fullMarks]: the marked words of each
+     * (offsets into it; `PdfOcrText.Ok.marks`), empty for Tesseract.
      */
-    data class Ok(val text: String, val fullText: String, val truncated: Boolean) : ReaderOcr
+    data class Ok(
+        val text: String,
+        val fullText: String,
+        val truncated: Boolean,
+        val marks: List<OcrMark> = emptyList(),
+        val fullMarks: List<OcrMark> = emptyList(),
+    ) : ReaderOcr
 
     data class Err(val error: PdfError) : ReaderOcr
 }
@@ -427,7 +435,7 @@ class PdfReader internal constructor(
                     if (texts == null) {
                         ReaderOcr.Err(PdfError.Io(IOException("Recognised text does not match the reply")))
                     } else {
-                        ReaderOcr.Ok(texts.first, texts.second, result.truncated)
+                        ReaderOcr.Ok(texts.first, texts.second, result.truncated, result.marks, result.fullMarks)
                     }
                 }
             }

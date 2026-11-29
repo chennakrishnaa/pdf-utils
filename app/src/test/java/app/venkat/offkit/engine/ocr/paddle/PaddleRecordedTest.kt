@@ -62,8 +62,8 @@ class PaddleRecordedTest {
             val (para, score, text) = e.split('\t')
             assertEquals(text, l.words.joinToString(" ") { it.text })
             assertEquals(para == "1", l.newParagraph)
-            for (w in l.words) assertEquals(score.toDouble(), w.confidence / 100.0, 0.02)
-            println("PaddleRecordedTest line: py=$score kt=${l.words.first().confidence / 100} $text")
+            for (w in l.words) assertEquals(score.toDouble(), w.lineConfidence / 100.0, 0.02)
+            println("PaddleRecordedTest line: py=$score kt=${l.words.first().lineConfidence / 100} $text")
         }
     }
 }

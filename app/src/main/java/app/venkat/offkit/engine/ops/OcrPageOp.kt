@@ -47,7 +47,8 @@ import kotlin.math.sqrt
  * [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter] for Paddle) builds the full text and the
  * filtered text (low-confidence words or lines left out). Each is cleaned with [OcrLimits.clean] (XML 1.0 characters only, '\n' line ends, cut at
  * [maxUnits]) and [out] receives, as UTF-8, the filtered text followed by the full text
- * ([OcrLimits.readTexts]). The filtered text's words are a subsequence of the full text's, so it
+ * ([OcrLimits.readTexts]). The rule's marks (doubtful words, Enhanced only) are moved along by
+ * [OcrLimits.cleanMarked] and travel in the reply ([PdfOcrText.Ok.marks]). The filtered text's words are a subsequence of the full text's, so it
  * is never the longer one.
  *
  * Cancellation: polled before opening, before the render, during it (cookie), before and after
@@ -100,10 +101,12 @@ class OcrPageOp(
         if (job.isCancelled()) return PdfOcrText.Err(PdfError.Cancelled)
         // The last line's '\n' is dropped first, so it never counts as text past the cap.
         val rule = ocrTextRuleFor(engine)
-        val (full, fullCut) = OcrLimits.clean(rule.fullText(lines).trimEnd('\n'), maxUnits)
-        val (filtered, filteredCut) = OcrLimits.clean(rule.filteredText(lines).trimEnd('\n'), maxUnits)
+        val fullRaw = rule.fullMarked(lines)
+        val filteredRaw = rule.filteredMarked(lines)
+        val (full, fullCut, fullMarks) = OcrLimits.cleanMarked(fullRaw.text.trimEnd('\n'), fullRaw.marks, maxUnits)
+        val (filtered, filteredCut, marks) = OcrLimits.cleanMarked(filteredRaw.text.trimEnd('\n'), filteredRaw.marks, maxUnits)
         out.writeText(filtered + full, Charsets.UTF_8)
-        return PdfOcrText.Ok(filtered.length, full.length, filteredCut || fullCut)
+        return PdfOcrText.Ok(filtered.length, full.length, filteredCut || fullCut, marks, fullMarks)
     }
 
     private sealed interface Rendered {

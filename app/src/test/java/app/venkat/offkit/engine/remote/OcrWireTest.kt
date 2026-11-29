@@ -2,6 +2,8 @@ package app.venkat.offkit.engine.remote
 
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfOcrText
 import org.junit.Assert.assertEquals
@@ -94,5 +96,49 @@ class OcrWireTest {
         // Stable names.
         assertEquals(listOf("tesseract", "paddle"), OcrEngineKind.entries.map { it.wireName })
         assertEquals(OcrEngineKind.PADDLE, OcrEngineKind.fromWire("paddle"))
+    }
+
+    @Test
+    fun marksRoundTripMissingAreEmptyAndUnknownOrBadOnesAreIgnored() {
+        val d = OcrMarkKind.DOUBTFUL
+        val v = PdfOcrText.Ok(
+            10, 20, false,
+            marks = listOf(OcrMark(0, 3, d), OcrMark(5, 9, d, original = "wrdx")),
+            fullMarks = listOf(OcrMark(12, 15, d)),
+        )
+        assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeOcr(v)))
+        assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeAny(v)))
+        // Stable names on the wire.
+        assertEquals(listOf("doubtful"), OcrMarkKind.entries.map { it.wireName })
+        val b = EngineWire.encodeOcr(v)
+        // An older reply without marks: no marks, the text is fine.
+        val bare = b.deepCopy().apply { for (k in keySet().filter { it.contains("mark") }) remove(k) }
+        assertEquals(PdfOcrText.Ok(10, 20, false), EngineWire.decodeOcr(bare))
+        // A kind this build does not know (added later): that mark only is ignored.
+        val newer = b.deepCopy().apply { putStringArray("markKinds", arrayOf("corrected-later", "doubtful")) }
+        assertEquals(listOf(OcrMark(5, 9, d, "wrdx")), (EngineWire.decodeOcr(newer) as PdfOcrText.Ok).marks)
+        // Out of the text, empty, overlapping, or a too long original: ignored, never an error.
+        fun marksOf(ranges: IntArray, originals: Array<String?>? = null): List<OcrMark> {
+            val x = b.deepCopy().apply {
+                putIntArray("markRanges", ranges)
+                putStringArray("markKinds", Array(ranges.size / 2) { "doubtful" })
+                if (originals != null) putStringArray("markOriginals", originals) else remove("markOriginals")
+            }
+            return (EngineWire.decodeOcr(x) as PdfOcrText.Ok).marks
+        }
+        assertEquals(listOf(OcrMark(0, 10, d)), marksOf(intArrayOf(0, 10, 9, 11, -1, 2, 4, 4)))
+        assertEquals(listOf(OcrMark(0, 2, d), OcrMark(3, 5, d)), marksOf(intArrayOf(0, 2, 1, 3, 3, 5)))
+        val long = "x".repeat(OcrLimits.MAX_MARK_ORIGINAL_UNITS + 1)
+        assertEquals(listOf(OcrMark(3, 5, d, "ok")), marksOf(intArrayOf(0, 2, 3, 5), arrayOf(long, "ok")))
+        // Arrays that do not match: no marks.
+        assertEquals(emptyList<OcrMark>(), marksOf(intArrayOf(0, 2, 3)))
+        assertEquals(emptyList<OcrMark>(), marksOf(intArrayOf(0, 2), arrayOf("a", "b")))
+        // The full text's marks are checked against the full text's length.
+        val full = b.deepCopy().apply { putIntArray("full:markRanges", intArrayOf(19, 21)) }
+        assertEquals(emptyList<OcrMark>(), (EngineWire.decodeOcr(full) as PdfOcrText.Ok).fullMarks)
+        // Never more than MAX_MARKS.
+        val n = OcrLimits.MAX_MARKS + 3
+        val many = PdfOcrText.Ok(2 * n, 2 * n, false, List(n) { OcrMark(2 * it, 2 * it + 1, d) })
+        assertEquals(OcrLimits.MAX_MARKS, (EngineWire.decodeOcr(EngineWire.encodeOcr(many)) as PdfOcrText.Ok).marks.size)
     }
 }

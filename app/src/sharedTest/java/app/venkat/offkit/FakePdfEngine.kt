@@ -276,6 +276,12 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
      */
     val ocrFullTexts: MutableMap<Int, String> = ConcurrentHashMap()
 
+    /** Canned marks of the filtered text per page index ([PdfOcrText.Ok.marks]); none by default. */
+    val ocrMarks: MutableMap<Int, List<app.venkat.offkit.engine.OcrMark>> = ConcurrentHashMap()
+
+    /** Canned marks of the full text per page index; a page without an entry has [ocrMarks]'s. */
+    val ocrFullMarks: MutableMap<Int, List<app.venkat.offkit.engine.OcrMark>> = ConcurrentHashMap()
+
     /** Pages whose [ocrPage] answers `truncated = true` (the text is [ocrTexts] as given). */
     val ocrTruncated: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
@@ -312,7 +318,8 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
         val text = ocrTexts[page] ?: ""
         val full = ocrFullTexts[page] ?: text
         out.writeText(text + full, Charsets.UTF_8)
-        return PdfOcrText.Ok(text.length, full.length, page in ocrTruncated)
+        val marks = ocrMarks[page].orEmpty()
+        return PdfOcrText.Ok(text.length, full.length, page in ocrTruncated, marks, ocrFullMarks[page] ?: marks)
     }
 
     /** Every [decryptCopy] call as (pdf, out), in order. */

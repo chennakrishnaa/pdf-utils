@@ -16,6 +16,7 @@ import app.venkat.offkit.core.UriIo
 import app.venkat.offkit.core.textexport.CopyOutcome
 import app.venkat.offkit.core.textexport.TextExport
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.ReaderPassword
 import app.venkat.offkit.feature.reader.PasswordProblem
@@ -275,6 +276,8 @@ class OcrViewModel internal constructor(
     private suspend fun extract(doc: ReaderDocument, range: IntRange, kind: OcrEngineKind, onPage: (Int) -> Unit): RunOutcome {
         val pages = ArrayList<String>()
         val fullPages = ArrayList<String>()
+        val marks = ArrayList<List<OcrMark>>()
+        val fullMarks = ArrayList<List<OcrMark>>()
         val numbers = ArrayList<Int>()
         var failed = 0
         var leftOut = false
@@ -282,13 +285,15 @@ class OcrViewModel internal constructor(
         var total = 0L
         var lastError: PdfError? = null
         var recognised = false
-        fun result(cutShort: Boolean) = OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised)
+        fun result(cutShort: Boolean) = OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised, marks, if (anyUncertain) fullMarks else marks)
         for ((index, page) in range.withIndex()) {
             currentCoroutineContext().ensureActive()
             onPage(index)
             var text: String? = null
             var full: String? = null
             var cut = false
+            var pageMarks = emptyList<OcrMark>()
+            var pageFullMarks = emptyList<OcrMark>()
             when (val r = reader.text(doc, page)) {
                 is ReaderText.Ok -> {
                     val plain = r.text.string(0 until r.text.length)
@@ -310,6 +315,8 @@ class OcrViewModel internal constructor(
                         // Equal texts share one String, so a page with nothing left out is held once.
                         full = if (o.fullText == o.text) o.text else o.fullText
                         cut = o.truncated
+                        pageMarks = o.marks
+                        pageFullMarks = if (full === o.text) o.marks else o.fullMarks
                     }
                     is ReaderOcr.Err -> {
                         currentCoroutineContext().ensureActive()
@@ -324,6 +331,8 @@ class OcrViewModel internal constructor(
                         failed++
                         pages += ""
                         fullPages += ""
+                        marks += emptyList<OcrMark>()
+                        fullMarks += emptyList<OcrMark>()
                         numbers += page + 1
                         continue
                     }
@@ -339,11 +348,15 @@ class OcrViewModel internal constructor(
                 val keptFull = capText(whole, room.toInt())
                 val kept = if (whole === text) keptFull else capText(text, room.toInt())
                 if (add(pages, fullPages, kept, keptFull)) anyUncertain = true
+                marks += clipMarks(pageMarks, kept.length)
+                fullMarks += clipMarks(if (fullPages.last() === pages.last()) pageMarks else pageFullMarks, keptFull.length)
                 numbers += page + 1
                 return RunOutcome.Finished(result(cutShort = true))
             }
             total += whole.length
             if (add(pages, fullPages, text, whole)) anyUncertain = true
+            marks += pageMarks
+            fullMarks += if (fullPages.last() === pages.last()) pageMarks else pageFullMarks
             numbers += page + 1
         }
         return RunOutcome.Finished(result(leftOut))
