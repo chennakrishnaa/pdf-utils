@@ -18,6 +18,11 @@ import app.venkat.offkit.core.PdfReader
 import app.venkat.offkit.core.ReaderDocument
 import app.venkat.offkit.core.ReaderOpenResult
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
+import app.venkat.offkit.engine.ocr.OcrAlternative
+import app.venkat.offkit.engine.ocr.OcrChar
+import app.venkat.offkit.feature.ocr.OcrCorrector
 import app.venkat.offkit.engine.OcrEngineLoadException
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.JobControl
@@ -379,6 +384,36 @@ class OcrViewModelTest {
         CoreTestSupport.idleUntil { true }
         assertEquals(dirs, readerDirs())
         assertTrue(dirs.single().resolve("document.pdf").isFile)
+        reader.close(doc)
+    }
+
+    /**
+     * The reader entry runs the same path: corrections use the anchors of the pages of that run
+     * only. Page 1 holds doubtful "quimdle"; page 2 read "Quindle" clearly.
+     */
+    @Test
+    fun readerRunCorrectsFromAnchorsOfItsOwnPagesOnly() {
+        pages(2)
+        val chars = "quimdle".mapIndexed { i, c ->
+            if (i == 3) OcrChar("m", 0.3f, listOf(OcrAlternative("n", 0.6f))) else OcrChar(c.toString(), 0.99f, emptyList())
+        }
+        fake.ocrTexts[0] = "The quimdle ran"
+        fake.ocrTexts[1] = "Quindle again"
+        fake.ocrMarks[0] = listOf(OcrMark(4, 11, OcrMarkKind.DOUBTFUL, chars = chars))
+        fake.ocrAnchors[1] = listOf("Quindle")
+        val doc = openInReader()
+        val vm = newVm()
+        vm.useReaderDocument(doc)
+        vm.setRange("1", "1")
+        val single = (runToEnd(vm) as OcrState.Done).result
+        assertEquals(listOf("The quimdle ran"), single.pages)
+        assertEquals(OcrMarkKind.DOUBTFUL, single.marks[0].single().kind)
+        vm.reset()
+        vm.useReaderDocument(doc)
+        val both = (runToEnd(vm) as OcrState.Done).result
+        assertEquals(listOf("The quindle ran", "Quindle again"), both.pages)
+        assertEquals(listOf(OcrMark(4, 11, OcrMarkKind.CORRECTED, original = "quimdle")), both.marks[0])
+        assertEquals(listOf(OcrCorrector.Correction("quimdle", "quindle")), both.filtered.corrections)
         reader.close(doc)
     }
 
