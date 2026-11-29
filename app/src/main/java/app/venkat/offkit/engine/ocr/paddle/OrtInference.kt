@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtLoggingLevel
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import app.venkat.offkit.engine.OcrEngineLoadException
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -26,7 +27,13 @@ class OrtInference internal constructor(
 ) : PaddleInference {
     private val inputName: String = session.inputNames.first()
 
-    override fun run(input: FloatArray, shape: IntArray): PaddleTensor {
+    override fun run(input: FloatArray, shape: IntArray): PaddleTensor = try {
+        runOnce(input, shape)
+    } catch (e: OrtException) {
+        throw asOutOfMemory(e) ?: e
+    }
+
+    private fun runOnce(input: FloatArray, shape: IntArray): PaddleTensor {
         val dims = LongArray(shape.size) { shape[it].toLong() }
         OnnxTensor.createTensor(env, FloatBuffer.wrap(input), dims).use { tensor ->
             session.run(mapOf(inputName to tensor)).use { result ->
@@ -78,9 +85,22 @@ class OrtPaddleModels private constructor(
         /**
          * Creates both sessions from the model bytes [det] and [rec] (direct buffers, for
          * example memory-mapped from the APK; ONNX Runtime parses them into its own memory, the
-         * buffers are not needed afterwards). Throws [OrtException] for a model it cannot load.
+         * buffers are not needed afterwards).
+         *
+         * Failures are translated here, the only place that can name [OrtException]: a memory
+         * allocation failure ([isAllocationFailure]) is thrown as an [OutOfMemoryError] (the
+         * engine's out-of-memory route, `PdfError.OutOfMemory`: it is not a sign that Enhanced
+         * cannot run on this device); any other [OrtException] (a model the runtime cannot parse or
+         * load) as an [OcrEngineLoadException]. A [LinkageError] (the native runtime does not link)
+         * is left to the caller.
          */
-        fun open(det: ByteBuffer, rec: ByteBuffer, threads: Int = defaultThreads()): OrtPaddleModels {
+        fun open(det: ByteBuffer, rec: ByteBuffer, threads: Int = defaultThreads()): OrtPaddleModels = try {
+            openSessions(det, rec, threads)
+        } catch (e: OrtException) {
+            throw asOutOfMemory(e) ?: OcrEngineLoadException("Enhanced OCR models could not be loaded", e)
+        }
+
+        private fun openSessions(det: ByteBuffer, rec: ByteBuffer, threads: Int): OrtPaddleModels {
             val env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR, "offkit")
             env.setTelemetry(false)
             OrtSession.SessionOptions().use { opt ->
@@ -100,3 +120,29 @@ class OrtPaddleModels private constructor(
         }
     }
 }
+
+/**
+ * Messages of ONNX Runtime memory allocation failures, lower case: the runtime's own
+ * ("Failed to allocate memory for requested buffer of size", "Memory allocation failed.",
+ * "Allocation failed."), a C++ `std::bad_alloc` that the C API turns into an error, and the Java
+ * binding's ("Not enough memory", "Out of memory when trying to allocate ..."). The runtime has no
+ * error code for this: they arrive as `ORT_FAIL` or `ORT_RUNTIME_EXCEPTION` beside many other
+ * failures, so the message decides. Taken from the strings of the bundled 1.32.0 libraries.
+ */
+private val ALLOCATION_FAILURES = listOf(
+    "failed to allocate",
+    "allocation failed",
+    "bad_alloc",
+    "not enough memory",
+    "out of memory",
+)
+
+/** True when [e] reports that ONNX Runtime could not allocate memory. */
+internal fun isAllocationFailure(e: OrtException): Boolean {
+    val m = e.message?.lowercase(java.util.Locale.ROOT) ?: return false
+    return ALLOCATION_FAILURES.any { it in m }
+}
+
+/** [e] as an [OutOfMemoryError] (with [e] as its cause) when it is an allocation failure, else null. */
+internal fun asOutOfMemory(e: OrtException): OutOfMemoryError? =
+    if (isAllocationFailure(e)) OutOfMemoryError("ONNX Runtime: ${e.message}").apply { initCause(e) } else null

@@ -21,7 +21,7 @@ import java.io.File
  * kind, on the first OCR request of that kind, and its answer kept (in the app `EngineService`
  * passes [app.venkat.offkit.engine.ocr.ocrRecognizerFor]; tests pass a fake). A provider that
  * throws is asked again on the next request of that kind (the request answers `Err`). With none
- * (the default, or a provider returning null) [ocrPage] answers `Err(Io(UnsupportedOperationException))`.
+ * (the default, or a provider returning null) [ocrPage] answers `Err(Io(OcrEngineLoadException))`.
  */
 class MuPdfEngine(private val ocr: ((OcrEngineKind) -> OcrRecognizer?)? = null) : PdfEngine, PdfPageRenderer {
     private val recognizers = HashMap<OcrEngineKind, OcrRecognizer?>()

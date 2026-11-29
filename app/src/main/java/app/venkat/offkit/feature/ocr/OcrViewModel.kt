@@ -258,9 +258,8 @@ class OcrViewModel internal constructor(
             runJob = null
             _state.value = when (outcome) {
                 is RunOutcome.Stopped -> {
-                    val fallBack = kind == OcrEngineKind.PADDLE && enhancedCannotRun(outcome.error)
-                    if (fallBack) choose(OcrEngineKind.TESSERACT)
-                    OcrState.Failed(outcome.error, s.name, offerStandard = fallBack)
+                    if (outcome.offerStandard) choose(OcrEngineKind.TESSERACT)
+                    OcrState.Failed(outcome.error, s.name, offerStandard = outcome.offerStandard)
                 }
                 is RunOutcome.Finished -> OcrState.Done(s.name, outcome.result, engine = kind)
             }
@@ -269,7 +268,8 @@ class OcrViewModel internal constructor(
 
     private sealed interface RunOutcome {
         data class Finished(val result: OcrResult) : RunOutcome
-        data class Stopped(val error: PdfError) : RunOutcome
+        /** [offerStandard]: Enhanced could not run before any of its pages was read (OcrFallback.kt). */
+        data class Stopped(val error: PdfError, val offerStandard: Boolean = false) : RunOutcome
     }
 
     /** Reads [range] of [doc], recognising with [kind]; [onPage] with the position in the run before each page. */
@@ -285,6 +285,8 @@ class OcrViewModel internal constructor(
         var total = 0L
         var lastError: PdfError? = null
         var recognised = false
+        // An Enhanced page of this run was recognised: the engine loads on this device (FR-4).
+        var enhancedRead = false
         val anchors = HashSet<String>()
         // Doubtful words are corrected over the whole run once every page is read (OcrCorrector).
         fun result(cutShort: Boolean) = OcrCorrector.correct(
@@ -316,6 +318,7 @@ class OcrViewModel internal constructor(
                 recognised = true
                 when (val o = reader.ocr(doc, page, kind)) {
                     is ReaderOcr.Ok -> {
+                        if (kind == OcrEngineKind.PADDLE) enhancedRead = true
                         text = o.text
                         // Equal texts share one String, so a page with nothing left out is held once.
                         full = if (o.fullText == o.text) o.text else o.fullText
@@ -328,10 +331,23 @@ class OcrViewModel internal constructor(
                         currentCoroutineContext().ensureActive()
                         val e = o.error
                         val repeated = (e == PdfError.TimedOut || e == PdfError.OutOfMemory) && e == lastError
-                        // Enhanced that cannot load would fail every page the same way: stop and offer Standard.
                         val cannotRun = kind == OcrEngineKind.PADDLE && enhancedCannotRun(e)
+                        if (cannotRun && enhancedRead) {
+                            // Enhanced already read a page of this run, so it can run here: an
+                            // ordinary failure (a memory peak on one page, a kill by the system).
+                            // The run ends with the pages read so far, this one counted as not
+                            // read and the rest as left out; the choice stays Enhanced (FR-4).
+                            failed++
+                            pages += ""
+                            fullPages += ""
+                            marks += emptyList<OcrMark>()
+                            fullMarks += emptyList<OcrMark>()
+                            numbers += page + 1
+                            return RunOutcome.Finished(result(cutShort = leftOut || page < range.last))
+                        }
+                        // Enhanced that cannot load would fail every page the same way: stop and offer Standard.
                         if (e == PdfError.EngineCrashed || e == PdfError.EngineUnavailable || e == PdfError.Cancelled || repeated || cannotRun) {
-                            return RunOutcome.Stopped(e)
+                            return RunOutcome.Stopped(e, offerStandard = cannotRun)
                         }
                         lastError = e
                         failed++

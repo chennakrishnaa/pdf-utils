@@ -7,6 +7,7 @@ import app.venkat.offkit.engine.ocr.paddle.OrtPaddleModels
 import app.venkat.offkit.engine.ocr.paddle.PaddlePipeline
 import java.io.Closeable
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -22,7 +23,8 @@ import java.nio.channels.FileChannel
  * the life of the process. No copy of a model is written to disk and none is held on the Java
  * heap (a model that cannot be mapped is read once into a direct buffer instead). A failed load
  * throws [OcrEngineLoadException] (the op answers `Err(Io)`, the per-page error; the UI stops the
- * run and offers the Standard engine) and is tried again on the next call. Not thread-safe: the engine runs one request at a time.
+ * run and offers the Standard engine when no page of the run was read yet) and is tried again on
+ * the next call. Out of memory during the load is an [OutOfMemoryError] (`PdfError.OutOfMemory`). Not thread-safe: the engine runs one request at a time.
  *
  * Cancellation: the pipeline checks [JobControl] between model calls; one model call cannot be
  * interrupted. [dpi] is not used (the pipeline scales the page for detection itself).
@@ -47,14 +49,19 @@ class PaddleRecognizer(
     }
 
     private fun init(): PaddlePipeline {
-        // Every load failure (a native library that does not link, a model or dictionary that does
-        // not read) is an OcrEngineLoadException, so the UI can offer the Standard engine. An
-        // out-of-memory error is left as it is.
+        // Only a genuine load failure is an OcrEngineLoadException, the one signal on which the UI
+        // offers the Standard engine (OcrFallback.kt): a native runtime that does not link
+        // (LinkageError), a model file that cannot be opened (IOException) or that the runtime
+        // cannot parse (OrtPaddleModels.open translates its OrtException), a dictionary that does
+        // not read or does not fit the model. Running out of memory is not: OrtPaddleModels.open
+        // throws an ONNX Runtime allocation failure as an OutOfMemoryError, and that, like any
+        // other OutOfMemoryError or unexpected exception, is left as it is (PdfError.OutOfMemory
+        // or an ordinary per-page Io).
         val m = try {
             OrtPaddleModels.open(openModel(DET_MODEL), openModel(REC_MODEL))
         } catch (e: OcrEngineLoadException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: IOException) {
             throw OcrEngineLoadException("Enhanced OCR models could not be loaded", e)
         } catch (e: LinkageError) {
             throw OcrEngineLoadException("Enhanced OCR runtime could not be loaded", e)
@@ -62,7 +69,7 @@ class PaddleRecognizer(
         try {
             val dict = try {
                 readDictionary()
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 throw OcrEngineLoadException("OCR dictionary could not be read", e)
             }
             if (dict.isEmpty() || dict.any { it.isEmpty() }) throw OcrEngineLoadException("bad OCR dictionary")

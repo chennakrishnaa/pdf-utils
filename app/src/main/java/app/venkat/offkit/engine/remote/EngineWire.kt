@@ -7,6 +7,7 @@ import app.venkat.offkit.core.PreparedImage
 import app.venkat.offkit.engine.CompressionLevel
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrEngineLoadException
 import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
@@ -209,6 +210,9 @@ object EngineWire {
     private const val ERROR = "error"
     private const val IO_CLASS = "ioClass"
     private const val IO_MESSAGE = "ioMessage"
+    /** Present (value [IO_KIND_ENGINE_LOAD]) when an `Io`'s cause is an [OcrEngineLoadException]. */
+    private const val IO_KIND = "ioKind"
+    private const val IO_KIND_ENGINE_LOAD = "engineLoad"
     private const val ORIGINAL = "original"
     private const val LEVEL_PREFIX = "level_"
 
@@ -716,6 +720,9 @@ object EngineWire {
             is PdfError.Io -> {
                 b.putString(IO_CLASS, e.cause.javaClass.name)
                 e.cause.message?.let { b.putString(IO_MESSAGE, it) }
+                // The one signal the UI's fallback decides on (feature/ocr/OcrFallback.kt), carried
+                // explicitly so the class need not be matched by name.
+                if (e.cause is OcrEngineLoadException) b.putString(IO_KIND, IO_KIND_ENGINE_LOAD)
                 "Io"
             }
         }
@@ -737,7 +744,9 @@ object EngineWire {
         "Io" -> {
             val cls = b.getString(IO_CLASS) ?: "?"
             val msg = b.getString(IO_MESSAGE)
-            PdfError.Io(IOException(if (msg == null) cls else "$cls: $msg"))
+            val text = if (msg == null) cls else "$cls: $msg"
+            // An unknown or missing kind is a plain IOException: never a fallback case.
+            PdfError.Io(if (b.getString(IO_KIND) == IO_KIND_ENGINE_LOAD) OcrEngineLoadException(text) else IOException(text))
         }
         else -> malformed()
     }

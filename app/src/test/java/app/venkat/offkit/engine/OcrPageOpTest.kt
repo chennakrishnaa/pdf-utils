@@ -234,7 +234,7 @@ class OcrPageOpTest {
         out().let { assertErr(throwing.ocrPage(f, 0, it, null), it) { e -> e is PdfError.Io } }
         // No recogniser at all.
         for (e in listOf(MuPdfEngine(), MuPdfEngine(ocr = { null }))) {
-            out().let { assertErr(e.ocrPage(f, 0, it, null), it) { err -> err is PdfError.Io && err.cause is UnsupportedOperationException } }
+            out().let { assertErr(e.ocrPage(f, 0, it, null), it) { err -> err is PdfError.Io && err.cause is OcrEngineLoadException } }
         }
     }
 

@@ -28,6 +28,8 @@ import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.PdfEngine
 import app.venkat.offkit.engine.PdfError
+import app.venkat.offkit.engine.PdfOcrText
+import app.venkat.offkit.engine.remote.EngineWire
 import app.venkat.offkit.engine.PdfPageRenderer
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.feature.ocr.ExtractLimits
@@ -221,6 +223,9 @@ class OcrViewModelTest {
             fake.ocrCalls.clear()
             val vm = newVm()
             openReady(vm)
+            // Standard: an Enhanced engine death after a read page ends the run with its pages
+            // instead (enhancedFailureAfterAReadPageKeepsThePagesAndTheChoice).
+            vm.setEngine(OcrEngineKind.TESSERACT)
             val s = runToEnd(vm) as OcrState.Failed
             assertEquals(expected, s.error)
             assertEquals(calls, ocrPages())
@@ -672,15 +677,13 @@ class OcrViewModelTest {
     @Test
     fun enhancedLoadFailuresStopTheRunAndOfferStandard() {
         for (error in listOf(
-            // As they arrive from the engine process (EngineWire rebuilds "<class>: <message>").
-            PdfError.Io(IOException("app.venkat.offkit.engine.OcrEngineLoadException: Enhanced OCR models could not be loaded")),
-            PdfError.Io(IOException("java.lang.UnsatisfiedLinkError: dlopen failed")),
-            PdfError.Io(IOException("java.lang.UnsupportedOperationException: no ocr")),
-            PdfError.Io(IOException("java.lang.UnsupportedOperationException")),
+            // As it arrives from the engine process (EngineWire carries the kind and rebuilds the exception).
+            wire(PdfError.Io(OcrEngineLoadException("Enhanced OCR models could not be loaded"))),
+            wire(PdfError.Io(OcrEngineLoadException("no recogniser for paddle"))),
             // From an engine in this process.
             PdfError.Io(OcrEngineLoadException("Enhanced OCR runtime could not be loaded", UnsatisfiedLinkError("no libonnxruntime"))),
-            PdfError.Io(UnsatisfiedLinkError("no lib")),
             PdfError.NotImplemented,
+            PdfError.EngineCrashed,
         )) {
             pages(3)
             fake.ocrErrors.clear()
@@ -713,7 +716,18 @@ class OcrViewModelTest {
             assertSame(failed, vm.state.value)
         }
         // Per-page errors that fail the same on both engines: the run ends with pages not read.
-        for (error in listOf(PdfError.WrongPassword, PdfError.Corrupt, PdfError.Io(IOException("disk full")), PdfError.Io(IOException("java.io.IOException: read failed")))) {
+        // Also linkage errors and UnsupportedOperationException not raised by the Enhanced
+        // recogniser's load (a render-side failure), and an allocation failure (out of memory) (FR-4, FR-5).
+        for (error in listOf(
+            PdfError.WrongPassword, PdfError.Corrupt, PdfError.Io(IOException("disk full")), PdfError.Io(IOException("java.io.IOException: read failed")),
+            PdfError.Io(UnsatisfiedLinkError("dlopen failed: libmupdf_java.so")),
+            PdfError.Io(NoClassDefFoundError("com/artifex/mupdf/fitz/Page")),
+            PdfError.Io(UnsupportedOperationException("read-only")),
+            wire(PdfError.Io(UnsatisfiedLinkError("dlopen failed: libmupdf_java.so"))),
+            wire(PdfError.Io(UnsupportedOperationException())),
+            PdfError.Io(IOException("app.venkat.offkit.engine.OcrEngineLoadException: no kind sent")),
+            PdfError.OutOfMemory,
+        )) {
             pages(1)
             fake.ocrErrors.clear()
             fake.ocrErrors[0] = error
@@ -743,6 +757,65 @@ class OcrViewModelTest {
         assertTrue(running.state.value is OcrState.Ready)
         assertEquals(OcrEngineKind.PADDLE, running.engine.value)
         fake.ocrDelayMs.clear()
+    }
+
+    /** [e] as it arrives from the engine process. */
+    private fun wire(e: PdfError): PdfError =
+        (EngineWire.decodeOcr(EngineWire.encodeOcr(PdfOcrText.Err(e))) as PdfOcrText.Err).error
+
+    @Test
+    fun enhancedFailureAfterAReadPageKeepsThePagesAndTheChoice() {
+        // FR-4: Enhanced read page 0, so it runs on this device; a load failure or an engine death
+        // on a later page is an ordinary failure: the run ends with the pages read so far.
+        for (error in listOf(
+            PdfError.EngineCrashed,
+            PdfError.Io(OcrEngineLoadException("Enhanced OCR models could not be loaded")),
+            wire(PdfError.Io(OcrEngineLoadException("Enhanced OCR models could not be loaded"))),
+            PdfError.NotImplemented,
+        )) {
+            pages(4)
+            for (p in 0 until 4) fake.ocrTexts[p] = "p$p"
+            fake.ocrErrors.clear()
+            fake.ocrErrors[1] = error
+            fake.ocrCalls.clear()
+            val vm = newVm()
+            openReady(vm)
+            val done = runToEnd(vm) as? OcrState.Done ?: throw AssertionError("$error: not Done but ${vm.state.value}")
+            assertEquals("$error", listOf("p0", ""), done.result.pages)
+            assertEquals("$error", listOf(1, 2), done.result.pageNumbers)
+            assertEquals("$error", 1, done.result.failedPages)
+            assertTrue("$error: pages 3 and 4 were not read", done.result.textLeftOut)
+            assertEquals("$error: stopped at the failing page", listOf(0, 1), ocrPages())
+            assertEquals("$error", OcrEngineKind.PADDLE, done.engine)
+            assertEquals("$error: the choice is unchanged", OcrEngineKind.PADDLE, vm.engine.value)
+            vm.tryStandardEngine() // no offer: ignored
+            assertTrue(vm.state.value is OcrState.Done)
+        }
+        // On the last page: nothing else was left out.
+        pages(2)
+        fake.ocrErrors.clear()
+        fake.ocrErrors[1] = PdfError.EngineCrashed
+        val vm = newVm()
+        openReady(vm)
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(listOf("p0", ""), done.result.pages)
+        assertFalse(done.result.textLeftOut)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        fake.ocrErrors.clear()
+    }
+
+    @Test
+    fun aTextLayerPageDoesNotCountAsAnEnhancedPageRead() {
+        // Page 0 has a text layer (no recognition); Enhanced dies on page 1, its first page: offer.
+        pages(2)
+        fake.readerTexts[0] = TestPageTexts.grid(longLine)
+        fake.ocrErrors[1] = PdfError.EngineCrashed
+        val vm = newVm()
+        openReady(vm)
+        val failed = runToEnd(vm) as OcrState.Failed
+        assertTrue(failed.offerStandard)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        fake.ocrErrors.clear()
     }
 
     @Test

@@ -258,8 +258,8 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
     val ocrEngines: MutableList<OcrEngineKind> = CopyOnWriteArrayList()
 
     /**
-     * Engine kinds whose [ocrPage] fails every page with `Err(Io(UnsupportedOperationException))`,
-     * as the engine does for a recogniser whose model cannot be loaded (default: none).
+     * Engine kinds whose [ocrPage] fails every page with `Err(Io(OcrEngineLoadException))`, as the
+     * engine does for a recogniser whose model cannot be loaded (default: none).
      */
     val ocrUnsupported: MutableSet<OcrEngineKind> = ConcurrentHashMap.newKeySet()
 
@@ -316,7 +316,7 @@ class FakePdfEngine : PdfEngine, ImagePreparer, PdfPageRenderer {
         }
         beforeOcr(page)
         if (job.isCancelled()) return fail(PdfError.Cancelled)
-        if (engine in ocrUnsupported) return fail(PdfError.Io(UnsupportedOperationException("${engine.wireName} recogniser unavailable")))
+        if (engine in ocrUnsupported) return fail(PdfError.Io(app.venkat.offkit.engine.OcrEngineLoadException("${engine.wireName} recogniser unavailable")))
         ocrErrors[page]?.let { return fail(it) }
         val text = ocrTexts[page] ?: ""
         val full = ocrFullTexts[page] ?: text

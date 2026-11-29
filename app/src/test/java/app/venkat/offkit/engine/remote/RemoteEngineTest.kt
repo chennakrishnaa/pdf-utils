@@ -1130,6 +1130,11 @@ class RemoteEngineTest {
         // The fake answers Paddle as an engine whose Enhanced models cannot be loaded.
         val paddle = engine.ocrPage(input, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE)
         assertTrue("$paddle", (paddle as app.venkat.offkit.engine.PdfOcrText.Err).error is PdfError.Io)
+        // The load failure keeps its one signal across the wire: an OcrEngineLoadException, so the UI
+        // classifies it as in-process (FR-5).
+        val loadError = (paddle as app.venkat.offkit.engine.PdfOcrText.Err).error as PdfError.Io
+        assertTrue("${loadError.cause}", loadError.cause is app.venkat.offkit.engine.OcrEngineLoadException)
+        assertTrue(app.venkat.offkit.feature.ocr.enhancedCannotRun(loadError))
         assertFalse(out.exists())
         fake.ocrUnsupported.clear()
         assertTrue(engine.ocrPage(input, 0, out, null, JobControl.None, app.venkat.offkit.engine.OcrEngineKind.PADDLE) is app.venkat.offkit.engine.PdfOcrText.Ok)

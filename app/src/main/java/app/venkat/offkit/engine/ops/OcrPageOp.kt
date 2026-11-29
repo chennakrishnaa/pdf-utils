@@ -12,6 +12,7 @@ import app.venkat.offkit.engine.RenderLimits
 import app.venkat.offkit.engine.ScanMemo
 import app.venkat.offkit.engine.isOutOfMemoryFailure
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrEngineLoadException
 import app.venkat.offkit.engine.ocr.OcrRecognizer
 import app.venkat.offkit.engine.ocr.ocrTextRuleFor
 import com.artifex.mupdf.fitz.ColorSpace
@@ -54,7 +55,8 @@ import kotlin.math.sqrt
  *
  * Cancellation: polled before opening, before the render, during it (cookie), before and after
  * recognition (the recogniser also stops early when it can). With no recogniser for the kind the
- * op answers `Err(Io(UnsupportedOperationException))` before opening the file. On any non-Ok
+ * op answers `Err(Io(OcrEngineLoadException))` before opening the file (this engine cannot do OCR
+ * with that kind: the UI's one fallback signal, `feature/ocr/OcrFallback.kt`). On any non-Ok
  * outcome [out] is deleted.
  */
 class OcrPageOp(
@@ -91,7 +93,8 @@ class OcrPageOp(
     }
 
     private fun ocr(pdf: File, index: Int, out: File, job: JobControl, password: String?, engine: OcrEngineKind): PdfOcrText {
-        val recognizer = recognizers(engine) ?: return PdfOcrText.Err(PdfError.Io(UnsupportedOperationException("no ocr")))
+        val recognizer = recognizers(engine)
+            ?: return PdfOcrText.Err(PdfError.Io(OcrEngineLoadException("no recogniser for ${engine.wireName}")))
         if (index < 0) return invalid("page $index < 0")
         if (job.isCancelled()) return PdfOcrText.Err(PdfError.Cancelled)
         val image = render(pdf, index, job, password) ?: return PdfOcrText.Err(PdfError.Cancelled)
