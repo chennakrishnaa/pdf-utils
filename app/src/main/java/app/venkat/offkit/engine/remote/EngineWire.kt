@@ -8,6 +8,8 @@ import app.venkat.offkit.engine.CompressionLevel
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.PageSize
 import app.venkat.offkit.engine.PdfEngine
 import app.venkat.offkit.engine.PageDims
@@ -220,6 +222,12 @@ object EngineWire {
     private const val UNITS = "units"
     private const val TRUNCATED = "truncated"
     private const val FULL_UNITS = "fullUnits"
+
+    /** Marks of an OCR reply, per text (prefix "" filtered, "full" full): see [encodeMarks]. */
+    private const val MARK_RANGES = "markRanges"
+    private const val MARK_KINDS = "markKinds"
+    private const val MARK_ORIGINALS = "markOriginals"
+    private const val FULL_PREFIX = "full:"
 
     // ---------------------------------------------------------------- requests
 
@@ -538,13 +546,57 @@ object EngineWire {
             putInt(UNITS, r.units)
             putInt(FULL_UNITS, r.fullUnits)
             putInt(TRUNCATED, if (r.truncated) 1 else 0)
+            encodeMarks(this, "", r.marks)
+            encodeMarks(this, FULL_PREFIX, r.fullMarks)
         }
         is PdfOcrText.Err -> encodeResult(PdfResult.Err(r.error))
     }
 
     /**
+     * Marks under keys starting with [prefix]: an int array of start, end pairs, a string array of
+     * kind wire names ([OcrMarkKind.wireName]) and a string array of originals (null entries for
+     * none; left out when every entry is null). No keys at all for no marks.
+     */
+    private fun encodeMarks(b: Bundle, prefix: String, marks: List<OcrMark>) {
+        if (marks.isEmpty()) return
+        val ranges = IntArray(marks.size * 2)
+        for ((i, m) in marks.withIndex()) { ranges[2 * i] = m.start; ranges[2 * i + 1] = m.end }
+        b.putIntArray(prefix + MARK_RANGES, ranges)
+        b.putStringArray(prefix + MARK_KINDS, Array(marks.size) { marks[it].kind.wireName })
+        if (marks.any { it.original != null }) b.putStringArray(prefix + MARK_ORIGINALS, Array(marks.size) { marks[it].original })
+    }
+
+    /**
+     * The marks under [prefix] for a text of [units] units. Marks are advisory, so a bad one never
+     * fails the reply: missing keys give no marks, arrays of different lengths give no marks, and
+     * a mark of an unknown kind, outside `0..units`, empty, overlapping the one before, or with an
+     * original over [OcrLimits.MAX_MARK_ORIGINAL_UNITS] units is ignored; at most
+     * [OcrLimits.MAX_MARKS] are kept.
+     */
+    private fun decodeMarks(b: Bundle, prefix: String, units: Int): List<OcrMark> {
+        val ranges = b.getIntArray(prefix + MARK_RANGES) ?: return emptyList()
+        val kinds = b.getStringArray(prefix + MARK_KINDS) ?: return emptyList()
+        val originals = b.getStringArray(prefix + MARK_ORIGINALS)
+        if (ranges.size != kinds.size * 2 || (originals != null && originals.size != kinds.size)) return emptyList()
+        val out = ArrayList<OcrMark>()
+        for (i in kinds.indices) {
+            if (out.size >= OcrLimits.MAX_MARKS) break
+            val kind = OcrMarkKind.fromWire(kinds[i]) ?: continue
+            val start = ranges[2 * i]
+            val end = ranges[2 * i + 1]
+            if (start < 0 || end > units || start >= end) continue
+            if (out.isNotEmpty() && start < out.last().end) continue
+            val original = originals?.get(i)
+            if (original != null && original.length > OcrLimits.MAX_MARK_ORIGINAL_UNITS) continue
+            out.add(OcrMark(start, end, kind, original))
+        }
+        return out
+    }
+
+    /**
      * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, fullUnits outside
-     * `0..OcrLimits.MAX_UNITS`, units outside `0..fullUnits`, truncated not 0 or 1) becomes `Err(Io)`. The file is checked by
+     * `0..OcrLimits.MAX_UNITS`, units outside `0..fullUnits`, truncated not 0 or 1) becomes `Err(Io)`;
+     * bad marks are only dropped ([decodeMarks]). The file is checked by
      * the caller ([RemoteEngine.ocrPage]).
      */
     fun decodeOcr(b: Bundle): PdfOcrText = when (b.getString(KIND)) {
@@ -555,7 +607,7 @@ object EngineWire {
             if (b.containsKey(UNITS) && b.containsKey(FULL_UNITS) && fullUnits in 0..OcrLimits.MAX_UNITS &&
                 units in 0..fullUnits && (truncated == 0 || truncated == 1)
             ) {
-                PdfOcrText.Ok(units, fullUnits, truncated == 1)
+                PdfOcrText.Ok(units, fullUnits, truncated == 1, decodeMarks(b, "", units), decodeMarks(b, FULL_PREFIX, fullUnits))
             } else {
                 PdfOcrText.Err(malformed())
             }
