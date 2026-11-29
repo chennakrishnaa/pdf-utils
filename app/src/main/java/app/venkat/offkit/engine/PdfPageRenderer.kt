@@ -255,7 +255,7 @@ sealed interface PdfOcrText {
  * - [TESSERACT]: Tesseract, words with their own confidence
  *   ([app.venkat.offkit.engine.ocr.OcrConfidenceFilter]). The default ("Standard" in the UI).
  * - [PADDLE]: PaddleOCR, every word carrying its line's score
- *   ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter]). "Enhanced (experimental)" in the UI.
+ *   ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter]). "Enhanced" in the UI.
  */
 enum class OcrEngineKind(val wireName: String) {
     TESSERACT("tesseract"),
