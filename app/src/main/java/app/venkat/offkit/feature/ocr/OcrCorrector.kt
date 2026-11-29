@@ -11,31 +11,28 @@ import java.util.Locale
  * run is recognised, because each page is its own engine request and the confident copy of a
  * word may be on another page.
  *
- * Inputs per page: the text, its marks (a [OcrMarkKind.DOUBTFUL] mark carries the word's
- * uncertain characters with their probabilities and alternatives, [OcrMark.candidates]) and, for the whole run,
- * the anchor words the engine sent (`PdfOcrText.Ok.anchors`: letters only, 4+ long, own
- * confidence at least [PaddleConfidenceFilter.ANCHOR_WORD_CONFIDENCE], never doubtful).
+ * Inputs per page: the text, its marks (a [OcrMarkKind.DOUBTFUL] mark carries the model's CTC
+ * evidence over the word's time span, [OcrMark.ctc]) and, for the whole run, the anchor words
+ * the engine sent (`PdfOcrText.Ok.anchors`: letters only, 4+ long, own confidence at least
+ * [PaddleConfidenceFilter.ANCHOR_WORD_CONFIDENCE], never doubtful, from kept lines only).
+ * Doubtful words of lines only the full text holds are marked and corrected there too (F1).
  *
  * A doubtful word is corrected only when all of these hold:
  * - a. it is letters only and at least [PaddleConfidenceFilter.MIN_ANCHOR_LENGTH] long;
  * - b. it does not itself equal an anchor (case ignored);
- * - c. replacing exactly one character by one of that character's sent alternatives (same
- *   length, so no insertion or deletion) gives a string equal to an anchor, case ignored;
- * - d. that character's own probability is below the doubtful threshold
- *   ([PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE] / 100);
- * - d2. the alternative's probability is at least
- *   [PaddleConfidenceFilter.MIN_ALTERNATIVE_RATIO] times that character's own (besides the
- *   engine's [PaddleConfidenceFilter.ALTERNATIVE_FLOOR]): a clear reading is not overruled by a
- *   faint alternative;
- * - e. exactly one distinct anchor (case ignored) is reachable that way over all positions and
- *   alternatives;
+ * - c. a candidate is an anchor of the same length that differs from the reading in exactly one
+ *   position, case ignored; its spelling is the reading with that one letter replaced by the
+ *   anchor's;
+ * - d. with the CTC forward algorithm over the mark's evidence ([CtcForward]), the gap
+ *   ln P(reading) - ln P(candidate) is at most [MAX_CTC_GAP] nats;
+ * - e. exactly one distinct anchor (case ignored) qualifies; two or more give no correction;
  * - f. anchors come from the whole run and only from words that were not doubtful (the engine
  *   sends only such words, and no word that starts a line after a hyphenated line end).
  *
  * The corrected word keeps the reading's other characters; the replacing letter takes the case
- * of the character it replaces (upper or lower case), whatever case the model gave the
- * alternative; a replaced character without case (or an alternative whose case change would
- * change its length) takes the alternative as given. Its mark becomes
+ * of the character it replaces (upper or lower case), whatever case the anchor has; a replaced
+ * character without case (or a letter whose case change would change its length) takes the
+ * anchor's letter as given. Its mark becomes
  * [OcrMarkKind.CORRECTED] with [OcrMark.original] the first reading. The text keeps its length,
  * so no other mark moves. Words not corrected stay [OcrMarkKind.DOUBTFUL]. Running the corrector
  * on its own output changes nothing.
@@ -115,34 +112,66 @@ object OcrCorrector {
         if (word.length < PaddleConfidenceFilter.MIN_ANCHOR_LENGTH || !PaddleConfidenceFilter.isLettersOnly(word)) return null
         // b. the reading itself is confirmed elsewhere: leave it.
         if (word.lowercase(Locale.ROOT) in anchors) return null
-        val cs = mark.candidates
-        if (cs.isEmpty()) return null
-        // Each candidate must sit on the word as read (offsets within it, characters as sent).
-        if (cs.any { c -> c.at < 0 || c.at + c.text.length > word.length || !word.startsWith(c.text, c.at) }) return null
-        val threshold = PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE / 100f
-        var reached: String? = null
+        val ev = mark.ctc ?: return null
+        val lower = word.lowercase(Locale.ROOT)
+        if (lower.length != word.length) return null
+        var readingLp = Double.NaN
         var result: String? = null
-        for (c in cs) {
-            val at = c.at
-            // d. only a character the model was unsure of.
-            if (!(c.probability < threshold)) continue
-            for (alt in c.alternatives) {
-                // d2. the alternative is not much weaker than the reading.
-                if (!(alt.probability >= PaddleConfidenceFilter.MIN_ALTERNATIVE_RATIO * c.probability)) continue
-                // c. one substitution, same length; the new letter in the case of the one it replaces.
-                val letter = inCaseOf(alt.text, c.text)
-                if (letter == c.text || letter.length != c.text.length) continue
-                val candidate = word.substring(0, at) + letter + word.substring(at + c.text.length)
-                val key = candidate.lowercase(Locale.ROOT)
-                if (key !in anchors) continue
-                // e. exactly one distinct anchor.
-                if (reached != null && reached != key) return null
-                reached = key
-                if (result == null) result = candidate
+        for (anchor in anchors) {
+            // c. same length, exactly one position differs (case ignored).
+            if (anchor.length != lower.length) continue
+            var at = -1
+            var diffs = 0
+            for (i in lower.indices) {
+                if (anchor[i] != lower[i]) {
+                    at = i
+                    if (++diffs > 1) break
+                }
             }
+            if (diffs != 1) continue
+            // The new letter in the case of the one it replaces.
+            val letter = inCaseOf(anchor[at].toString(), word[at].toString())
+            if (letter.length != 1) continue
+            val candidate = word.substring(0, at) + letter + word.substring(at + 1)
+            if (readingLp.isNaN()) readingLp = CtcForward.logProb(ev, word)
+            if (readingLp == Double.NEGATIVE_INFINITY) return null
+            // d. the model's own evidence finds the candidate nearly as likely as the reading.
+            val gap = readingLp - CtcForward.logProb(ev, candidate)
+            if (!(gap <= MAX_CTC_GAP)) continue
+            // e. exactly one distinct anchor qualifies.
+            if (result != null) return null
+            result = candidate
         }
         return result
     }
+
+    /**
+     * The gap (ln P(reading) - ln P(candidate), nats) of every same-length anchor one letter away
+     * from doubtful [word], for diagnostics and tests: anchor (lower case) to gap. Empty without evidence.
+     */
+    internal fun gaps(word: String, mark: OcrMark, anchors: Set<String>): Map<String, Double> {
+        val ev = mark.ctc ?: return emptyMap()
+        val lower = word.lowercase(Locale.ROOT)
+        if (lower.length != word.length) return emptyMap()
+        val out = LinkedHashMap<String, Double>()
+        val readingLp by lazy { CtcForward.logProb(ev, word) }
+        for (anchor in anchors) {
+            if (anchor.length != lower.length || anchor == lower) continue
+            val at = lower.indices.filter { anchor[it] != lower[it] }.singleOrNull() ?: continue
+            val letter = inCaseOf(anchor[at].toString(), word[at].toString())
+            if (letter.length != 1) continue
+            out[anchor] = readingLp - CtcForward.logProb(ev, word.substring(0, at) + letter + word.substring(at + 1))
+        }
+        return out
+    }
+
+    /**
+     * Largest gap, in nats, between the CTC log probability of the reading and of the corrected
+     * spelling at which a correction is made. Measured (F1): a misread handwritten name on a real
+     * scan had a gap of 3.0, while correctly read confident words were at least 10.1 from their
+     * nearest different same-length anchor.
+     */
+    const val MAX_CTC_GAP = 5.0
 
     /**
      * [alt] in the case of [read], the character it replaces: upper-cased when [read] is an

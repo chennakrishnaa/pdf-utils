@@ -176,18 +176,28 @@ class PaddleOrtEndToEndTest {
         val anchors = HashSet<String>()
         for (name in names) {
             val lines = run(page("$name-300.png"))
-            fun wire(ms: List<OcrMark>) = ms.map { it.copy(candidates = EngineWire.decodeCands(EngineWire.encodeCands(it.candidates), it.end - it.start)) }
+            // The evidence as the wire carries it (label table + slot bytes, rebuilt and validated as decodePool does).
+            fun wire(ms: List<OcrMark>) = ms.map { m -> m.copy(ctc = m.ctc?.let { app.venkat.offkit.engine.CtcEvidence.of(it.labels, it.bytes()) }) }
             val f = PaddleConfidenceFilter.filteredMarked(lines)
             val (ft, _, fm) = OcrLimits.cleanMarked(f.text.trimEnd('\n'), f.marks)
             val u = PaddleConfidenceFilter.fullMarked(lines)
             val (ut, _, um) = OcrLimits.cleanMarked(u.text.trimEnd('\n'), u.marks)
             texts += ft; marks += wire(fm); fullTexts += ut; fullMarks += wire(um)
             val a = PaddleConfidenceFilter.anchorWords(lines)
-            println("PaddleOrtEndToEndTest corrector $name: ${a.size} anchors, ${fm.size} doubtful, ${fm.count { it.candidates.isNotEmpty() }} with candidates")
+            println("PaddleOrtEndToEndTest corrector $name: ${a.size} anchors, ${fm.size} doubtful, ${um.size} doubtful in the full text, ${um.count { it.ctc != null }} with evidence")
             anchors += OcrCorrector.anchorSet(a)
         }
         val before = OcrResult(texts, listOf(1, 2, 3), 0, false, fullTexts, true, marks, fullMarks)
         val after = OcrCorrector.correct(before, anchors)
+        // Every doubtful word with evidence: its smallest gap to a one-letter-different same-length anchor.
+        for ((i, name) in names.withIndex()) {
+            for (m in before.fullMarks[i]) {
+                if (m.ctc == null) continue
+                val w = before.fullPages[i].substring(m.start, m.end)
+                val g = OcrCorrector.gaps(w, m, anchors).values.minOrNull()
+                println("PaddleOrtEndToEndTest corrector $name gap: ${w.length}-letter doubtful word, smallest gap ${g?.let { "%.2f".format(it) } ?: "none (no such anchor)"}")
+            }
+        }
         var right = 0
         var wrong = 0
         for ((i, name) in names.withIndex()) {

@@ -1,6 +1,5 @@
 package app.venkat.offkit.engine
 
-import app.venkat.offkit.engine.ocr.OcrCandidate
 
 import java.io.File
 import kotlin.math.ceil
@@ -278,14 +277,13 @@ data class OcrMark(
     val kind: OcrMarkKind,
     val original: String? = null,
     /**
-     * For a [OcrMarkKind.DOUBTFUL] mark of the Enhanced engine: the word's uncertain characters
-     * (those the corrector may replace: own probability below the doubtful threshold), each with
-     * its offset in the word, its probability and its usable alternatives
-     * ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.candidatesOf]); empty when none or not
+     * For a [OcrMarkKind.DOUBTFUL] mark of the Enhanced engine: the model's per-step evidence over
+     * the word's time span ([CtcEvidence], see
+     * [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.evidenceOf]); null when none or not
      * known. Used only by the corrector; never shown, never saved. Advisory on the wire: may be
      * dropped to keep the reply within [OcrLimits.MAX_REPLY_BYTES].
      */
-    val candidates: List<OcrCandidate> = emptyList(),
+    val ctc: CtcEvidence? = null,
 )
 
 /**
@@ -341,8 +339,8 @@ object OcrLimits {
     /** Longest [OcrMark.original] accepted, in UTF-16 units; a mark with a longer one is ignored. */
     const val MAX_MARK_ORIGINAL_UNITS = 200
 
-    /** Longest word (UTF-16 units) whose characters travel as candidates; longer words carry none. */
-    const val MAX_CANDIDATE_CHARS = 64
+    /** Longest word (UTF-16 units) that carries CTC evidence ([CtcEvidence]); longer words carry none. */
+    const val MAX_EVIDENCE_UNITS = 64
 
     /**
      * Most bytes of an OCR reply bundle as written to a Parcel (the whole `IEngineCallback.result`
@@ -356,8 +354,6 @@ object OcrLimits {
      */
     const val MAX_REPLY_BYTES = 256 * 1024
 
-    /** Most alternatives per character on the wire. */
-    const val MAX_CANDIDATE_ALTERNATIVES = 3
 
     /** Most anchor words per page on the wire ([PdfOcrText.Ok.anchors]); later ones are dropped. */
     const val MAX_ANCHORS = 3_000

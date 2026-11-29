@@ -1,7 +1,11 @@
 package app.venkat.offkit.engine.ocr.paddle
 
+import app.venkat.offkit.engine.CtcEvidence
 import app.venkat.offkit.engine.JobControl
+import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.ocr.OcrChar
 import app.venkat.offkit.engine.ocr.OcrLine
+import app.venkat.offkit.engine.ocr.PaddleConfidenceFilter
 import app.venkat.offkit.engine.ocr.OcrWord
 import kotlin.math.max
 import kotlin.math.min
@@ -156,10 +160,31 @@ class PaddlePipeline(
                     // not make "word," doubtful. A word with neither keeps its lowest character's
                     // (it is never marked doubtful nor an anchor anyway).
                     val counted = cs.filter { c -> c.text.codePoints().anyMatch { Character.isLetterOrDigit(it) } }.ifEmpty { cs }
-                    out.add(OcrWord(text, counted.minOf { it.probability } * 100, line, cs))
+                    val conf = counted.minOf { it.probability } * 100
+                    val until = if (k < d.chars.size) d.chars[k].step else d.steps
+                    out.add(OcrWord(text, conf, line, cs, evidenceOf(d, text, cs, conf, until)))
                 }
                 start = k + 1
             }
+        }
+
+        /**
+         * The CTC evidence of a word ([CtcDecoder.evidence]) when the corrector could use it: its
+         * own confidence [conf] is below [PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE], it is
+         * letters only, [PaddleConfidenceFilter.MIN_ANCHOR_LENGTH] to [OcrLimits.MAX_EVIDENCE_UNITS]
+         * units, one unit per character, and every character knows its step.
+         *
+         * The word's time span: from the step that emitted its first character (inclusive) to
+         * [until] (exclusive), the step that emitted the character after the word, which is the
+         * space that ends it, or the end of the block for the line's last word. So the span holds
+         * the word's own steps with the blanks and repeats between and after its letters, and
+         * none of the steps of the space or of the blanks before the word.
+         */
+        private fun evidenceOf(d: Decoded, text: String, cs: List<OcrChar>, conf: Float, until: Int): CtcEvidence? {
+            if (!(conf < PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE) || d.steps == 0) return null
+            if (text.length < PaddleConfidenceFilter.MIN_ANCHOR_LENGTH || text.length > OcrLimits.MAX_EVIDENCE_UNITS) return null
+            if (!PaddleConfidenceFilter.isLettersOnly(text) || cs.size != text.length || cs.any { it.step < 0 }) return null
+            return CtcDecoder.evidence(d, cs[0].step, until)
         }
 
         /** Detection input size (width, height): long side <= 1600, never upscaled, multiples of 32. */

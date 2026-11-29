@@ -69,6 +69,9 @@ const val TAG_OCR_CORRECTIONS = "ocr_corrections"
 /** Entry [index] (0-based) of the corrections list. */
 fun ocrCorrectionTag(index: Int): String = "ocr_correction_$index"
 
+/** The hint that corrections exist only in uncertain text (under the "Show uncertain text" switch). */
+const val TAG_OCR_CORRECTIONS_IN_UNCERTAIN = "ocr_corrections_in_uncertain"
+
 /** The "and N more" line under a capped corrections list. */
 const val TAG_OCR_CORRECTIONS_MORE = "ocr_corrections_more"
 
@@ -183,6 +186,16 @@ internal fun OcrResultScreen(
             }
             if (result.hasUncertain) {
                 item(key = "uncertain") { UncertainSwitch(state.showUncertain, enabled = busy == null, onChange = onShowUncertain) }
+                if (result.correctionsOnlyInUncertain) {
+                    item(key = "uncertainCorrections") {
+                        Text(
+                            stringResource(R.string.ocr_corrections_in_uncertain),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().testTag(TAG_OCR_CORRECTIONS_IN_UNCERTAIN),
+                        )
+                    }
+                }
             }
             itemsIndexed(shown, key = { _, i -> i }) { _, i ->
                 PageBlock(result.pageNumbers[i], text.pages[i], text.marksOf(i))

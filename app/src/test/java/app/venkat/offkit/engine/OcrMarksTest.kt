@@ -38,9 +38,9 @@ class OcrMarksTest {
         val full = PaddleConfidenceFilter.fullMarked(lines)
         assertEquals("faint wrd\n" + filtered.text, full.text)
         assertEquals(PaddleConfidenceFilter.fullText(lines), full.text)
-        // The dropped line's words are not marked; the others moved by its length.
-        assertEquals(listOf("brvo", "delta", "f0xtrot"), words(full))
-        assertEquals(filtered.marks.map { it.start + 10 }, full.marks.map { it.start })
+        // F1: the dropped line's doubtful words are marked too (full text only); the others moved by its length.
+        assertEquals(listOf("faint", "wrd", "brvo", "delta", "f0xtrot"), words(full))
+        assertEquals(listOf(0, 6) + filtered.marks.map { it.start + 10 }, full.marks.map { it.start })
     }
 
     @Test

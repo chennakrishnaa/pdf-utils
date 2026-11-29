@@ -50,6 +50,7 @@
     <string name="ocr_try_enhanced_engine">Try the Enhanced engine</string>
     <string name="ocr_result_unclear">No clear text was found. Turn on Show uncertain text to see what was recognised</string>
     <string name="ocr_show_uncertain">Show uncertain text</string>
+    <string name="ocr_corrections_in_uncertain">Some corrected words are in uncertain text.</string>
     <string name="ocr_show_uncertain_note">Marks that didn\'t look like text, such as signatures and logos, are hidden unless this is on.</string>
     <string name="ocr_switch_on">On</string>
     <string name="ocr_switch_off">Off</string>

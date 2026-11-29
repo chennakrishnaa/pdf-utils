@@ -41,8 +41,6 @@ import app.venkat.offkit.core.textexport.DocxWriter
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
-import app.venkat.offkit.engine.ocr.OcrAlternative
-import app.venkat.offkit.engine.ocr.OcrCandidate
 import app.venkat.offkit.feature.ocr.TAG_OCR_MARKS_NOTE
 import app.venkat.offkit.feature.ocr.OcrMarkedWords
 import app.venkat.offkit.feature.ocr.OcrCorrectedWords
@@ -620,8 +618,8 @@ class OcrScreenTest {
     fun aCorrectedWordIsListedTaggedAndCopiedPlain() {
         val d = OcrMarkKind.DOUBTFUL
         // Page 1 read "quimdle" doubtfully (its 'm' unsure, 'n' the alternative); page 2 read "Quindle" clearly.
-        val chars = listOf(OcrCandidate(3, "m", 0.3f, listOf(OcrAlternative("n", 0.6f))))
-        fake.ocrMarks[0] = listOf(OcrMark(4, 11, d, candidates = chars), OcrMark(16, 20, d))
+        val chars = CtcTestEvidence.mark(4, "quimdle", 3, 'n').ctc
+        fake.ocrMarks[0] = listOf(OcrMark(4, 11, d, ctc = chars), OcrMark(16, 20, d))
         fake.ocrAnchors[1] = listOf("Quindle")
         toResult(mapOf(0 to "The quimdle ran zorp", 1 to "Quindle again"))
         assertTrue(exists(TAG_OCR_CORRECTIONS))
