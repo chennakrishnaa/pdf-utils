@@ -13,7 +13,7 @@ import app.venkat.offkit.engine.PdfError
  * One explicit signal decides, the same in this process and across the engine process boundary
  * (FR-5):
  * - `Io` whose cause is an [OcrEngineLoadException]: raised only by the Enhanced recogniser's load
- *   path (`PaddleRecognizer.init`: native runtime does not link, a model cannot be opened or
+ *   path (the recogniser's first-call load in the engine: native runtime does not link, a model cannot be opened or
  *   parsed, the dictionary is invalid) and by the engine when it has no recogniser for the kind
  *   (`OcrPageOp`). `EngineWire` carries it as an explicit error kind and rebuilds an
  *   [OcrEngineLoadException]; a reply without that kind is a plain `IOException`, never a fallback.
