@@ -221,9 +221,12 @@ class PaddleUnitTest {
 
     @Test
     fun withFewRowsOnlyALargeGapStartsAParagraph() {
-        // Two rows: the only pitch is the median. A 30 px gap after a 40 px heading is no break...
+        // Two rows: the only pitch is the median. A 30 px gap between 20 px rows is no break...
+        val near = listOf(box(50.0, 100.0, 450.0, 120.0), box(50.0, 150.0, 450.0, 170.0))
+        assertEquals(listOf(false, false), starts(near))
+        // ...(a 40 px row over a 20 px one is a heading: a break by height, not by the gap)...
         val heading = listOf(box(50.0, 100.0, 450.0, 140.0), box(50.0, 170.0, 450.0, 190.0))
-        assertEquals(listOf(false, false), starts(heading))
+        assertEquals(listOf(false, true), starts(heading))
         // ...a gap of more than 1.5 line heights is.
         val far = listOf(box(50.0, 100.0, 450.0, 120.0), box(50.0, 151.0, 450.0, 171.0))
         assertEquals(listOf(false, true), starts(far))
@@ -249,6 +252,101 @@ class PaddleUnitTest {
         assertEquals(listOf(false, false, false, false), ReadingOrder.paragraphStarts(boxes, rows).toList())
         assertTrue(ReadingOrder.paragraphStarts(emptyList(), emptyList()).isEmpty())
         assertEquals(listOf(false), ReadingOrder.paragraphStarts(boxes, listOf(listOf(0))).toList())
+    }
+
+    /** Rows of one column at [x0]..[x1]: each (height, empty space above it) in pixels, from y = 100. */
+    private fun column(spec: List<Pair<Double, Double>>, x0: Double = 50.0, x1: Double = 450.0): List<TextBox> {
+        var y = 100.0
+        return spec.map { (h, above) -> y += above; box(x0, y, x1, y + h).also { y += h } }
+    }
+
+    @Test
+    fun aHeadingAboveBodyTextStartsAParagraphThoughTheGapIsSmall() {
+        // REVIEW.md PD-6: a 60 px heading 20 px above 40 px body lines with a pitch of 50. The
+        // heading's pitch (70) is not over 1.4x the median and its gap (20) is under 0.5 x 60.
+        val boxes = column(listOf(60.0 to 0.0) + List(5) { 40.0 to if (it == 0) 20.0 else 10.0 })
+        assertEquals(listOf(false, true, false, false, false, false), starts(boxes))
+    }
+
+    @Test
+    fun aHeadingAfterBodyTextStartsAParagraphAndSoDoesTheBodyBelowIt() {
+        val boxes = column(List(4) { 40.0 to 10.0 } + listOf(60.0 to 20.0) + List(2) { 40.0 to if (it == 0) 20.0 else 10.0 })
+        assertEquals(listOf(false, false, false, false, true, true, false), starts(boxes))
+    }
+
+    @Test
+    fun aOneLineParagraphBetweenHeadings() {
+        val boxes = column(listOf(60.0 to 0.0, 40.0 to 20.0, 60.0 to 20.0) + List(3) { 40.0 to if (it == 0) 20.0 else 10.0 })
+        assertEquals(listOf(false, true, true, true, false, false), starts(boxes))
+    }
+
+    @Test
+    fun bodyLinesWithTenPercentHeightNoiseStayOneParagraph() {
+        // 40 px +-10 %, pitch about 50, including a first line smaller than the next (36 then 44)
+        // and the largest neighbour ratio 44 / 36 = 1.22.
+        val hs = listOf(36.0, 44.0, 38.0, 42.0, 40.0, 44.0, 36.0, 43.0, 37.0, 41.0)
+        val boxes = column(hs.mapIndexed { k, h -> h to if (k == 0) 0.0 else 10.0 })
+        assertEquals(List(hs.size) { false }, starts(boxes))
+        // Same on a page of two such rows (no median: the rows are compared with each other).
+        assertEquals(listOf(false, false), starts(column(listOf(36.0 to 0.0, 44.0 to 10.0))))
+        // One tall box in a row of three does not make the row taller (median of its boxes): the
+        // second row (y 146 to 190) gets a 64 px box and another 44 px one.
+        val withTallBox = boxes + box(460.0, 136.0, 480.0, 200.0) + box(490.0, 146.0, 600.0, 190.0)
+        val rows = ReadingOrder.order(withTallBox).flatten()
+        assertEquals(hs.size, rows.size)
+        assertEquals(List(hs.size) { false }, ReadingOrder.paragraphStarts(withTallBox, rows).toList())
+    }
+
+    @Test
+    fun twoColumnsWithNoisyHeightsBreakOnlyAtTheColumnChange() {
+        val hs = listOf(18.0, 22.0, 19.0, 21.0)
+        val boxes = hs.mapIndexed { r, h -> box(50.0, 100.0 + r * 30, 450.0, 100.0 + r * 30 + h) } +
+            hs.reversed().mapIndexed { r, h -> box(490.0, 100.0 + r * 30, 890.0, 100.0 + r * 30 + h) }
+        assertEquals((0 until 8).toList(), ReadingOrder.order(boxes).flatten().flatten())
+        assertEquals(listOf(false, false, false, false, true, false, false, false), starts(boxes))
+        // A heading on top of each column: the column change, and the body after each heading.
+        val headed = column(listOf(60.0 to 0.0) + List(3) { 40.0 to if (it == 0) 20.0 else 10.0 }) +
+            column(listOf(60.0 to 0.0) + List(3) { 40.0 to if (it == 0) 20.0 else 10.0 }, 500.0, 900.0)
+        assertEquals((0 until 8).toList(), ReadingOrder.order(headed).flatten().flatten())
+        assertEquals(listOf(false, true, false, false, true, true, false, false), starts(headed))
+    }
+
+    // ---- ReadingOrder: deep layouts ----
+
+    @Test
+    fun columnsBelowManyEvenlySpacedRowsAreStillReadColumnByColumn() {
+        // REVIEW.md PD-7: 50 full-width rows peel off one per cut; the two columns below them
+        // (40 px gutter) used to fall into one leaf at the 40th cut and be merged line by line.
+        val boxes = ArrayList<TextBox>()
+        for (r in 0 until 50) boxes.add(box(50.0, 100.0 + r * 30, 890.0, 120.0 + r * 30))
+        for (c in 0 until 2) for (r in 0 until 10) boxes.add(box(50.0 + c * 440, 1600.0 + r * 30, 450.0 + c * 440, 1620.0 + r * 30))
+        val rows = ReadingOrder.order(boxes).flatten()
+        assertEquals(boxes.indices.map { listOf(it) }, rows)
+        assertEquals(List(70) { it == 60 }, ReadingOrder.paragraphStarts(boxes, rows).toList())
+    }
+
+    @Test
+    fun aStaircaseOfMaxBoxesComesOutExactlyOnceInOrderAndFast() {
+        val n = PaddlePipeline.MAX_BOXES
+        // Each box 1 px below and right of the previous one: every cut peels off one box.
+        val stair = (0 until n).map { i -> box(i * 3.0, i * 3.0, i * 3.0 + 2, i * 3.0 + 2) }
+        // Two interleaved staircases going opposite ways across the page, and a shuffled input.
+        val cross = (0 until n).map { i ->
+            val x = if (i % 2 == 0) i * 3.0 else (n - i) * 3.0
+            box(x, i * 3.0, x + 2, i * 3.0 + 2)
+        }
+        val shuffled = stair.shuffled(java.util.Random(7))
+        for ((name, boxes) in listOf("stair" to stair, "cross" to cross, "shuffled" to shuffled)) {
+            val t0 = System.nanoTime()
+            val got = ReadingOrder.order(boxes).flatten().flatten()
+            val ms = (System.nanoTime() - t0) / 1e6
+            println("PaddleUnitTest reading order of a $name of $n boxes: %.0f ms".format(ms))
+            assertEquals("$name: every box exactly once", boxes.indices.toList(), got.sorted())
+            assertEquals("$name: deterministic", got, ReadingOrder.order(boxes).flatten().flatten())
+            assertTrue("$name took $ms ms", ms < 10_000)
+            // Top to bottom (the boxes do not overlap vertically).
+            assertEquals(got.sortedBy { boxes[it].y0 }, got)
+        }
     }
 
     // ---- PaddlePipeline ----
