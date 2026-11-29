@@ -25,6 +25,8 @@ import app.venkat.offkit.engine.PdfResult
 import app.venkat.offkit.engine.ReaderPassword
 import app.venkat.offkit.engine.RenderLimits
 import app.venkat.offkit.engine.RenderRequest
+import app.venkat.offkit.engine.ocr.OcrAlternative
+import app.venkat.offkit.engine.ocr.OcrChar
 import java.io.File
 import java.io.IOException
 
@@ -228,6 +230,12 @@ object EngineWire {
     private const val MARK_KINDS = "markKinds"
     private const val MARK_ORIGINALS = "markOriginals"
     private const val FULL_PREFIX = "full:"
+    /** Per mark, its characters' candidates ([encodeChars]); left out when no mark has any. */
+    private const val MARK_CHARS = "markChars"
+    /** The page's anchor words, a string array ([PdfOcrText.Ok.anchors]); left out when none. */
+    private const val OCR_ANCHORS = "ocrAnchors"
+    private const val CHAR_SEP = '\u001E'
+    private const val FIELD_SEP = '\u001F'
 
     // ---------------------------------------------------------------- requests
 
@@ -548,6 +556,7 @@ object EngineWire {
             putInt(TRUNCATED, if (r.truncated) 1 else 0)
             encodeMarks(this, "", r.marks)
             encodeMarks(this, FULL_PREFIX, r.fullMarks)
+            if (r.anchors.isNotEmpty()) putStringArray(OCR_ANCHORS, r.anchors.take(OcrLimits.MAX_ANCHORS).toTypedArray())
         }
         is PdfOcrText.Err -> encodeResult(PdfResult.Err(r.error))
     }
@@ -564,6 +573,62 @@ object EngineWire {
         b.putIntArray(prefix + MARK_RANGES, ranges)
         b.putStringArray(prefix + MARK_KINDS, Array(marks.size) { marks[it].kind.wireName })
         if (marks.any { it.original != null }) b.putStringArray(prefix + MARK_ORIGINALS, Array(marks.size) { marks[it].original })
+        if (marks.any { it.chars.isNotEmpty() }) b.putStringArray(prefix + MARK_CHARS, Array(marks.size) { encodeChars(marks[it].chars) })
+    }
+
+    /**
+     * A word's candidates in one string: per character `text US probability (US alt US prob)*`,
+     * characters joined by RS (U+001E, U+001F; probabilities as [Float.toString]). Empty when
+     * there are none, more than [OcrLimits.MAX_CANDIDATE_CHARS], or a text holds a separator.
+     */
+    internal fun encodeChars(chars: List<OcrChar>): String {
+        if (chars.isEmpty() || chars.size > OcrLimits.MAX_CANDIDATE_CHARS) return ""
+        val sb = StringBuilder()
+        for ((i, c) in chars.withIndex()) {
+            if (i > 0) sb.append(CHAR_SEP)
+            if (!wireSafe(c.text)) return ""
+            sb.append(c.text).append(FIELD_SEP).append(c.probability)
+            for (a in c.alternatives.take(OcrLimits.MAX_CANDIDATE_ALTERNATIVES)) {
+                if (!wireSafe(a.text)) return ""
+                sb.append(FIELD_SEP).append(a.text).append(FIELD_SEP).append(a.probability)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun wireSafe(t: String) = t.isNotEmpty() && t.length <= 2 && t.none { it == CHAR_SEP || it == FIELD_SEP }
+
+    /** The inverse of [encodeChars]; anything malformed (or null) gives no candidates. */
+    internal fun decodeChars(s: String?): List<OcrChar> {
+        if (s.isNullOrEmpty() || s.length > OcrLimits.MAX_CANDIDATE_CHARS * 64) return emptyList()
+        val parts = s.split(CHAR_SEP)
+        if (parts.size > OcrLimits.MAX_CANDIDATE_CHARS) return emptyList()
+        val out = ArrayList<OcrChar>(parts.size)
+        for (p in parts) {
+            val f = p.split(FIELD_SEP)
+            if (f.size % 2 != 0 || f.size > 2 + 2 * OcrLimits.MAX_CANDIDATE_ALTERNATIVES) return emptyList()
+            val alts = ArrayList<OcrAlternative>()
+            for (k in 0 until f.size / 2) {
+                val text = f[2 * k]
+                val prob = f[2 * k + 1].toFloatOrNull()
+                if (!wireSafe(text) || prob == null || !(prob >= 0f && prob <= 1f)) return emptyList()
+                if (k > 0) alts.add(OcrAlternative(text, prob))
+            }
+            out.add(OcrChar(f[0], f[1].toFloat(), alts))
+        }
+        return out
+    }
+
+    /** Anchor words of a reply: missing gives none; a bad entry is dropped; at most [OcrLimits.MAX_ANCHORS]. */
+    private fun decodeAnchors(b: Bundle): List<String> {
+        val raw = b.getStringArray(OCR_ANCHORS) ?: return emptyList()
+        val out = ArrayList<String>()
+        for (a in raw) {
+            if (out.size >= OcrLimits.MAX_ANCHORS) break
+            if (a == null || a.length > OcrLimits.MAX_ANCHOR_UNITS || !a.codePoints().allMatch { Character.isLetter(it) } || a.isEmpty()) continue
+            out.add(a)
+        }
+        return out
     }
 
     /**
@@ -577,6 +642,7 @@ object EngineWire {
         val ranges = b.getIntArray(prefix + MARK_RANGES) ?: return emptyList()
         val kinds = b.getStringArray(prefix + MARK_KINDS) ?: return emptyList()
         val originals = b.getStringArray(prefix + MARK_ORIGINALS)
+        val chars = b.getStringArray(prefix + MARK_CHARS)?.takeIf { it.size == kinds.size }
         if (ranges.size != kinds.size * 2 || (originals != null && originals.size != kinds.size)) return emptyList()
         val out = ArrayList<OcrMark>()
         for (i in kinds.indices) {
@@ -588,7 +654,8 @@ object EngineWire {
             if (out.isNotEmpty() && start < out.last().end) continue
             val original = originals?.get(i)
             if (original != null && original.length > OcrLimits.MAX_MARK_ORIGINAL_UNITS) continue
-            out.add(OcrMark(start, end, kind, original))
+            val cands = if (kind == OcrMarkKind.DOUBTFUL) decodeChars(chars?.get(i)) else emptyList()
+            out.add(OcrMark(start, end, kind, original, cands.takeIf { cs -> cs.sumOf { it.text.length } == end - start }.orEmpty()))
         }
         return out
     }
@@ -596,7 +663,7 @@ object EngineWire {
     /**
      * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, fullUnits outside
      * `0..OcrLimits.MAX_UNITS`, units outside `0..fullUnits`, truncated not 0 or 1) becomes `Err(Io)`;
-     * bad marks are only dropped ([decodeMarks]). The file is checked by
+     * bad marks, candidates and anchors are only dropped ([decodeMarks], [decodeChars]). The file is checked by
      * the caller ([RemoteEngine.ocrPage]).
      */
     fun decodeOcr(b: Bundle): PdfOcrText = when (b.getString(KIND)) {
@@ -607,7 +674,7 @@ object EngineWire {
             if (b.containsKey(UNITS) && b.containsKey(FULL_UNITS) && fullUnits in 0..OcrLimits.MAX_UNITS &&
                 units in 0..fullUnits && (truncated == 0 || truncated == 1)
             ) {
-                PdfOcrText.Ok(units, fullUnits, truncated == 1, decodeMarks(b, "", units), decodeMarks(b, FULL_PREFIX, fullUnits))
+                PdfOcrText.Ok(units, fullUnits, truncated == 1, decodeMarks(b, "", units), decodeMarks(b, FULL_PREFIX, fullUnits), decodeAnchors(b))
             } else {
                 PdfOcrText.Err(malformed())
             }

@@ -1,5 +1,7 @@
 package app.venkat.offkit.engine
 
+import app.venkat.offkit.engine.ocr.OcrChar
+
 import java.io.File
 import kotlin.math.ceil
 
@@ -244,6 +246,12 @@ sealed interface PdfOcrText {
      *
      * [marks] and [fullMarks]: the marked words of each text ([OcrMark], offsets into that text,
      * in text order, not overlapping, at most [OcrLimits.MAX_MARKS] each). Empty for Tesseract.
+     *
+     * [anchors]: the page's anchor words (Enhanced only; see
+     * [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.anchorWords]): distinct words of kept
+     * lines, letters only, read with high confidence. The UI process uses them, with the
+     * candidates of the doubtful marks ([OcrMark.chars]), to correct doubtful words across the
+     * pages of a run (`feature/ocr/OcrCorrector`). Empty for Tesseract.
      */
     data class Ok(
         val units: Int,
@@ -251,6 +259,7 @@ sealed interface PdfOcrText {
         val truncated: Boolean,
         val marks: List<OcrMark> = emptyList(),
         val fullMarks: List<OcrMark> = emptyList(),
+        val anchors: List<String> = emptyList(),
     ) : PdfOcrText
 
     /** `out` does not exist. */
@@ -263,7 +272,20 @@ sealed interface PdfOcrText {
  * change (null otherwise, and always null for [OcrMarkKind.DOUBTFUL]). Marks travel beside the
  * text (never inside it), so copied, shared and exported text is plain.
  */
-data class OcrMark(val start: Int, val end: Int, val kind: OcrMarkKind, val original: String? = null)
+data class OcrMark(
+    val start: Int,
+    val end: Int,
+    val kind: OcrMarkKind,
+    val original: String? = null,
+    /**
+     * For a [OcrMarkKind.DOUBTFUL] mark of the Enhanced engine: the word's characters as read,
+     * each with its probability and its alternatives at or above
+     * [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.ALTERNATIVE_FLOOR] (at most
+     * [OcrLimits.MAX_CANDIDATE_CHARS] characters; empty when not known). Used only by the
+     * corrector; never shown, never saved.
+     */
+    val chars: List<OcrChar> = emptyList(),
+)
 
 /**
  * What an [OcrMark] says. [wireName] is its stable name on the wire; a reader that does not know
@@ -271,10 +293,14 @@ data class OcrMark(val start: Int, val end: Int, val kind: OcrMarkKind, val orig
  *
  * - [DOUBTFUL]: the Enhanced engine was unsure of this word (a character below
  *   [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE]) in a line it
- *   kept. The result screen underlines it.
+ *   kept. The result screen underlines it (dotted).
+ * - [CORRECTED]: a doubtful word changed in one letter to match a word read confidently
+ *   elsewhere in the same run (`feature/ocr/OcrCorrector`); [OcrMark.original] is the first
+ *   reading. Made in the UI process only, never by the engine. Underlined solid.
  */
 enum class OcrMarkKind(val wireName: String) {
     DOUBTFUL("doubtful"),
+    CORRECTED("corrected"),
     ;
 
     companion object {
@@ -313,6 +339,18 @@ object OcrLimits {
 
     /** Longest [OcrMark.original] accepted, in UTF-16 units; a mark with a longer one is ignored. */
     const val MAX_MARK_ORIGINAL_UNITS = 200
+
+    /** Longest word (UTF-16 units) whose characters travel as candidates; longer words carry none. */
+    const val MAX_CANDIDATE_CHARS = 64
+
+    /** Most alternatives per character on the wire. */
+    const val MAX_CANDIDATE_ALTERNATIVES = 3
+
+    /** Most anchor words per page on the wire ([PdfOcrText.Ok.anchors]); later ones are dropped. */
+    const val MAX_ANCHORS = 3_000
+
+    /** Longest anchor word in UTF-16 units; longer words are not anchors. */
+    const val MAX_ANCHOR_UNITS = 64
 
     /**
      * Most bytes of the UTF-8 file, which holds two texts of at most [MAX_UNITS] units each:

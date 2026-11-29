@@ -3,6 +3,7 @@ package app.venkat.offkit.feature.ocr
 import app.venkat.offkit.core.textexport.TextExport
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.feature.reader.ReaderDocState
 
@@ -41,8 +42,11 @@ class OcrText(val pages: List<String>, private val marks: List<List<OcrMark>> = 
     /** The marks of page entry [index] (offsets into `pages[index]`), empty when it has none. */
     fun marksOf(index: Int): List<OcrMark> = marks.getOrNull(index).orEmpty()
 
-    /** Some page has a mark: the result screen explains the underline. */
-    val hasMarks: Boolean = marks.any { it.isNotEmpty() }
+    /** Some page has a doubtful mark: the result screen explains the dotted underline. */
+    val hasMarks: Boolean = marks.any { ms -> ms.any { it.kind == OcrMarkKind.DOUBTFUL } }
+
+    /** Words the corrector changed ([OcrCorrector]), first reading and corrected, in page order. */
+    val corrections: List<OcrCorrector.Correction> = OcrCorrector.corrections(pages, marks)
 
     /** Pages that gave some text. */
     val pagesWithText: Int = pages.count { it.isNotBlank() }
@@ -76,7 +80,8 @@ data class OcrResult(
     val recognised: Boolean = false,
     /**
      * The marks of each entry of [pages] ([OcrMark], offsets into that page's text; doubtful
-     * words of the Enhanced engine). Shorter than [pages] or empty: the rest have none.
+     * words of the Enhanced engine, and words [OcrCorrector] changed). Shorter than [pages] or
+     * empty: the rest have none.
      */
     val marks: List<List<OcrMark>> = emptyList(),
     /** The marks of each entry of [fullPages], as [marks]. */

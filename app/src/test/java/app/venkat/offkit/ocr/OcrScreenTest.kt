@@ -41,8 +41,14 @@ import app.venkat.offkit.core.textexport.DocxWriter
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
+import app.venkat.offkit.engine.ocr.OcrAlternative
+import app.venkat.offkit.engine.ocr.OcrChar
 import app.venkat.offkit.feature.ocr.TAG_OCR_MARKS_NOTE
 import app.venkat.offkit.feature.ocr.OcrMarkedWords
+import app.venkat.offkit.feature.ocr.OcrCorrectedWords
+import app.venkat.offkit.feature.ocr.TAG_OCR_CORRECTIONS
+import app.venkat.offkit.feature.ocr.TAG_OCR_CORRECTIONS_MORE
+import app.venkat.offkit.feature.ocr.ocrCorrectionTag
 import app.venkat.offkit.feature.ocr.ocrMarkedTextTag
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfError
@@ -608,5 +614,43 @@ class OcrScreenTest {
         assertFalse(textShown(string(R.string.ocr_marks_note)))
         assertFalse(exists(ocrMarkedTextTag(1)))
         assertFalse(exists(ocrMarkedTextTag(2)))
+    }
+
+    @Test
+    fun aCorrectedWordIsListedTaggedAndCopiedPlain() {
+        val d = OcrMarkKind.DOUBTFUL
+        // Page 1 read "quimdle" doubtfully (its 'm' unsure, 'n' the alternative); page 2 read "Quindle" clearly.
+        val chars = "quimdle".mapIndexed { i, c ->
+            if (i == 3) OcrChar("m", 0.3f, listOf(OcrAlternative("n", 0.6f)))
+            else OcrChar(c.toString(), 0.99f, emptyList())
+        }
+        fake.ocrMarks[0] = listOf(OcrMark(4, 11, d, chars = chars), OcrMark(16, 20, d))
+        fake.ocrAnchors[1] = listOf("Quindle")
+        toResult(mapOf(0 to "The quimdle ran zorp", 1 to "Quindle again"))
+        assertTrue(exists(TAG_OCR_CORRECTIONS))
+        assertTrue(textShown(string(R.string.ocr_corrections_note)))
+        assertEquals(app.getString(R.string.ocr_correction_entry, "quimdle", "quindle"), tagText(ocrCorrectionTag(0)))
+        assertFalse(exists(ocrCorrectionTag(1)))
+        assertFalse(exists(TAG_OCR_CORRECTIONS_MORE))
+        val node = rule.onNodeWithTag(ocrMarkedTextTag(1)).fetchSemanticsNode()
+        assertEquals(listOf("quindle"), node.config[OcrCorrectedWords])
+        assertEquals(listOf("zorp"), node.config[OcrMarkedWords])
+        val spoken = app.getString(R.string.ocr_marked_words, "zorp") + ". " +
+            app.getString(R.string.ocr_corrected_words, app.getString(R.string.ocr_corrected_word, "quimdle", "quindle"))
+        assertEquals(spoken, node.config[SemanticsProperties.StateDescription])
+        // A doubtful word remains, so the dotted-underline note stays too.
+        assertTrue(exists(TAG_OCR_MARKS_NOTE))
+        rule.onNodeWithTag(TAG_OCR_COPY).performClick()
+        rule.waitForIdle()
+        assertEquals("The quindle ran zorp\n\nQuindle again", clipText())
+    }
+
+    @Test
+    fun onlyDoubtfulMarksShowNoCorrections() {
+        fake.ocrMarks[0] = listOf(OcrMark(6, 10, OcrMarkKind.DOUBTFUL))
+        toResult(mapOf(0 to "First pqge", 1 to "Plain second page"))
+        assertTrue(exists(TAG_OCR_MARKS_NOTE))
+        assertFalse(exists(TAG_OCR_CORRECTIONS))
+        assertFalse(textShown(string(R.string.ocr_corrections_note)))
     }
 }

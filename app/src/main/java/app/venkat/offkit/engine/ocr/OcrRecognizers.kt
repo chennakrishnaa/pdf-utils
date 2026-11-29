@@ -18,6 +18,9 @@ interface OcrTextRule {
 
     /** [filteredText] with its marks (offsets into it). None by default (Tesseract). */
     fun filteredMarked(lines: List<OcrLine>): MarkedText = MarkedText(filteredText(lines), emptyList())
+
+    /** The page's anchor words for the corrector (`PdfOcrText.Ok.anchors`). None by default (Tesseract). */
+    fun anchorWords(lines: List<OcrLine>): List<String> = emptyList()
 }
 
 /** A page text and its [marks], in text order, offsets into [text]. */

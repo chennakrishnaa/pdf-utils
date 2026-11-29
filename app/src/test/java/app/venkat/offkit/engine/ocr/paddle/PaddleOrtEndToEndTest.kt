@@ -1,5 +1,10 @@
 package app.venkat.offkit.engine.ocr.paddle
 
+import app.venkat.offkit.engine.OcrLimits
+import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.remote.EngineWire
+import app.venkat.offkit.feature.ocr.OcrCorrector
+import app.venkat.offkit.feature.ocr.OcrResult
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.ocr.OcrLine
 import app.venkat.offkit.engine.ocr.OcrWord
@@ -7,6 +12,7 @@ import app.venkat.offkit.engine.ocr.PaddleConfidenceFilter
 import app.venkat.offkit.engine.ocr.PaddleRecognizer
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -152,6 +158,56 @@ class PaddleOrtEndToEndTest {
         }
         println("PaddleOrtEndToEndTest doubtful share %.4f (%d of %d)".format(marked.toDouble() / words, marked, words))
         assertTrue("$marked of $words doubtful", marked * 100 <= words)
+    }
+
+    /**
+     * No harm from the corrector (A2): the three clean A4 pages read as one Enhanced run, the
+     * candidates passed through their wire encoding, corrected over the run. The character error
+     * rate of no page (either view) may get worse; every correction is printed with whether the
+     * corrected word is in the ground truth (and the first reading is not).
+     */
+    @Test
+    fun correctorDoesNoHarmOnCleanPrint() {
+        val names = listOf("paras", "twocol", "symbols")
+        val texts = ArrayList<String>()
+        val marks = ArrayList<List<OcrMark>>()
+        val fullTexts = ArrayList<String>()
+        val fullMarks = ArrayList<List<OcrMark>>()
+        val anchors = HashSet<String>()
+        for (name in names) {
+            val lines = run(page("$name-300.png"))
+            fun wire(ms: List<OcrMark>) = ms.map { it.copy(chars = EngineWire.decodeChars(EngineWire.encodeChars(it.chars))) }
+            val f = PaddleConfidenceFilter.filteredMarked(lines)
+            val (ft, _, fm) = OcrLimits.cleanMarked(f.text.trimEnd('\n'), f.marks)
+            val u = PaddleConfidenceFilter.fullMarked(lines)
+            val (ut, _, um) = OcrLimits.cleanMarked(u.text.trimEnd('\n'), u.marks)
+            texts += ft; marks += wire(fm); fullTexts += ut; fullMarks += wire(um)
+            val a = PaddleConfidenceFilter.anchorWords(lines)
+            println("PaddleOrtEndToEndTest corrector $name: ${a.size} anchors, ${fm.size} doubtful, ${fm.count { it.chars.isNotEmpty() }} with candidates")
+            anchors += OcrCorrector.anchorSet(a)
+        }
+        val before = OcrResult(texts, listOf(1, 2, 3), 0, false, fullTexts, true, marks, fullMarks)
+        val after = OcrCorrector.correct(before, anchors)
+        var right = 0
+        var wrong = 0
+        for ((i, name) in names.withIndex()) {
+            val want = truth("$name.txt")
+            val truthWords = want.split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }.toSet()
+            for (c in OcrCorrector.corrections(listOf(after.pages[i]), listOf(after.marks[i]))) {
+                val ok = c.corrected in truthWords && c.original !in truthWords
+                if (ok) right++ else wrong++
+                println("PaddleOrtEndToEndTest corrector $name: ${c.original} -> ${c.corrected} (${if (ok) "right" else "WRONG"})")
+            }
+            for ((view, b, a) in listOf(Triple("filtered", before.pages[i], after.pages[i]), Triple("full", before.fullPages[i], after.fullPages[i]))) {
+                val cb = cer(b, want)
+                val ca = cer(a, want)
+                println("PaddleOrtEndToEndTest corrector $name $view: CER before %.5f, after %.5f".format(cb, ca))
+                assertTrue("$name $view CER $cb -> $ca", ca <= cb)
+            }
+        }
+        println("PaddleOrtEndToEndTest corrector: ${right + wrong} corrections, $right right, $wrong wrong")
+        // Idempotent on real data.
+        assertSame(after, OcrCorrector.correct(after, anchors))
     }
 
     /** Time, heap and the longest single model call for an A4 page at 300 dpi and a 12 MP page. */

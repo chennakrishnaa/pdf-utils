@@ -35,6 +35,7 @@ import app.venkat.offkit.ui.components.OffkitTextButton
 import app.venkat.offkit.ui.components.OffkitTonalButton
 import app.venkat.offkit.engine.OcrEngineKind
 import app.venkat.offkit.engine.OcrMark
+import app.venkat.offkit.engine.OcrMarkKind
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -62,12 +63,28 @@ fun ocrPageTag(number: Int): String = "ocr_page_$number"
 /** The explanatory line shown when the text on screen has marked words. */
 const val TAG_OCR_MARKS_NOTE = "ocr_marks_note"
 
+/** The corrections block: the line and the "first reading → corrected" list. */
+const val TAG_OCR_CORRECTIONS = "ocr_corrections"
+
+/** Entry [index] (0-based) of the corrections list. */
+fun ocrCorrectionTag(index: Int): String = "ocr_correction_$index"
+
+/** The "and N more" line under a capped corrections list. */
+const val TAG_OCR_CORRECTIONS_MORE = "ocr_corrections_more"
+
+/** At most this many corrections are listed; the rest are counted. */
+const val MAX_SHOWN_CORRECTIONS = 20
+
 /** The text node of page [number] when it has marked words. */
 fun ocrMarkedTextTag(number: Int): String = "ocr_marked_text_$number"
 
 /** The marked words of a text node ("Underlined words may be misread"), for tests. */
 val OcrMarkedWords = SemanticsPropertyKey<List<String>>("OcrMarkedWords")
 var SemanticsPropertyReceiver.ocrMarkedWords by OcrMarkedWords
+
+/** The corrected words of a text node (solid underline), as corrected, for tests. */
+val OcrCorrectedWords = SemanticsPropertyKey<List<String>>("OcrCorrectedWords")
+var SemanticsPropertyReceiver.ocrCorrectedWords by OcrCorrectedWords
 
 /** At most this many marked words are named to TalkBack per page. */
 private const val MAX_SPOKEN_MARKS = 20
@@ -161,6 +178,9 @@ internal fun OcrResultScreen(
                     )
                 }
             }
+            if (text.corrections.isNotEmpty()) {
+                item(key = "corrections") { Corrections(text.corrections) }
+            }
             if (result.hasUncertain) {
                 item(key = "uncertain") { UncertainSwitch(state.showUncertain, enabled = busy == null, onChange = onShowUncertain) }
             }
@@ -229,6 +249,35 @@ private fun Summary(state: OcrState.Done) {
     )
 }
 
+/** The line explaining corrections and the list "first reading → corrected", capped. */
+@Composable
+private fun Corrections(corrections: List<OcrCorrector.Correction>) {
+    Column(Modifier.fillMaxWidth().testTag(TAG_OCR_CORRECTIONS)) {
+        Text(
+            stringResource(R.string.ocr_corrections_note),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for ((i, c) in corrections.take(MAX_SHOWN_CORRECTIONS).withIndex()) {
+            Text(
+                stringResource(R.string.ocr_correction_entry, c.original, c.corrected),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 8.dp, top = 2.dp).testTag(ocrCorrectionTag(i)),
+            )
+        }
+        val more = corrections.size - MAX_SHOWN_CORRECTIONS
+        if (more > 0) {
+            Text(
+                pluralStringResource(R.plurals.ocr_corrections_more, more, more),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp, top = 2.dp).testTag(TAG_OCR_CORRECTIONS_MORE),
+            )
+        }
+    }
+}
+
 @Composable
 private fun PageBlock(number: Int, text: String, marks: List<OcrMark>) {
     val shown = remember(text) { capText(text, ExtractLimits.PREVIEW_PAGE_CHARS) }
@@ -265,17 +314,30 @@ private fun PageBlock(number: Int, text: String, marks: List<OcrMark>) {
 
 /**
  * [text] with a dotted underline (in the theme's error colour, which has light and dark values)
- * under each of [marks]: a pattern, not a colour change of the text, so it does not rely on
- * colour alone. The text itself is unchanged (selection and copy give plain text). The node has
- * the tag [ocrMarkedTextTag], the marked words as [OcrMarkedWords], and a state description
- * naming them for TalkBack ("May be misread: ...").
+ * under each doubtful word of [marks] and a solid one (primary colour) under each corrected word:
+ * patterns, not a colour change of the text, so they do not rely on colour alone. The text
+ * itself is unchanged (selection and copy give plain text). The node has the tag
+ * [ocrMarkedTextTag], the doubtful words as [OcrMarkedWords], the corrected ones as
+ * [OcrCorrectedWords], and a state description naming them for TalkBack ("May be misread: ...",
+ * "Corrected: x, first read as y").
  */
 @Composable
 private fun MarkedText(number: Int, text: String, marks: List<OcrMark>) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val color = MaterialTheme.colorScheme.error
-    val words = remember(text, marks) { marks.map { text.substring(it.start, it.end) } }
-    val spoken = stringResource(R.string.ocr_marked_words, words.take(MAX_SPOKEN_MARKS).joinToString(", "))
+    val correctedColor = MaterialTheme.colorScheme.primary
+    val doubtful = remember(marks) { marks.filter { it.kind == OcrMarkKind.DOUBTFUL } }
+    val fixed = remember(marks) { marks.filter { it.kind == OcrMarkKind.CORRECTED } }
+    val words = remember(text, doubtful) { doubtful.map { text.substring(it.start, it.end) } }
+    val correctedWords = remember(text, fixed) { fixed.map { text.substring(it.start, it.end) } }
+    val spokenDoubtful = if (words.isEmpty()) null else stringResource(R.string.ocr_marked_words, words.take(MAX_SPOKEN_MARKS).joinToString(", "))
+    val spokenFixed = if (fixed.isEmpty()) {
+        null
+    } else {
+        val items = fixed.take(MAX_SPOKEN_MARKS).mapIndexed { i, m -> stringResource(R.string.ocr_corrected_word, m.original.orEmpty(), correctedWords[i]) }
+        stringResource(R.string.ocr_corrected_words, items.joinToString(", "))
+    }
+    val spoken = listOfNotNull(spokenDoubtful, spokenFixed).joinToString(". ")
     val density = LocalDensity.current
     val stroke = with(density) { 1.5.dp.toPx() }
     val dash = with(density) { 2.dp.toPx() }
@@ -288,6 +350,7 @@ private fun MarkedText(number: Int, text: String, marks: List<OcrMark>) {
             .padding(top = 4.dp)
             .semantics {
                 ocrMarkedWords = words
+                ocrCorrectedWords = correctedWords
                 stateDescription = spoken
             }
             .testTag(ocrMarkedTextTag(number))
@@ -297,6 +360,7 @@ private fun MarkedText(number: Int, text: String, marks: List<OcrMark>) {
                 val effect = PathEffect.dashPathEffect(floatArrayOf(dash, dash))
                 for (m in marks) {
                     if (m.end > text.length) continue
+                    val solid = m.kind == OcrMarkKind.CORRECTED
                     val first = l.getLineForOffset(m.start)
                     val last = l.getLineForOffset(m.end - 1)
                     for (line in first..last) {
@@ -305,7 +369,13 @@ private fun MarkedText(number: Int, text: String, marks: List<OcrMark>) {
                             if (l.getLineForOffset(m.end) != line) l.getLineRight(line) else x
                         } else l.getLineRight(line)
                         val y = l.getLineBaseline(line) + stroke * 1.5f
-                        drawLine(color, Offset(minOf(from, to), y), Offset(maxOf(from, to), y), stroke, pathEffect = effect)
+                        drawLine(
+                            if (solid) correctedColor else color,
+                            Offset(minOf(from, to), y),
+                            Offset(maxOf(from, to), y),
+                            stroke,
+                            pathEffect = if (solid) null else effect,
+                        )
                     }
                 }
             },

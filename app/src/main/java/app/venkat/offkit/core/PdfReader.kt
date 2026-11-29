@@ -146,7 +146,8 @@ sealed interface ReaderOcr {
      * [text]: low-confidence words left out (the default view). [fullText]: every recognised
      * word. Equal when nothing was left out; both empty for a page without text. [truncated]:
      * either was cut, as `PdfOcrText.Ok`. [marks] and [fullMarks]: the marked words of each
-     * (offsets into it; `PdfOcrText.Ok.marks`), empty for Tesseract.
+     * (offsets into it; `PdfOcrText.Ok.marks`), empty for Tesseract. [anchors]: the page's
+     * anchor words for the corrector (`PdfOcrText.Ok.anchors`), empty for Tesseract.
      */
     data class Ok(
         val text: String,
@@ -154,6 +155,7 @@ sealed interface ReaderOcr {
         val truncated: Boolean,
         val marks: List<OcrMark> = emptyList(),
         val fullMarks: List<OcrMark> = emptyList(),
+        val anchors: List<String> = emptyList(),
     ) : ReaderOcr
 
     data class Err(val error: PdfError) : ReaderOcr
@@ -435,7 +437,7 @@ class PdfReader internal constructor(
                     if (texts == null) {
                         ReaderOcr.Err(PdfError.Io(IOException("Recognised text does not match the reply")))
                     } else {
-                        ReaderOcr.Ok(texts.first, texts.second, result.truncated, result.marks, result.fullMarks)
+                        ReaderOcr.Ok(texts.first, texts.second, result.truncated, result.marks, result.fullMarks, result.anchors)
                     }
                 }
             }

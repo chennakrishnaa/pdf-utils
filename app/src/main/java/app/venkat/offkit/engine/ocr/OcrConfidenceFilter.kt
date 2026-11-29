@@ -101,6 +101,7 @@ object OcrConfidenceFilter : OcrTextRule {
         lines: List<OcrLine>,
         words: (OcrLine) -> List<OcrWord>,
         mark: ((OcrLine, OcrWord) -> OcrMarkKind?)?,
+        candidates: ((OcrWord) -> List<OcrChar>)? = null,
     ): MarkedText {
         val sb = StringBuilder()
         val marks = ArrayList<OcrMark>()
@@ -116,7 +117,10 @@ object OcrConfidenceFilter : OcrTextRule {
                 val start = sb.length
                 sb.append(w.text.trim())
                 val kind = mark?.invoke(line, w)
-                if (kind != null && sb.length > start) marks.add(OcrMark(start, sb.length, kind))
+                if (kind != null && sb.length > start) {
+                    val chars = if (kind == OcrMarkKind.DOUBTFUL && candidates != null) candidates(w) else emptyList()
+                    marks.add(OcrMark(start, sb.length, kind, chars = chars))
+                }
             }
             sb.append('\n')
         }
