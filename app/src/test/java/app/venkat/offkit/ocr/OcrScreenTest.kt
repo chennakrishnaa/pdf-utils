@@ -49,7 +49,9 @@ import app.venkat.offkit.feature.ocr.TAG_OCR_COPY
 import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_ENHANCED
 import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_HINT
 import app.venkat.offkit.feature.ocr.TAG_OCR_ENGINE_STANDARD
+import app.venkat.offkit.feature.ocr.TAG_OCR_ERROR_ACTION
 import app.venkat.offkit.feature.ocr.TAG_OCR_ERROR_ROOT
+import app.venkat.offkit.feature.ocr.TAG_OCR_TRY_STANDARD
 import app.venkat.offkit.feature.ocr.TAG_OCR_FILE
 import app.venkat.offkit.feature.ocr.TAG_OCR_LONG_NOTE
 import app.venkat.offkit.feature.ocr.TAG_OCR_PROGRESS
@@ -62,6 +64,7 @@ import app.venkat.offkit.feature.ocr.TAG_OCR_SUMMARY
 import app.venkat.offkit.feature.ocr.TAG_OCR_TRY_OTHER_ENGINE
 import app.venkat.offkit.feature.ocr.TAG_OCR_UNCERTAIN
 import app.venkat.offkit.feature.reader.TAG_PASSWORD_DIALOG
+import app.venkat.offkit.ui.components.TAG_JOB_RESET
 import app.venkat.offkit.ui.components.TAG_LEAVE_CONFIRM
 import app.venkat.offkit.ui.components.TAG_LEAVE_STAY
 import app.venkat.offkit.ui.home.TAG_TOOL_OCR
@@ -456,7 +459,7 @@ class OcrScreenTest {
     }
 
     @Test
-    fun enhancedTodayEndsWithPagesThatCouldNotBeReadAndNoCrash() {
+    fun anEnhancedEngineThatCannotLoadShowsTheFallbackAndItRunsStandard() {
         fake.ocrUnsupported.add(OcrEngineKind.PADDLE) // an Enhanced engine whose models cannot be loaded
         fake.readerPages = List(2) { PageDims(595f, 842f) }
         fake.ocrTexts[0] = "a"
@@ -464,12 +467,52 @@ class OcrScreenTest {
         open()
         rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().performClick()
         rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("error") { exists(TAG_OCR_TRY_STANDARD) }
+        assertTrue(exists(TAG_OCR_ERROR_ROOT))
+        assertEquals("Try the Standard engine", tagText(TAG_OCR_TRY_STANDARD))
+        assertTrue(textShown("The Enhanced engine could not read this document on this device."))
+        assertEquals(string(R.string.job_try_again), tagText(TAG_OCR_ERROR_ACTION))
+        assertEquals(listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals("no retry without a tap", OcrEngineKind.PADDLE, fake.ocrEngines.last())
+
+        rule.onNodeWithTag(TAG_OCR_TRY_STANDARD).performClick()
         waitUntil("result") { exists(TAG_OCR_RESULT) }
-        val summary = rule.onNodeWithTag(TAG_OCR_SUMMARY).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
-        assertTrue(summary, summary.contains(app.resources.getQuantityString(R.plurals.ocr_result_failed, 2, 2)))
-        assertTrue(summary, summary.contains("Read with the Enhanced engine"))
-        assertEquals("Try the Standard engine", tagText(TAG_OCR_TRY_OTHER_ENGINE))
-        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.PADDLE), fake.ocrEngines)
+        assertEquals(listOf(OcrEngineKind.PADDLE, OcrEngineKind.TESSERACT, OcrEngineKind.TESSERACT), fake.ocrEngines)
+        assertTrue(textShown("Read with the Standard engine"))
+        assertEquals(0, backCalls)
+    }
+
+    @Test
+    fun theFallbackIsOfferedOnlyAfterEnhancedCouldNotRun() {
+        fake.readerPages = List(1) { PageDims(595f, 842f) }
+        fake.ocrTexts[0] = "a"
+        open()
+        // Standard's engine died: the ordinary error, no offer of the other engine.
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).performScrollTo().performClick()
+        fake.ocrErrors[0] = PdfError.EngineCrashed
+        rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("error") { exists(TAG_OCR_ERROR_ROOT) }
+        assertFalse(exists(TAG_OCR_TRY_STANDARD))
+        assertFalse(textShown("Try the Standard engine") || textShown("Try the Enhanced engine"))
+        assertTrue(textShown(string(R.string.job_try_again)))
+        // Enhanced could not reach the engine (not its fault): no offer either.
+        rule.onNodeWithTag(TAG_JOB_RESET).performClick()
+        waitUntil("ready") { exists(TAG_OCR_FILE) }
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).performScrollTo().performClick()
+        fake.ocrErrors[0] = PdfError.EngineUnavailable
+        rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("error") { exists(TAG_OCR_ERROR_ROOT) }
+        assertFalse(exists(TAG_OCR_TRY_STANDARD))
+        // Enhanced's engine died: the offer, and Back to the range shows Standard selected.
+        rule.onNodeWithTag(TAG_JOB_RESET).performClick()
+        waitUntil("ready") { exists(TAG_OCR_FILE) }
+        fake.ocrErrors[0] = PdfError.EngineCrashed
+        rule.onNodeWithTag(TAG_OCR_RUN).performClick()
+        waitUntil("fallback") { exists(TAG_OCR_TRY_STANDARD) }
+        rule.onNodeWithTag(TAG_OCR_ERROR_ACTION).performClick()
+        waitUntil("ready") { exists(TAG_OCR_FILE) }
+        rule.onNodeWithTag(TAG_OCR_ENGINE_STANDARD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        rule.onNodeWithTag(TAG_OCR_ENGINE_ENHANCED).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
     }
 
     @Test

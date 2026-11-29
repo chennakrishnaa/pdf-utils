@@ -1,6 +1,9 @@
 package app.venkat.offkit.ocr
 
 import android.app.Application
+import android.os.Bundle
+import android.os.Parcel
+import androidx.activity.ComponentActivity
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -15,6 +18,7 @@ import app.venkat.offkit.core.PdfReader
 import app.venkat.offkit.core.ReaderDocument
 import app.venkat.offkit.core.ReaderOpenResult
 import app.venkat.offkit.engine.OcrEngineKind
+import app.venkat.offkit.engine.OcrEngineLoadException
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.JobControl
 import app.venkat.offkit.engine.PdfEngine
@@ -33,15 +37,18 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 
 @RunWith(RobolectricTestRunner::class)
@@ -69,13 +76,39 @@ class OcrViewModelTest {
         engineDispatcher.close()
     }
 
-    private fun newVm(): OcrViewModel = ViewModelProvider(
+    private fun newVm(savedState: SavedStateHandle = SavedStateHandle()): OcrViewModel = ViewModelProvider(
         store,
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = OcrViewModel(app, reader) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = OcrViewModel(app, reader, savedState) as T
         },
     )["ocr-${System.nanoTime()}", OcrViewModel::class.java]
+
+    /**
+     * A real process-death round trip: [change] the ViewModel of one activity, save the activity's
+     * state into a Bundle, send it through a Parcel, destroy the activity (and so its ViewModels),
+     * and create a new activity from that state. Returns the new activity's ViewModel, made by the
+     * activity's own factory from the restored SavedStateHandle.
+     */
+    private fun restoredAfterProcessDeath(change: (OcrViewModel) -> Unit): OcrViewModel {
+        val first = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val before = ViewModelProvider(first.get())[OcrViewModel::class.java]
+        change(before)
+        val saved = Bundle()
+        first.saveInstanceState(saved).pause().stop().destroy()
+        val parcel = Parcel.obtain()
+        val restored = try {
+            parcel.writeBundle(saved)
+            parcel.setDataPosition(0)
+            checkNotNull(parcel.readBundle(javaClass.classLoader))
+        } finally {
+            parcel.recycle()
+        }
+        val second = Robolectric.buildActivity(ComponentActivity::class.java).setup(restored)
+        val after = ViewModelProvider(second.get())[OcrViewModel::class.java]
+        assertNotSame("a new ViewModel, not the old one", before, after)
+        return after
+    }
 
     private fun pdf(name: String = "scan.pdf") = CoreTestSupport.contentUri(app, name, "%PDF-1.7".toByteArray())
 
@@ -522,10 +555,180 @@ class OcrViewModelTest {
     }
 
     @Test
-    fun noSavedStateIsUsed() {
-        // The ViewModel has no SavedStateHandle at all: its only constructors take the app (and a reader).
-        val ctors = OcrViewModel::class.java.constructors + OcrViewModel::class.java.declaredConstructors
-        assertTrue(ctors.none { c -> c.parameterTypes.any { it == SavedStateHandle::class.java } })
+    fun savedStateHoldsOnlyTheEngineNameNeverThePasswordOrText() {
+        pages(1)
+        fake.readerPassword = "secret-pw"
+        fake.ocrTexts[0] = "private words"
+        val saved = SavedStateHandle()
+        val vm = newVm(saved)
+        vm.open(pdf("locked.pdf"))
+        CoreTestSupport.idleUntil(message = "locked") { vm.state.value is OcrState.Locked }
+        vm.unlock("secret-pw")
+        CoreTestSupport.idleUntil(message = "open") { vm.state.value is OcrState.Ready }
+        vm.setEngine(OcrEngineKind.TESSERACT)
+        assertEquals("private words", (runToEnd(vm) as OcrState.Done).result.pages.single())
+        assertEquals(setOf("ocr_engine"), saved.keys())
+        assertEquals("TESSERACT", saved.get<String>("ocr_engine"))
+    }
+
+    @Test
+    fun theChosenEngineSurvivesARealRestore() {
+        val restored = restoredAfterProcessDeath { vm ->
+            assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+            vm.setEngine(OcrEngineKind.TESSERACT)
+        }
+        assertEquals(OcrEngineKind.TESSERACT, restored.engine.value)
+        assertEquals("the text and document are not restored", OcrState.Empty, restored.state.value)
+        // And back: Enhanced chosen by hand is restored as Enhanced.
+        val again = restoredAfterProcessDeath { vm -> vm.setEngine(OcrEngineKind.PADDLE) }
+        assertEquals(OcrEngineKind.PADDLE, again.engine.value)
+    }
+
+    @Test
+    fun theStandardSelectionAfterAnEnhancedFailureSurvivesARealRestore() {
+        pages(1)
+        fake.ocrErrors[0] = PdfError.EngineCrashed
+        val restored = restoredAfterProcessDeath { vm ->
+            openReady(vm)
+            val failed = runToEnd(vm) as OcrState.Failed
+            assertTrue(failed.offerStandard)
+            assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+            vm.reset()
+        }
+        assertEquals(OcrEngineKind.TESSERACT, restored.engine.value)
+        fake.ocrErrors.clear()
+    }
+
+    @Test
+    fun enhancedEngineDeathOffersStandardAndTheOfferRunsStandardOnTheSameRange() {
+        pages(3)
+        for (p in 0 until 3) fake.ocrTexts[p] = "p$p"
+        fake.ocrErrors[1] = PdfError.EngineCrashed
+        val vm = newVm()
+        openReady(vm)
+        vm.setRange("2", "3")
+        val failed = runToEnd(vm) as OcrState.Failed
+        assertEquals(PdfError.EngineCrashed, failed.error)
+        assertTrue("the offer", failed.offerStandard)
+        assertEquals("the selection is Standard now", OcrEngineKind.TESSERACT, vm.engine.value)
+        assertEquals(listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+
+        fake.ocrErrors.clear()
+        fake.ocrEngines.clear()
+        fake.ocrCalls.clear()
+        vm.tryStandardEngine()
+        CoreTestSupport.idleUntil(message = "standard run ends") { vm.state.value !is OcrState.Running }
+        val done = vm.state.value as OcrState.Done
+        assertEquals(OcrEngineKind.TESSERACT, done.engine)
+        assertEquals(listOf(OcrEngineKind.TESSERACT, OcrEngineKind.TESSERACT), fake.ocrEngines)
+        assertEquals("same range", listOf(1, 2), ocrPages())
+        assertEquals(listOf("p1", "p2"), done.result.pages)
+
+        // The user can still choose Enhanced by hand.
+        vm.reset()
+        openReady(vm)
+        assertEquals("still Standard on the next PDF", OcrEngineKind.TESSERACT, vm.engine.value)
+        vm.setEngine(OcrEngineKind.PADDLE)
+        fake.ocrEngines.clear()
+        assertEquals(OcrEngineKind.PADDLE, (runToEnd(vm) as OcrState.Done).engine)
+        assertEquals(List(3) { OcrEngineKind.PADDLE }, fake.ocrEngines)
+    }
+
+    @Test
+    fun enhancedLoadFailuresStopTheRunAndOfferStandard() {
+        for (error in listOf(
+            // As they arrive from the engine process (EngineWire rebuilds "<class>: <message>").
+            PdfError.Io(IOException("app.venkat.offkit.engine.OcrEngineLoadException: Enhanced OCR models could not be loaded")),
+            PdfError.Io(IOException("java.lang.UnsatisfiedLinkError: dlopen failed")),
+            PdfError.Io(IOException("java.lang.UnsupportedOperationException: no ocr")),
+            PdfError.Io(IOException("java.lang.UnsupportedOperationException")),
+            // From an engine in this process.
+            PdfError.Io(OcrEngineLoadException("Enhanced OCR runtime could not be loaded", UnsatisfiedLinkError("no libonnxruntime"))),
+            PdfError.Io(UnsatisfiedLinkError("no lib")),
+            PdfError.NotImplemented,
+        )) {
+            pages(3)
+            fake.ocrErrors.clear()
+            fake.ocrErrors[0] = error
+            fake.ocrCalls.clear()
+            val vm = newVm()
+            openReady(vm)
+            val failed = runToEnd(vm) as? OcrState.Failed ?: throw AssertionError("$error: not Failed but ${vm.state.value}")
+            assertTrue("$error", failed.offerStandard)
+            assertEquals("$error: stopped at the first page", listOf(0), ocrPages())
+            assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        }
+        fake.ocrErrors.clear()
+    }
+
+    @Test
+    fun failuresThatAreNotAboutEnhancedOfferNothing() {
+        // Stopping errors: the run stops, but Enhanced is not blamed.
+        for (error in listOf(PdfError.Cancelled, PdfError.EngineUnavailable)) {
+            pages(1)
+            fake.ocrErrors.clear()
+            fake.ocrErrors[0] = error
+            val vm = newVm()
+            openReady(vm)
+            val failed = runToEnd(vm) as OcrState.Failed
+            assertEquals(error, failed.error)
+            assertFalse("$error", failed.offerStandard)
+            assertEquals("$error", OcrEngineKind.PADDLE, vm.engine.value)
+            vm.tryStandardEngine() // no offer: ignored
+            assertSame(failed, vm.state.value)
+        }
+        // Per-page errors that fail the same on both engines: the run ends with pages not read.
+        for (error in listOf(PdfError.WrongPassword, PdfError.Corrupt, PdfError.Io(IOException("disk full")), PdfError.Io(IOException("java.io.IOException: read failed")))) {
+            pages(1)
+            fake.ocrErrors.clear()
+            fake.ocrErrors[0] = error
+            val vm = newVm()
+            openReady(vm)
+            val done = runToEnd(vm) as? OcrState.Done ?: throw AssertionError("$error: ${vm.state.value}")
+            assertEquals(1, done.result.failedPages)
+            assertEquals("$error", OcrEngineKind.PADDLE, vm.engine.value)
+        }
+        fake.ocrErrors.clear()
+        // A PDF that cannot be opened.
+        fake.readerError = PdfError.Corrupt
+        val vm = newVm()
+        vm.open(pdf("bad.pdf"))
+        CoreTestSupport.idleUntil { vm.state.value is OcrState.Failed }
+        assertFalse((vm.state.value as OcrState.Failed).offerStandard)
+        assertEquals(OcrEngineKind.PADDLE, vm.engine.value)
+        fake.readerError = null
+        // The user's cancel.
+        pages(1)
+        fake.ocrDelayMs[0] = 5_000L
+        val running = newVm()
+        openReady(running)
+        running.run()
+        CoreTestSupport.idleUntil(message = "ocr starts") { fake.ocrCalls.isNotEmpty() }
+        running.cancel()
+        assertTrue(running.state.value is OcrState.Ready)
+        assertEquals(OcrEngineKind.PADDLE, running.engine.value)
+        fake.ocrDelayMs.clear()
+    }
+
+    @Test
+    fun aStandardFailureDoesNotSuggestEnhanced() {
+        pages(2)
+        fake.ocrErrors[0] = PdfError.EngineCrashed
+        val vm = newVm()
+        openReady(vm)
+        vm.setEngine(OcrEngineKind.TESSERACT)
+        val failed = runToEnd(vm) as OcrState.Failed
+        assertEquals(PdfError.EngineCrashed, failed.error)
+        assertFalse(failed.offerStandard)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        // A Standard recogniser that is missing fails its pages, as before; it does not stop the run.
+        fake.ocrErrors.clear()
+        fake.ocrUnsupported.add(OcrEngineKind.TESSERACT)
+        vm.retry()
+        val done = runToEnd(vm) as OcrState.Done
+        assertEquals(2, done.result.failedPages)
+        assertEquals(OcrEngineKind.TESSERACT, vm.engine.value)
+        fake.ocrUnsupported.clear()
     }
 
     @Test
@@ -557,7 +760,8 @@ class OcrViewModelTest {
 
     @Test
     fun aRunStartedWithoutTouchingTheChoicePassesEnhancedToTheReader() {
-        // A fresh ViewModel, as after process death (the choice is never saved): nothing calls setEngine.
+        // A fresh ViewModel with an empty saved state (a first start): nothing calls setEngine.
+        // A restore from saved state is theChosenEngineSurvivesARealRestore.
         pages(3)
         for (p in 0 until 3) fake.ocrTexts[p] = "p$p"
         val vm = newVm()
@@ -570,7 +774,7 @@ class OcrViewModelTest {
     }
 
     @Test
-    fun enhancedFailsEveryRecognisedPageWithoutCrashingAndTextLayersStillCome() {
+    fun anEnhancedEngineThatCannotLoadStopsAtItsFirstRecognisedPageAndStandardThenReadsAll() {
         pages(2)
         fake.readerTexts[0] = TestPageTexts.grid(longLine)
         fake.ocrTexts[1] = "scan"
@@ -579,12 +783,11 @@ class OcrViewModelTest {
         vm.setEngine(OcrEngineKind.PADDLE)
         fake.ocrUnsupported.add(OcrEngineKind.PADDLE)
         // The fake answers Paddle as an engine whose models cannot be loaded: Err(Io(UnsupportedOperationException)).
-        val done = runToEnd(vm) as OcrState.Done
-        assertEquals(listOf(longLine, ""), done.result.pages)
-        assertEquals(1, done.result.failedPages)
-        assertEquals(OcrEngineKind.PADDLE, done.engine)
-        // Standard still works afterwards.
-        vm.tryOtherEngine()
+        val failed = runToEnd(vm) as OcrState.Failed
+        assertTrue(failed.offerStandard)
+        assertEquals(listOf(OcrEngineKind.PADDLE), fake.ocrEngines)
+        // Standard works afterwards.
+        vm.tryStandardEngine()
         CoreTestSupport.idleUntil(message = "rerun ends") { vm.state.value !is OcrState.Running }
         val again = vm.state.value as OcrState.Done
         assertEquals(listOf(longLine, "scan"), again.result.pages)
