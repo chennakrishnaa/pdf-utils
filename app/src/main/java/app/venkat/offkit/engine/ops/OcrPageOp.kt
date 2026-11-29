@@ -48,7 +48,8 @@ import kotlin.math.sqrt
  * filtered text (low-confidence words or lines left out). Each is cleaned with [OcrLimits.clean] (XML 1.0 characters only, '\n' line ends, cut at
  * [maxUnits]) and [out] receives, as UTF-8, the filtered text followed by the full text
  * ([OcrLimits.readTexts]). The rule's marks (doubtful words, Enhanced only) are moved along by
- * [OcrLimits.cleanMarked] and travel in the reply ([PdfOcrText.Ok.marks]). The filtered text's words are a subsequence of the full text's, so it
+ * [OcrLimits.cleanMarked] and travel in the reply ([PdfOcrText.Ok.marks]), the doubtful ones with
+ * their characters' candidates, beside the page's anchor words ([PdfOcrText.Ok.anchors]). The filtered text's words are a subsequence of the full text's, so it
  * is never the longer one.
  *
  * Cancellation: polled before opening, before the render, during it (cookie), before and after
@@ -106,7 +107,7 @@ class OcrPageOp(
         val (full, fullCut, fullMarks) = OcrLimits.cleanMarked(fullRaw.text.trimEnd('\n'), fullRaw.marks, maxUnits)
         val (filtered, filteredCut, marks) = OcrLimits.cleanMarked(filteredRaw.text.trimEnd('\n'), filteredRaw.marks, maxUnits)
         out.writeText(filtered + full, Charsets.UTF_8)
-        return PdfOcrText.Ok(filtered.length, full.length, filteredCut || fullCut, marks, fullMarks)
+        return PdfOcrText.Ok(filtered.length, full.length, filteredCut || fullCut, marks, fullMarks, rule.anchorWords(lines))
     }
 
     private sealed interface Rendered {

@@ -1,6 +1,8 @@
 package app.venkat.offkit.engine.ocr
 
+import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.OcrMarkKind
+import java.util.Locale
 
 /**
  * Builds the page text from the lines of the PaddleOCR recogniser, with or without the
@@ -23,11 +25,10 @@ import app.venkat.offkit.engine.OcrMarkKind
  * Tesseract ([OcrConfidenceFilter.build]): words joined by a space, a blank line between
  * paragraphs, no blank lines left where a line disappeared.
  *
- * For a later correction step: the words of the lines handed to [filteredMarked] / [fullMarked]
- * carry [OcrWord.chars] (each character with its probability and its top alternatives, from
- * `paddle/CtcDecoder`). A corrector belongs here, inside `engine/` (the alternatives never leave
- * the `:engine` process): rewrite the doubtful word's text before the texts are built and add a
- * mark of a new kind holding the original reading ([app.venkat.offkit.engine.OcrMark.original]).
+ * For the corrector (A2, `feature/ocr/OcrCorrector`, in the UI process, over all pages of a
+ * run): each doubtful mark carries its word's characters with their alternatives at or above
+ * [ALTERNATIVE_FLOOR] ([candidatesOf]), and [anchorWords] lists the page's confidently read
+ * letters-only words. The engine itself never changes a word.
  */
 object PaddleConfidenceFilter : OcrTextRule {
     /** Lowest line confidence (score times 100) at which a line is kept in the filtered text. */
@@ -40,13 +41,22 @@ object PaddleConfidenceFilter : OcrTextRule {
      */
     const val DOUBTFUL_WORD_CONFIDENCE = 50f
 
+    /** An alternative character below this probability (0 to 1) is not sent to the corrector. */
+    const val ALTERNATIVE_FLOOR = 0.02f
+
+    /** A word of a kept line with at least this own confidence (and letters only, 4+ long) is an anchor. */
+    const val ANCHOR_WORD_CONFIDENCE = 90f
+
+    /** Shortest anchor word, in UTF-16 units (the corrector corrects no shorter word either). */
+    const val MIN_ANCHOR_LENGTH = 4
+
     override fun fullText(lines: List<OcrLine>): String = OcrConfidenceFilter.build(lines, ::nonBlankWords)
 
     override fun filteredText(lines: List<OcrLine>): String = OcrConfidenceFilter.build(lines, ::keptWords)
 
-    override fun fullMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::nonBlankWords, ::markOf)
+    override fun fullMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::nonBlankWords, ::markOf, ::candidatesOf)
 
-    override fun filteredMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::keptWords, ::markOf)
+    override fun filteredMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::keptWords, ::markOf, ::candidatesOf)
 
     /** The words of [line] the rule keeps: all its non-blank words, or none. */
     fun keptWords(line: OcrLine): List<OcrWord> {
@@ -55,6 +65,45 @@ object PaddleConfidenceFilter : OcrTextRule {
         if (words.maxOf { it.lineConfidence } < MIN_LINE_CONFIDENCE) return emptyList()
         return if (words.any { w -> w.text.any { it.isLetterOrDigit() } }) words else emptyList()
     }
+
+    /**
+     * The anchor words of a page: distinct (case ignored, first spelling kept) words of lines the
+     * filtered text keeps, that are not doubtful, consist of letters only ([Character.isLetter]
+     * for every code point; no digits, no punctuation), are [MIN_ANCHOR_LENGTH] to
+     * [OcrLimits.MAX_ANCHOR_UNITS] units long and have an own confidence of at least
+     * [ANCHOR_WORD_CONFIDENCE]. At most [OcrLimits.MAX_ANCHORS], in reading order.
+     */
+    override fun anchorWords(lines: List<OcrLine>): List<String> {
+        val seen = HashSet<String>()
+        val out = ArrayList<String>()
+        for (line in lines) {
+            for (w in keptWords(line)) {
+                if (out.size >= OcrLimits.MAX_ANCHORS) return out
+                val t = w.text.trim()
+                if (t.length < MIN_ANCHOR_LENGTH || t.length > OcrLimits.MAX_ANCHOR_UNITS) continue
+                if (w.confidence < ANCHOR_WORD_CONFIDENCE || isDoubtful(w) || !isLettersOnly(t)) continue
+                if (seen.add(t.lowercase(Locale.ROOT))) out.add(t)
+            }
+        }
+        return out
+    }
+
+    /**
+     * The candidates sent for doubtful [word]: its characters, each with its alternatives at or
+     * above [ALTERNATIVE_FLOOR] (at most [OcrLimits.MAX_CANDIDATE_ALTERNATIVES]). None when the
+     * characters do not spell the word or it is longer than [OcrLimits.MAX_CANDIDATE_CHARS].
+     */
+    fun candidatesOf(word: OcrWord): List<OcrChar> {
+        val t = word.text.trim()
+        if (word.chars.isEmpty() || t.length > OcrLimits.MAX_CANDIDATE_CHARS) return emptyList()
+        if (word.chars.joinToString("") { it.text } != t) return emptyList()
+        return word.chars.map { c ->
+            c.copy(alternatives = c.alternatives.filter { it.probability >= ALTERNATIVE_FLOOR }.take(OcrLimits.MAX_CANDIDATE_ALTERNATIVES))
+        }
+    }
+
+    /** Every code point of [s] is a letter. */
+    fun isLettersOnly(s: String): Boolean = s.isNotEmpty() && s.codePoints().allMatch { Character.isLetter(it) }
 
     /** [word] is doubtful: low own confidence, and it holds a letter or digit. */
     fun isDoubtful(word: OcrWord): Boolean =
