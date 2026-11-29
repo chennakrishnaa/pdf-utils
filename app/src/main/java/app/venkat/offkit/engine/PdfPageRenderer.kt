@@ -1,6 +1,6 @@
 package app.venkat.offkit.engine
 
-import app.venkat.offkit.engine.ocr.OcrChar
+import app.venkat.offkit.engine.ocr.OcrCandidate
 
 import java.io.File
 import kotlin.math.ceil
@@ -278,13 +278,14 @@ data class OcrMark(
     val kind: OcrMarkKind,
     val original: String? = null,
     /**
-     * For a [OcrMarkKind.DOUBTFUL] mark of the Enhanced engine: the word's characters as read,
-     * each with its probability and its alternatives at or above
-     * [app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.ALTERNATIVE_FLOOR] (at most
-     * [OcrLimits.MAX_CANDIDATE_CHARS] characters; empty when not known). Used only by the
-     * corrector; never shown, never saved.
+     * For a [OcrMarkKind.DOUBTFUL] mark of the Enhanced engine: the word's uncertain characters
+     * (those the corrector may replace: own probability below the doubtful threshold), each with
+     * its offset in the word, its probability and its usable alternatives
+     * ([app.venkat.offkit.engine.ocr.PaddleConfidenceFilter.candidatesOf]); empty when none or not
+     * known. Used only by the corrector; never shown, never saved. Advisory on the wire: may be
+     * dropped to keep the reply within [OcrLimits.MAX_REPLY_BYTES].
      */
-    val chars: List<OcrChar> = emptyList(),
+    val candidates: List<OcrCandidate> = emptyList(),
 )
 
 /**
@@ -342,6 +343,18 @@ object OcrLimits {
 
     /** Longest word (UTF-16 units) whose characters travel as candidates; longer words carry none. */
     const val MAX_CANDIDATE_CHARS = 64
+
+    /**
+     * Most bytes of an OCR reply bundle as written to a Parcel (the whole `IEngineCallback.result`
+     * transaction adds only the request id and the interface token, well under 1 KB). The callback
+     * is `oneway`, so a transaction gets at most about half of the client's 1 MB Binder buffer,
+     * shared with any other transaction in flight; 256 KB leaves room for that. The texts do not
+     * travel in the reply (they are in the output file), so only advisory data can grow it:
+     * [app.venkat.offkit.engine.remote.EngineWire.encodeOcr] drops anchors (truncated), then
+     * candidates, then marks until the measured parcel fits. The text and its lengths are never
+     * dropped.
+     */
+    const val MAX_REPLY_BYTES = 256 * 1024
 
     /** Most alternatives per character on the wire. */
     const val MAX_CANDIDATE_ALTERNATIVES = 3

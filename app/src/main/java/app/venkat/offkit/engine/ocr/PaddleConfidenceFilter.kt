@@ -26,8 +26,8 @@ import java.util.Locale
  * paragraphs, no blank lines left where a line disappeared.
  *
  * For the corrector (A2, `feature/ocr/OcrCorrector`, in the UI process, over all pages of a
- * run): each doubtful mark carries its word's characters with their alternatives at or above
- * [ALTERNATIVE_FLOOR] ([candidatesOf]), and [anchorWords] lists the page's confidently read
+ * run): each doubtful mark carries its word's uncertain characters with their alternatives at or
+ * above [ALTERNATIVE_FLOOR] ([candidatesOf]), and [anchorWords] lists the page's confidently read
  * letters-only words. The engine itself never changes a word.
  */
 object PaddleConfidenceFilter : OcrTextRule {
@@ -43,6 +43,16 @@ object PaddleConfidenceFilter : OcrTextRule {
 
     /** An alternative character below this probability (0 to 1) is not sent to the corrector. */
     const val ALTERNATIVE_FLOOR = 0.02f
+
+    /**
+     * An alternative is used (and sent) only when its probability is at least this times the
+     * probability of the character it would replace: a clear reading (say 0.49) is not overruled
+     * by a faint alternative (0.021), while a close call (0.40 against 0.30) is.
+     */
+    const val MIN_ALTERNATIVE_RATIO = 0.15f
+
+    /** Characters that end a line with a word split over two lines: hyphen-minus, U+2010 hyphen, soft hyphen. */
+    val HYPHENS: Set<Char> = setOf('-', '‐', '­')
 
     /** A word of a kept line with at least this own confidence (and letters only, 4+ long) is an anchor. */
     const val ANCHOR_WORD_CONFIDENCE = 90f
@@ -72,13 +82,25 @@ object PaddleConfidenceFilter : OcrTextRule {
      * for every code point; no digits, no punctuation), are [MIN_ANCHOR_LENGTH] to
      * [OcrLimits.MAX_ANCHOR_UNITS] units long and have an own confidence of at least
      * [ANCHOR_WORD_CONFIDENCE]. At most [OcrLimits.MAX_ANCHORS], in reading order.
+     *
+     * The first word of a line that follows a line ending in a hyphen ([HYPHENS]) is never an
+     * anchor: it may be the tail of a word split over the two lines ("docu-" / "ment"). The
+     * check looks at the line before in reading order, whether or not it was kept and also across
+     * a paragraph or column break (a word split at the foot of a column continues at the top of
+     * the next). The hyphen-ended word itself is not letters only, so it is never an anchor either.
      */
     override fun anchorWords(lines: List<OcrLine>): List<String> {
         val seen = HashSet<String>()
         val out = ArrayList<String>()
+        var afterHyphen = false
         for (line in lines) {
-            for (w in keptWords(line)) {
+            val nonBlank = nonBlankWords(line)
+            if (nonBlank.isEmpty()) continue
+            val tail = afterHyphen
+            afterHyphen = nonBlank.last().text.trim().lastOrNull()?.let { it in HYPHENS } == true
+            for ((i, w) in keptWords(line).withIndex()) {
                 if (out.size >= OcrLimits.MAX_ANCHORS) return out
+                if (i == 0 && tail) continue
                 val t = w.text.trim()
                 if (t.length < MIN_ANCHOR_LENGTH || t.length > OcrLimits.MAX_ANCHOR_UNITS) continue
                 if (w.confidence < ANCHOR_WORD_CONFIDENCE || isDoubtful(w) || !isLettersOnly(t)) continue
@@ -89,17 +111,34 @@ object PaddleConfidenceFilter : OcrTextRule {
     }
 
     /**
-     * The candidates sent for doubtful [word]: its characters, each with its alternatives at or
-     * above [ALTERNATIVE_FLOOR] (at most [OcrLimits.MAX_CANDIDATE_ALTERNATIVES]). None when the
-     * characters do not spell the word or it is longer than [OcrLimits.MAX_CANDIDATE_CHARS].
+     * The candidates sent for doubtful [word]: only the characters the corrector may replace
+     * (its rule d: own probability below [DOUBTFUL_WORD_CONFIDENCE] / 100), each with its offset
+     * in the word and its alternatives that could replace it (at or above [ALTERNATIVE_FLOOR], of
+     * the same length, not the character itself; at most [OcrLimits.MAX_CANDIDATE_ALTERNATIVES]).
+     * A character with no such alternative has no entry. None at all when the corrector would not
+     * look at the word (not letters only, shorter than [MIN_ANCHOR_LENGTH], longer than
+     * [OcrLimits.MAX_CANDIDATE_CHARS]) or the characters do not spell it.
      */
-    fun candidatesOf(word: OcrWord): List<OcrChar> {
+    fun candidatesOf(word: OcrWord): List<OcrCandidate> {
         val t = word.text.trim()
-        if (word.chars.isEmpty() || t.length > OcrLimits.MAX_CANDIDATE_CHARS) return emptyList()
+        if (word.chars.isEmpty() || t.length > OcrLimits.MAX_CANDIDATE_CHARS || t.length < MIN_ANCHOR_LENGTH || !isLettersOnly(t)) return emptyList()
         if (word.chars.joinToString("") { it.text } != t) return emptyList()
-        return word.chars.map { c ->
-            c.copy(alternatives = c.alternatives.filter { it.probability >= ALTERNATIVE_FLOOR }.take(OcrLimits.MAX_CANDIDATE_ALTERNATIVES))
+        val threshold = DOUBTFUL_WORD_CONFIDENCE / 100f
+        val out = ArrayList<OcrCandidate>()
+        var offset = 0
+        for (c in word.chars) {
+            val at = offset
+            offset += c.text.length
+            if (!(c.probability < threshold)) continue
+            val alts = c.alternatives
+                .filter {
+                    it.probability >= ALTERNATIVE_FLOOR && it.probability >= MIN_ALTERNATIVE_RATIO * c.probability &&
+                        it.text != c.text && it.text.length == c.text.length
+                }
+                .take(OcrLimits.MAX_CANDIDATE_ALTERNATIVES)
+            if (alts.isNotEmpty()) out.add(OcrCandidate(at, c.text, c.probability, alts))
         }
+        return out
     }
 
     /** Every code point of [s] is a letter. */

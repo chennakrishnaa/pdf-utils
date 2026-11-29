@@ -21,6 +21,8 @@ import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.ReaderPassword
 import app.venkat.offkit.feature.reader.PasswordProblem
 import app.venkat.offkit.feature.reader.ReaderDocState
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -51,6 +54,8 @@ class OcrViewModel internal constructor(
     app: Application,
     private val reader: PdfReader,
     private val savedState: SavedStateHandle = SavedStateHandle(),
+    /** Where the corrector runs (pure CPU work over the whole run, off the main thread). */
+    private val compute: CoroutineDispatcher = Dispatchers.Default,
 ) : AndroidViewModel(app) {
     constructor(app: Application, savedState: SavedStateHandle) : this(app, PdfReader.get(app), savedState)
     constructor(app: Application) : this(app, PdfReader.get(app))
@@ -289,10 +294,13 @@ class OcrViewModel internal constructor(
         var enhancedRead = false
         val anchors = HashSet<String>()
         // Doubtful words are corrected over the whole run once every page is read (OcrCorrector).
-        fun result(cutShort: Boolean) = OcrCorrector.correct(
-            OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised, marks, if (anyUncertain) fullMarks else marks),
-            anchors,
-        )
+        // It runs on [compute]; withContext returns only if the run is still active (cancellation stays correct).
+        suspend fun result(cutShort: Boolean) = withContext(compute) {
+            OcrCorrector.correct(
+                OcrResult(pages, numbers, failed, cutShort, if (anyUncertain) fullPages else pages, recognised, marks, if (anyUncertain) fullMarks else marks),
+                anchors,
+            )
+        }
         for ((index, page) in range.withIndex()) {
             currentCoroutineContext().ensureActive()
             onPage(index)

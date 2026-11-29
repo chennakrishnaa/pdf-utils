@@ -27,7 +27,7 @@ import app.venkat.offkit.engine.ReaderPassword
 import app.venkat.offkit.engine.RenderLimits
 import app.venkat.offkit.engine.RenderRequest
 import app.venkat.offkit.engine.ocr.OcrAlternative
-import app.venkat.offkit.engine.ocr.OcrChar
+import app.venkat.offkit.engine.ocr.OcrCandidate
 import java.io.File
 import java.io.IOException
 
@@ -234,8 +234,15 @@ object EngineWire {
     private const val MARK_KINDS = "markKinds"
     private const val MARK_ORIGINALS = "markOriginals"
     private const val FULL_PREFIX = "full:"
-    /** Per mark, its characters' candidates ([encodeChars]); left out when no mark has any. */
-    private const val MARK_CHARS = "markChars"
+    /**
+     * Per mark, its uncertain characters' candidates ([encodeCands]); left out when no mark has
+     * any. Replaces A2's `markChars` (every character, full floats), which is neither written nor
+     * read any more: both processes ship in one APK, and a missing key means no candidates.
+     */
+    private const val MARK_CANDS = "markCands"
+
+    /** Int 1 under the full prefix: the full text's marks take the filtered marks' candidates, by wire index. */
+    private const val MARK_CANDS_SAME = "markCandsSame"
     /** The page's anchor words, a string array ([PdfOcrText.Ok.anchors]); left out when none. */
     private const val OCR_ANCHORS = "ocrAnchors"
     private const val CHAR_SEP = '\u001E'
@@ -551,77 +558,164 @@ object EngineWire {
         else -> PdfPageText.Err(malformed())
     }
 
-    /** Encodes a [PdfOcrText] (`truncated` as an int 0 / 1). */
+    /**
+     * Encodes a [PdfOcrText] (`truncated` as an int 0 / 1). Written to a Parcel, an `Ok` bundle
+     * never exceeds [OcrLimits.MAX_REPLY_BYTES] (measured with [parcelSize], not estimated): when
+     * it would, advisory data is dropped in this order until it fits: anchors (the later ones
+     * first), then the candidates of both texts, then the full text's marks, then the filtered
+     * text's marks. Units and `truncated` are always sent (the texts travel in the output file).
+     */
     fun encodeOcr(r: PdfOcrText): Bundle = when (r) {
-        is PdfOcrText.Ok -> Bundle().apply {
-            putString(KIND, KIND_OCR_OK)
-            putInt(UNITS, r.units)
-            putInt(FULL_UNITS, r.fullUnits)
-            putInt(TRUNCATED, if (r.truncated) 1 else 0)
-            encodeMarks(this, "", r.marks)
-            encodeMarks(this, FULL_PREFIX, r.fullMarks)
-            if (r.anchors.isNotEmpty()) putStringArray(OCR_ANCHORS, r.anchors.take(OcrLimits.MAX_ANCHORS).toTypedArray())
-        }
+        is PdfOcrText.Ok -> fitOcr(r, OcrLimits.MAX_REPLY_BYTES)
         is PdfOcrText.Err -> encodeResult(PdfResult.Err(r.error))
     }
+
+    /** [encodeOcr] of [r] within [budget] bytes (a parameter for tests). */
+    internal fun fitOcr(r: PdfOcrText.Ok, budget: Int): Bundle {
+        val anchors = r.anchors.take(OcrLimits.MAX_ANCHORS)
+        val whole = ocrBundle(r, anchors, candidates = true, marks = true, fullMarks = true)
+        if (parcelSize(whole) <= budget) return whole
+        // 1. Anchors: the longest prefix that fits, guessed from the per-string cost, then measured.
+        val bare = if (anchors.isEmpty()) whole else ocrBundle(r, emptyList(), candidates = true, marks = true, fullMarks = true)
+        val bareSize = parcelSize(bare)
+        if (bareSize <= budget) {
+            var room = budget - bareSize - ANCHOR_KEY_COST
+            var n = 0
+            while (n < anchors.size && room >= stringCost(anchors[n])) room -= stringCost(anchors[n++])
+            while (n > 0) {
+                val b = ocrBundle(r, anchors.subList(0, n), candidates = true, marks = true, fullMarks = true)
+                if (parcelSize(b) <= budget) return b
+                n = n * 3 / 4
+            }
+            return bare
+        }
+        // 2. Candidates; 3. the full text's marks; 4. all marks.
+        ocrBundle(r, emptyList(), candidates = false, marks = true, fullMarks = true).let { if (parcelSize(it) <= budget) return it }
+        ocrBundle(r, emptyList(), candidates = false, marks = true, fullMarks = false).let { if (parcelSize(it) <= budget) return it }
+        return ocrBundle(r, emptyList(), candidates = false, marks = false, fullMarks = false)
+    }
+
+    /** Bytes of the anchor array's key and header (a generous bound). */
+    private const val ANCHOR_KEY_COST = 64
+
+    /** Bytes a string takes in a Parcel string array: its length, then UTF-16 and a terminator, padded to 4. */
+    private fun stringCost(s: String): Int = 4 + ((s.length + 1) * 2 + 3) / 4 * 4
+
+    /** Bytes [b] takes written to a Parcel (as the Binder transaction carries it). */
+    internal fun parcelSize(b: Bundle): Int {
+        val p = android.os.Parcel.obtain()
+        return try {
+            p.writeBundle(b)
+            p.dataSize()
+        } finally {
+            p.recycle()
+        }
+    }
+
+    private fun ocrBundle(r: PdfOcrText.Ok, anchors: List<String>, candidates: Boolean, marks: Boolean, fullMarks: Boolean) = Bundle().apply {
+        putString(KIND, KIND_OCR_OK)
+        putInt(UNITS, r.units)
+        putInt(FULL_UNITS, r.fullUnits)
+        putInt(TRUNCATED, if (r.truncated) 1 else 0)
+        if (marks) encodeMarks(this, "", r.marks, candidates)
+        if (fullMarks) {
+            // The full text's doubtful words are those of the filtered text (same lines): send their candidates once.
+            val same = candidates && marks && sameCandidates(r.marks, r.fullMarks)
+            encodeMarks(this, FULL_PREFIX, r.fullMarks, candidates && !same)
+            if (same) putInt(FULL_PREFIX + MARK_CANDS_SAME, 1)
+        }
+        if (anchors.isNotEmpty()) putStringArray(OCR_ANCHORS, anchors.toTypedArray())
+    }
+
+    /** Index by index, the full text's marks carry the filtered marks' candidates, over words of the same length. */
+    private fun sameCandidates(marks: List<OcrMark>, full: List<OcrMark>): Boolean =
+        full.size <= marks.size && full.any { it.candidates.isNotEmpty() } &&
+            full.indices.all { i -> full[i].candidates == marks[i].candidates && full[i].end - full[i].start == marks[i].end - marks[i].start }
 
     /**
      * Marks under keys starting with [prefix]: an int array of start, end pairs, a string array of
      * kind wire names ([OcrMarkKind.wireName]) and a string array of originals (null entries for
-     * none; left out when every entry is null). No keys at all for no marks.
+     * none; left out when every entry is null); with [candidates], a string array of candidates
+     * ([encodeCands]; null entries for none; left out when no mark has any). No keys for no marks.
      */
-    private fun encodeMarks(b: Bundle, prefix: String, marks: List<OcrMark>) {
+    private fun encodeMarks(b: Bundle, prefix: String, marks: List<OcrMark>, candidates: Boolean) {
         if (marks.isEmpty()) return
         val ranges = IntArray(marks.size * 2)
         for ((i, m) in marks.withIndex()) { ranges[2 * i] = m.start; ranges[2 * i + 1] = m.end }
         b.putIntArray(prefix + MARK_RANGES, ranges)
         b.putStringArray(prefix + MARK_KINDS, Array(marks.size) { marks[it].kind.wireName })
         if (marks.any { it.original != null }) b.putStringArray(prefix + MARK_ORIGINALS, Array(marks.size) { marks[it].original })
-        if (marks.any { it.chars.isNotEmpty() }) b.putStringArray(prefix + MARK_CHARS, Array(marks.size) { encodeChars(marks[it].chars) })
+        if (candidates && marks.any { it.candidates.isNotEmpty() }) {
+            b.putStringArray(prefix + MARK_CANDS, Array(marks.size) { encodeCands(marks[it].candidates).ifEmpty { null } })
+        }
     }
 
     /**
-     * A word's candidates in one string: per character `text US probability (US alt US prob)*`,
-     * characters joined by RS (U+001E, U+001F; probabilities as [Float.toString]). Empty when
-     * there are none, more than [OcrLimits.MAX_CANDIDATE_CHARS], or a text holds a separator.
+     * A word's candidates in one string: per candidate `at US text US percent (US alt US percent)*`,
+     * candidates joined by RS (U+001E, U+001F). `at` is the offset in the word; a percent is a
+     * whole number 0 to 100: the character's own probability rounded down (so "below 0.5" stays
+     * true), an alternative's rounded to the nearest. Empty when there are none, more than
+     * [OcrLimits.MAX_CANDIDATE_CHARS], an offset out of range, or a text holding a separator.
      */
-    internal fun encodeChars(chars: List<OcrChar>): String {
-        if (chars.isEmpty() || chars.size > OcrLimits.MAX_CANDIDATE_CHARS) return ""
+    internal fun encodeCands(cands: List<OcrCandidate>): String {
+        if (cands.isEmpty() || cands.size > OcrLimits.MAX_CANDIDATE_CHARS) return ""
         val sb = StringBuilder()
-        for ((i, c) in chars.withIndex()) {
+        for ((i, c) in cands.withIndex()) {
             if (i > 0) sb.append(CHAR_SEP)
-            if (!wireSafe(c.text)) return ""
-            sb.append(c.text).append(FIELD_SEP).append(c.probability)
+            if (!wireSafe(c.text) || c.at !in 0 until OcrLimits.MAX_CANDIDATE_CHARS) return ""
+            sb.append(c.at).append(FIELD_SEP).append(c.text).append(FIELD_SEP).append(percentDown(c.probability))
             for (a in c.alternatives.take(OcrLimits.MAX_CANDIDATE_ALTERNATIVES)) {
                 if (!wireSafe(a.text)) return ""
-                sb.append(FIELD_SEP).append(a.text).append(FIELD_SEP).append(a.probability)
+                sb.append(FIELD_SEP).append(a.text).append(FIELD_SEP).append(percentNear(a.probability))
             }
         }
         return sb.toString()
     }
 
+    /** The largest whole percent whose probability (as decoded, `n / 100f`) is not above [p]. */
+    private fun percentDown(p: Float): Int {
+        if (p.isNaN()) return 0
+        val n = percentNear(p)
+        return if (n > 0 && n / 100f > p) n - 1 else n
+    }
+
+    private fun percentNear(p: Float): Int = if (p.isNaN()) 0 else Math.round(p * 100.0).toInt().coerceIn(0, 100)
+
     private fun wireSafe(t: String) = t.isNotEmpty() && t.length <= 2 && t.none { it == CHAR_SEP || it == FIELD_SEP }
 
-    /** The inverse of [encodeChars]; anything malformed (or null) gives no candidates. */
-    internal fun decodeChars(s: String?): List<OcrChar> {
-        if (s.isNullOrEmpty() || s.length > OcrLimits.MAX_CANDIDATE_CHARS * 64) return emptyList()
+    /**
+     * The inverse of [encodeCands] for a word of [length] units. Anything malformed (or null)
+     * gives no candidates: a bad offset or percent, a wrong field count, no alternative, or
+     * candidates out of the word, out of order or overlapping.
+     */
+    internal fun decodeCands(s: String?, length: Int): List<OcrCandidate> {
+        if (s.isNullOrEmpty() || s.length > OcrLimits.MAX_CANDIDATE_CHARS * 32) return emptyList()
         val parts = s.split(CHAR_SEP)
         if (parts.size > OcrLimits.MAX_CANDIDATE_CHARS) return emptyList()
-        val out = ArrayList<OcrChar>(parts.size)
+        val out = ArrayList<OcrCandidate>(parts.size)
+        var next = 0
         for (p in parts) {
             val f = p.split(FIELD_SEP)
-            if (f.size % 2 != 0 || f.size > 2 + 2 * OcrLimits.MAX_CANDIDATE_ALTERNATIVES) return emptyList()
+            if (f.size % 2 != 1 || f.size < 5 || f.size > 3 + 2 * OcrLimits.MAX_CANDIDATE_ALTERNATIVES) return emptyList()
+            val at = f[0].toIntOrNull()?.takeIf { f[0] == it.toString() } ?: return emptyList()
+            val text = f[1]
+            if (!wireSafe(text) || at < next || at + text.length > length) return emptyList()
+            val prob = percent(f[2]) ?: return emptyList()
             val alts = ArrayList<OcrAlternative>()
-            for (k in 0 until f.size / 2) {
-                val text = f[2 * k]
-                val prob = f[2 * k + 1].toFloatOrNull()
-                if (!wireSafe(text) || prob == null || !(prob >= 0f && prob <= 1f)) return emptyList()
-                if (k > 0) alts.add(OcrAlternative(text, prob))
+            for (k in 0 until (f.size - 3) / 2) {
+                val a = f[3 + 2 * k]
+                val ap = percent(f[4 + 2 * k])
+                if (!wireSafe(a) || ap == null) return emptyList()
+                alts.add(OcrAlternative(a, ap))
             }
-            out.add(OcrChar(f[0], f[1].toFloat(), alts))
+            out.add(OcrCandidate(at, text, prob, alts))
+            next = at + text.length
         }
         return out
     }
+
+    /** A wire percent as a probability, or null when it is not a whole number 0 to 100. */
+    private fun percent(s: String): Float? = s.toIntOrNull()?.takeIf { it in 0..100 && s == it.toString() }?.let { it / 100f }
 
     /** Anchor words of a reply: missing gives none; a bad entry is dropped; at most [OcrLimits.MAX_ANCHORS]. */
     private fun decodeAnchors(b: Bundle): List<String> {
@@ -642,11 +736,13 @@ object EngineWire {
      * original over [OcrLimits.MAX_MARK_ORIGINAL_UNITS] units is ignored; at most
      * [OcrLimits.MAX_MARKS] are kept.
      */
-    private fun decodeMarks(b: Bundle, prefix: String, units: Int): List<OcrMark> {
+    private fun decodeMarks(b: Bundle, prefix: String, units: Int, inherited: Array<String?>? = null): List<OcrMark> {
         val ranges = b.getIntArray(prefix + MARK_RANGES) ?: return emptyList()
         val kinds = b.getStringArray(prefix + MARK_KINDS) ?: return emptyList()
         val originals = b.getStringArray(prefix + MARK_ORIGINALS)
-        val chars = b.getStringArray(prefix + MARK_CHARS)?.takeIf { it.size == kinds.size }
+        val own = b.getStringArray(prefix + MARK_CANDS)
+        // Own candidates: one entry per mark. Inherited ones (the filtered marks'): at least as many entries.
+        val chars = own?.takeIf { it.size == kinds.size } ?: inherited?.takeIf { own == null && it.size >= kinds.size }
         if (ranges.size != kinds.size * 2 || (originals != null && originals.size != kinds.size)) return emptyList()
         val out = ArrayList<OcrMark>()
         for (i in kinds.indices) {
@@ -658,8 +754,8 @@ object EngineWire {
             if (out.isNotEmpty() && start < out.last().end) continue
             val original = originals?.get(i)
             if (original != null && original.length > OcrLimits.MAX_MARK_ORIGINAL_UNITS) continue
-            val cands = if (kind == OcrMarkKind.DOUBTFUL) decodeChars(chars?.get(i)) else emptyList()
-            out.add(OcrMark(start, end, kind, original, cands.takeIf { cs -> cs.sumOf { it.text.length } == end - start }.orEmpty()))
+            val cands = if (kind == OcrMarkKind.DOUBTFUL) decodeCands(chars?.get(i), end - start) else emptyList()
+            out.add(OcrMark(start, end, kind, original, cands))
         }
         return out
     }
@@ -667,7 +763,7 @@ object EngineWire {
     /**
      * Decodes a [PdfOcrText] bundle; a malformed one (missing fields, fullUnits outside
      * `0..OcrLimits.MAX_UNITS`, units outside `0..fullUnits`, truncated not 0 or 1) becomes `Err(Io)`;
-     * bad marks, candidates and anchors are only dropped ([decodeMarks], [decodeChars]). The file is checked by
+     * bad marks, candidates and anchors are only dropped ([decodeMarks], [decodeCands]). The file is checked by
      * the caller ([RemoteEngine.ocrPage]).
      */
     fun decodeOcr(b: Bundle): PdfOcrText = when (b.getString(KIND)) {
@@ -678,7 +774,9 @@ object EngineWire {
             if (b.containsKey(UNITS) && b.containsKey(FULL_UNITS) && fullUnits in 0..OcrLimits.MAX_UNITS &&
                 units in 0..fullUnits && (truncated == 0 || truncated == 1)
             ) {
-                PdfOcrText.Ok(units, fullUnits, truncated == 1, decodeMarks(b, "", units), decodeMarks(b, FULL_PREFIX, fullUnits), decodeAnchors(b))
+                // The full text's marks may take the filtered marks' candidates, by wire index ([MARK_CANDS_SAME]).
+                val inherited = if (b.getInt(FULL_PREFIX + MARK_CANDS_SAME, 0) == 1) b.getStringArray(MARK_CANDS) else null
+                PdfOcrText.Ok(units, fullUnits, truncated == 1, decodeMarks(b, "", units), decodeMarks(b, FULL_PREFIX, fullUnits, inherited), decodeAnchors(b))
             } else {
                 PdfOcrText.Err(malformed())
             }

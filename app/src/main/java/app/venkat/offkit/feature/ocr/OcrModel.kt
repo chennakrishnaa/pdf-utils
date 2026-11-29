@@ -42,8 +42,15 @@ class OcrText(val pages: List<String>, private val marks: List<List<OcrMark>> = 
     /** The marks of page entry [index] (offsets into `pages[index]`), empty when it has none. */
     fun marksOf(index: Int): List<OcrMark> = marks.getOrNull(index).orEmpty()
 
-    /** Some page has a doubtful mark: the result screen explains the dotted underline. */
-    val hasMarks: Boolean = marks.any { ms -> ms.any { it.kind == OcrMarkKind.DOUBTFUL } }
+    /**
+     * Some page shows a doubtful mark: one that ends within the part of its page the result
+     * screen shows ([capText] to [ExtractLimits.PREVIEW_PAGE_CHARS], as `PageBlock` cuts it), so
+     * the note on the dotted underline appears only when a word is actually underlined.
+     */
+    val hasMarks: Boolean = marks.withIndex().any { (i, ms) ->
+        val shown = pages.getOrNull(i)?.let { capText(it, ExtractLimits.PREVIEW_PAGE_CHARS).length } ?: 0
+        ms.any { it.kind == OcrMarkKind.DOUBTFUL && it.end <= shown }
+    }
 
     /** Words the corrector changed ([OcrCorrector]), first reading and corrected, in page order. */
     val corrections: List<OcrCorrector.Correction> = OcrCorrector.corrections(pages, marks)

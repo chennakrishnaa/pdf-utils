@@ -136,7 +136,7 @@ class PaddlePipeline(
 
         /**
          * Adds the words of one decoded box to [out]: its text split on spaces (empty pieces
-         * skipped), each word with its own confidence (its lowest character probability x 100),
+         * skipped), each word with its own confidence (the lowest probability x 100 of its letters and digits),
          * the box score x 100 as [OcrWord.lineConfidence], and its characters. Without per-character
          * data (a hand-built [Decoded]) a word gets the box score as its own confidence too.
          */
@@ -152,7 +152,11 @@ class PaddlePipeline(
                 if (k > start) {
                     val cs = d.chars.subList(start, k).toList()
                     val text = cs.joinToString("") { it.text }
-                    out.add(OcrWord(text, cs.minOf { it.probability } * 100, line, cs))
+                    // A word's own confidence counts its letters and digits only: an unsure comma does
+                    // not make "word," doubtful. A word with neither keeps its lowest character's
+                    // (it is never marked doubtful nor an anchor anyway).
+                    val counted = cs.filter { c -> c.text.codePoints().anyMatch { Character.isLetterOrDigit(it) } }.ifEmpty { cs }
+                    out.add(OcrWord(text, counted.minOf { it.probability } * 100, line, cs))
                 }
                 start = k + 1
             }
