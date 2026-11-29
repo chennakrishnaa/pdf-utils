@@ -164,8 +164,12 @@ sealed interface OcrState {
         val onlyUncertainText: Boolean get() = !showUncertain && result.filtered.isBlank && !result.full.isBlank
     }
 
-    /** Opening failed, or [error] stopped the run. [name] of the PDF, when known. */
-    data class Failed(val error: PdfError, val name: String?) : OcrState
+    /**
+     * Opening failed, or [error] stopped the run. [name] of the PDF, when known. [offerStandard]:
+     * the Enhanced engine could not run on this device ([enhancedCannotRun]); the screen says so
+     * and offers "Try the Standard engine".
+     */
+    data class Failed(val error: PdfError, val name: String?, val offerStandard: Boolean = false) : OcrState
 }
 
 /** [from] and [to] (as typed) checked against [pageCount]: null when usable. */

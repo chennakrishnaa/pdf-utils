@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.venkat.offkit.core.LockedPdf
 import app.venkat.offkit.core.PdfReader
@@ -39,22 +40,35 @@ import kotlin.coroutines.cancellation.CancellationException
  * never on disk except through an export the user chose. A restored process starts [OcrState.Empty].
  *
  * The recognition engine ([engine], "Standard" or "Enhanced") is held here, beside the state: it
- * outlives a configuration change with the ViewModel, carries over to the next PDF, and is never
- * saved (a new process starts with Enhanced, the default; Standard is the alternative).
+ * carries over to the next PDF and is kept in [savedState] (only its name: no text, no file, no
+ * password), so a screen restored after process death shows the same choice. Without a saved
+ * choice it is Enhanced, the default; Standard is the alternative. After a run that showed
+ * Enhanced cannot run on this device ([enhancedCannotRun]) the choice becomes Standard, saved the
+ * same way, so the next run does not hit the same failure; the user can still pick Enhanced.
  */
 class OcrViewModel internal constructor(
     app: Application,
     private val reader: PdfReader,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
 ) : AndroidViewModel(app) {
+    constructor(app: Application, savedState: SavedStateHandle) : this(app, PdfReader.get(app), savedState)
     constructor(app: Application) : this(app, PdfReader.get(app))
 
     private val _state = MutableStateFlow<OcrState>(OcrState.Empty)
     val state: StateFlow<OcrState> = _state.asStateFlow()
 
-    private val _engine = MutableStateFlow(OcrEngineKind.PADDLE)
+    private val _engine = MutableStateFlow(
+        OcrEngineKind.entries.firstOrNull { it.name == savedState.get<String>(KEY_ENGINE) } ?: OcrEngineKind.PADDLE,
+    )
 
-    /** The recognition engine the next run uses (Enhanced by default). */
+    /** The recognition engine the next run uses (Enhanced by default, or as saved). */
     val engine: StateFlow<OcrEngineKind> = _engine.asStateFlow()
+
+    /** Sets and saves the chosen engine. */
+    private fun choose(kind: OcrEngineKind) {
+        _engine.value = kind
+        savedState[KEY_ENGINE] = kind.name
+    }
 
     private val _busy = MutableStateFlow<OcrBusy?>(null)
 
@@ -192,7 +206,7 @@ class OcrViewModel internal constructor(
     /** Picks the recognition engine of the next run. Ignored while a run is going. */
     fun setEngine(kind: OcrEngineKind) {
         if (_state.value is OcrState.Running) return
-        _engine.value = kind
+        choose(kind)
     }
 
     /**
@@ -205,7 +219,20 @@ class OcrViewModel internal constructor(
         val s = _state.value as? OcrState.Done ?: return
         if (_busy.value != null) return
         if (document == null) return
-        _engine.value = s.engine.other()
+        choose(s.engine.other())
+        _state.value = readyAgain()
+        run()
+    }
+
+    /**
+     * "Try the Standard engine" on the error screen after the Enhanced engine could not run
+     * ([OcrState.Failed.offerStandard]): reads the same document and range with Standard, which
+     * stays the choice. Ignored otherwise, or when no document is open.
+     */
+    fun tryStandardEngine() {
+        val s = _state.value as? OcrState.Failed ?: return
+        if (!s.offerStandard || document == null) return
+        choose(OcrEngineKind.TESSERACT)
         _state.value = readyAgain()
         run()
     }
@@ -229,7 +256,11 @@ class OcrViewModel internal constructor(
             if (gen != generation) return@launch
             runJob = null
             _state.value = when (outcome) {
-                is RunOutcome.Stopped -> OcrState.Failed(outcome.error, s.name)
+                is RunOutcome.Stopped -> {
+                    val fallBack = kind == OcrEngineKind.PADDLE && enhancedCannotRun(outcome.error)
+                    if (fallBack) choose(OcrEngineKind.TESSERACT)
+                    OcrState.Failed(outcome.error, s.name, offerStandard = fallBack)
+                }
                 is RunOutcome.Finished -> OcrState.Done(s.name, outcome.result, engine = kind)
             }
         }
@@ -284,7 +315,9 @@ class OcrViewModel internal constructor(
                         currentCoroutineContext().ensureActive()
                         val e = o.error
                         val repeated = (e == PdfError.TimedOut || e == PdfError.OutOfMemory) && e == lastError
-                        if (e == PdfError.EngineCrashed || e == PdfError.EngineUnavailable || e == PdfError.Cancelled || repeated) {
+                        // Enhanced that cannot load would fail every page the same way: stop and offer Standard.
+                        val cannotRun = kind == OcrEngineKind.PADDLE && enhancedCannotRun(e)
+                        if (e == PdfError.EngineCrashed || e == PdfError.EngineUnavailable || e == PdfError.Cancelled || repeated || cannotRun) {
                             return RunOutcome.Stopped(e)
                         }
                         lastError = e
@@ -471,5 +504,10 @@ class OcrViewModel internal constructor(
     override fun onCleared() {
         exportJob?.cancel()
         abandon()
+    }
+
+    private companion object {
+        /** Saved-state key of the chosen engine's [OcrEngineKind.name]. */
+        const val KEY_ENGINE = "ocr_engine"
     }
 }

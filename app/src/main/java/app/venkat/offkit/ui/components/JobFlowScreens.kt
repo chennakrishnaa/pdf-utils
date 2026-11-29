@@ -392,6 +392,10 @@ fun OffkitErrorScreen(
     onAction: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    actionTag: String = TAG_JOB_RESET,
+    secondaryLabel: String? = null,
+    onSecondary: () -> Unit = {},
+    secondaryTag: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     OffkitScaffold(
@@ -400,7 +404,12 @@ fun OffkitErrorScreen(
         onNavigate = onBack,
         modifier = modifier,
         bottomBar = {
-            OffkitPrimaryButton(actionLabel, onAction, Modifier.fillMaxWidth(), testTag = TAG_JOB_RESET)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OffkitPrimaryButton(actionLabel, onAction, Modifier.fillMaxWidth(), testTag = actionTag)
+                if (secondaryLabel != null) {
+                    OffkitOutlinedButton(secondaryLabel, onSecondary, Modifier.fillMaxWidth(), testTag = secondaryTag)
+                }
+            }
         },
     ) {
         Surface(

@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.core.ReaderDocument
@@ -86,6 +87,8 @@ const val TAG_OCR_ERROR_ROOT = "ocr_error_root"
 const val TAG_OCR_ENGINE_STANDARD = "ocr_engine_standard"
 const val TAG_OCR_ENGINE_ENHANCED = "ocr_engine_enhanced"
 const val TAG_OCR_ENGINE_HINT = "ocr_engine_hint"
+const val TAG_OCR_TRY_STANDARD = "ocr_try_standard"
+const val TAG_OCR_ERROR_ACTION = "ocr_error_action"
 
 /** The engines in the order the Ready screen lists them. */
 private val ENGINE_OPTIONS = listOf(OcrEngineKind.PADDLE, OcrEngineKind.TESSERACT)
@@ -105,7 +108,7 @@ fun OcrScreen(
     takeReaderDocument: () -> ReaderDocument? = { null },
 ) {
     val vm: OcrViewModel = viewModel {
-        OcrViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]))
+        OcrViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]), createSavedStateHandle())
     }
     val take by rememberUpdatedState(takeReaderDocument)
     LaunchedEffect(vm) { take()?.let(vm::useReaderDocument) }
@@ -187,13 +190,13 @@ fun OcrScreen(
         }
         is OcrState.Failed -> {
             val canRetry = vm.currentDocumentOpen
-            OcrErrorScreen(
-                error = s.error,
-                name = s.name,
-                actionLabel = stringResource(if (canRetry) R.string.job_try_again else R.string.action_choose_another),
-                onAction = if (canRetry) vm::retry else another,
-                onBack = onBack,
-            )
+            val retryLabel = stringResource(if (canRetry) R.string.job_try_again else R.string.action_choose_another)
+            val retryAction = if (canRetry) vm::retry else another
+            if (s.offerStandard && canRetry) {
+                OcrEnhancedFailedScreen(name = s.name, onTryStandard = vm::tryStandardEngine, retryLabel = retryLabel, onRetry = retryAction, onBack = onBack)
+            } else {
+                OcrErrorScreen(error = s.error, name = s.name, actionLabel = retryLabel, onAction = retryAction, onBack = onBack)
+            }
         }
     }
     askDiscard?.let { then ->
@@ -409,5 +412,29 @@ private fun OcrErrorScreen(error: PdfError, name: String?, actionLabel: String, 
         onAction = onAction,
         onBack = onBack,
         modifier = Modifier.testTag(TAG_OCR_ERROR_ROOT),
+    )
+}
+
+/**
+ * The Enhanced engine could not run on this device ([OcrState.Failed.offerStandard]): says so and
+ * offers the Standard engine first; [retryLabel] (back to the page range, now set to Standard) second.
+ */
+@Composable
+private fun OcrEnhancedFailedScreen(name: String?, onTryStandard: () -> Unit, retryLabel: String, onRetry: () -> Unit, onBack: () -> Unit) {
+    OffkitErrorScreen(
+        title = stringResource(R.string.screen_ocr),
+        icon = AppIcons.warning,
+        errorTitle = stringResource(R.string.ocr_enhanced_failed_title),
+        errorBody = stringResource(R.string.ocr_enhanced_failed_body),
+        fileName = name,
+        fileBytes = null,
+        actionLabel = stringResource(R.string.ocr_try_standard_engine),
+        onAction = onTryStandard,
+        onBack = onBack,
+        modifier = Modifier.testTag(TAG_OCR_ERROR_ROOT),
+        actionTag = TAG_OCR_TRY_STANDARD,
+        secondaryLabel = retryLabel,
+        onSecondary = onRetry,
+        secondaryTag = TAG_OCR_ERROR_ACTION,
     )
 }
