@@ -142,62 +142,63 @@ class OcrWireTest {
         assertEquals(OcrLimits.MAX_MARKS, (EngineWire.decodeOcr(EngineWire.encodeOcr(many)) as PdfOcrText.Ok).marks.size)
     }
 
-    private fun alt(t: String, p: Float) = app.venkat.offkit.engine.ocr.OcrAlternative(t, p)
-
-    // Probabilities in whole percents: they travel so.
-    private val cands = listOf(app.venkat.offkit.engine.ocr.OcrCandidate(3, "m", 0.3f, listOf(alt("n", 0.6f), alt("r", 0.03f))))
+    private val ev = app.venkat.offkit.ocr.CtcTestEvidence.mark(0, "quimdle", 3, 'n').ctc!!
+    private val ev2 = app.venkat.offkit.ocr.CtcTestEvidence.mark(0, "zorxel", 3, 'b').ctc!!
 
     @Test
-    fun candidatesAndAnchorsRoundTrip() {
+    fun evidenceAndAnchorsRoundTripAndAWordInBothViewsIsSentOnce() {
         val d = OcrMarkKind.DOUBTFUL
         val v = PdfOcrText.Ok(
-            10, 12, false,
-            marks = listOf(OcrMark(0, 4, d, candidates = cands), OcrMark(5, 7, d)),
-            fullMarks = listOf(OcrMark(2, 6, d, candidates = cands)),
+            10, 30, false,
+            marks = listOf(OcrMark(0, 7, d, ctc = ev), OcrMark(8, 10, d)),
+            fullMarks = listOf(OcrMark(0, 7, d, ctc = ev), OcrMark(8, 10, d), OcrMark(20, 26, d, ctc = ev2)),
             anchors = listOf("Quindle", "zorbel"),
         )
         val b = EngineWire.encodeOcr(v)
         assertEquals(v, EngineWire.decodeOcr(b))
         assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeAny(v)))
-        // The full view's candidates equal the filtered view's: sent once.
-        assertEquals(null, b.getStringArray("full:markCands"))
-        assertEquals(1, b.getInt("full:markCandsSame"))
-        // Different candidates in the full view: sent for it.
-        val other = v.copy(fullMarks = listOf(OcrMark(2, 6, d, candidates = listOf(cands[0].copy(at = 1)))))
-        assertEquals(other, EngineWire.decodeOcr(EngineWire.encodeOcr(other)))
-        // The reading's percent is rounded down, so a character below 0.5 stays below it.
-        val edge = app.venkat.offkit.engine.ocr.OcrCandidate(0, "a", 0.4999f, listOf(alt("o", 0.304f)))
-        assertEquals(listOf(edge.copy(probability = 0.49f, alternatives = listOf(alt("o", 0.3f)))), EngineWire.decodeCands(EngineWire.encodeCands(listOf(edge)), 4))
+        // One pool entry per distinct evidence: the word of both views travels once.
+        assertEquals(2, b.getStringArray("ctcLabels")!!.size)
+        assertEquals(listOf(0, -1), b.getIntArray("markCtc")!!.toList())
+        assertEquals(listOf(0, -1, 1), b.getIntArray("full:markCtc")!!.toList())
+        assertEquals((ev.steps + ev2.steps) * app.venkat.offkit.engine.CtcEvidence.STEP_BYTES, b.getByteArray("ctcData")!!.size)
+        // Evidence on a corrected mark is not sent.
+        val c = PdfOcrText.Ok(10, 10, false, marks = listOf(OcrMark(0, 7, OcrMarkKind.CORRECTED, original = "quimdle", ctc = ev)))
+        assertEquals(PdfOcrText.Ok(10, 10, false, marks = listOf(OcrMark(0, 7, OcrMarkKind.CORRECTED, original = "quimdle"))), EngineWire.decodeOcr(EngineWire.encodeOcr(c)))
     }
 
     @Test
-    fun missingOrMalformedCandidatesAndAnchorsAreEmptyAndTheReplyStillSucceeds() {
+    fun missingOrMalformedEvidenceAndAnchorsAreEmptyAndTheReplyStillSucceeds() {
         val d = OcrMarkKind.DOUBTFUL
-        val v = PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, d, candidates = cands)), anchors = listOf("Quindle"))
+        val v = PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 7, d, ctc = ev)), anchors = listOf("Quindle"))
         val b = EngineWire.encodeOcr(v)
-        val plain = PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, d)))
-        // Missing: none. The A2 key is no longer read.
-        assertEquals(plain, EngineWire.decodeOcr(b.deepCopy().apply { remove("markCands"); remove("ocrAnchors") }))
-        assertEquals(plain, EngineWire.decodeOcr(b.deepCopy().apply { remove("markCands"); remove("ocrAnchors"); putStringArray("markChars", arrayOf("m\u001F0.3\u001Fn\u001F0.6")) }))
-        // Malformed candidates: that mark has none, the mark and the reply stand.
-        for (bad in listOf("", "3", "3\u001Fm\u001F30", "x\u001Fm\u001F30\u001Fn\u001F60", "3\u001Fm\u001F101\u001Fn\u001F60",
-            "3\u001Fm\u001F0.3\u001Fn\u001F60", "-1\u001Fm\u001F30\u001Fn\u001F60", "4\u001Fm\u001F30\u001Fn\u001F60", // offset outside the word
-            "03\u001Fm\u001F30\u001Fn\u001F60", "3\u001Fmm\u001F30\u001Fn\u001F60", "3\u001F\u001F30\u001Fn\u001F60",
-            "2\u001Fm\u001F30\u001Fn\u001F60\u001E1\u001Fu\u001F30\u001Fa\u001F60", // out of order
-            "3\u001Fm\u001F30\u001Fn\u001F60\u001E",
-            (1..70).joinToString("\u001E") { "3\u001Fm\u001F30\u001Fn\u001F60" })) {
-            val got = EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("markCands", arrayOf(bad)) })
-            assertEquals(bad, PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, d)), anchors = listOf("Quindle")), got)
-        }
-        // An array of the wrong length: no candidates.
-        assertEquals(listOf(OcrMark(0, 4, d)), (EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("markCands", arrayOf("a", "b")) }) as PdfOcrText.Ok).marks)
+        val plain = PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 7, d)), anchors = listOf("Quindle"))
+        fun got(f: android.os.Bundle.() -> Unit) = EngineWire.decodeOcr(b.deepCopy().apply(f))
+        // Missing pieces: none. The E1 key is no longer read.
+        for (k in listOf("markCtc", "ctcLabels", "ctcSteps", "ctcData")) assertEquals(k, plain, got { remove(k) })
+        assertEquals(plain, got { remove("markCtc"); putStringArray("markCands", arrayOf("3\u001Fm\u001F30\u001Fn\u001F60")) })
+        // Malformed: that mark has none, the mark and the reply stand.
+        val steps = ev.steps
+        val bads: List<android.os.Bundle.() -> Unit> = listOf(
+            { putIntArray("markCtc", intArrayOf(1)) }, // index outside the pool
+            { putIntArray("markCtc", intArrayOf(0, 0)) }, // wrong length
+            { putIntArray("ctcSteps", intArrayOf(steps + 1)) }, // bytes do not add up
+            { putIntArray("ctcSteps", intArrayOf(0)) },
+            { putIntArray("ctcSteps", intArrayOf(steps, 1)) }, // arrays disagree
+            { putStringArray("ctcLabels", arrayOf("aa")) }, // repeated label
+            { putStringArray("ctcLabels", arrayOf("")) }, // classes outside the table
+            { putStringArray("ctcLabels", arrayOf(null)) },
+            { putByteArray("ctcData", ByteArray(steps * 10) { 0x7F }) }, // class 127 outside the table
+            { putInt("ctcData", 3) }, // wrong type
+            { putString("markCtc", "0") },
+        )
+        for ((i, bad) in bads.withIndex()) assertEquals("case $i", plain, got(bad))
         // Anchors: bad entries dropped, the cap kept.
         val anchors = arrayOf("Good", "ba3d", "", "x".repeat(OcrLimits.MAX_ANCHOR_UNITS + 1), "stop.", null, "Fine")
-        assertEquals(listOf("Good", "Fine"), (EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("ocrAnchors", anchors) }) as PdfOcrText.Ok).anchors)
+        assertEquals(listOf("Good", "Fine"), (got { putStringArray("ocrAnchors", anchors) } as PdfOcrText.Ok).anchors)
         val many = Array(OcrLimits.MAX_ANCHORS + 5) { "word" }
-        assertEquals(OcrLimits.MAX_ANCHORS, (EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("ocrAnchors", many) }) as PdfOcrText.Ok).anchors.size)
-        // A wrong type under the key: none, still Ok.
-        assertEquals(emptyList<String>(), (EngineWire.decodeOcr(b.deepCopy().apply { putInt("ocrAnchors", 3) }) as PdfOcrText.Ok).anchors)
+        assertEquals(OcrLimits.MAX_ANCHORS, (got { putStringArray("ocrAnchors", many) } as PdfOcrText.Ok).anchors.size)
+        assertEquals(emptyList<String>(), (got { putInt("ocrAnchors", 3) } as PdfOcrText.Ok).anchors)
     }
 
     @Test

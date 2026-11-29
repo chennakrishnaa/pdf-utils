@@ -1,7 +1,6 @@
 package app.venkat.offkit.engine
 
 import app.venkat.offkit.engine.ocr.OcrAlternative
-import app.venkat.offkit.engine.ocr.OcrCandidate
 import app.venkat.offkit.engine.ocr.OcrChar
 import app.venkat.offkit.engine.ocr.OcrConfidenceFilter
 import app.venkat.offkit.engine.ocr.OcrLine
@@ -10,6 +9,10 @@ import app.venkat.offkit.engine.ocr.PaddleConfidenceFilter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.venkat.offkit.engine.ocr.paddle.Decoded
+import app.venkat.offkit.engine.ocr.paddle.PaddlePipeline
+import app.venkat.offkit.ocr.CtcTestEvidence
+import org.junit.Assert.assertNull
 
 /** What the Enhanced rule sends for the corrector (A2): candidates of doubtful words, anchor words. */
 class OcrCandidatesTest {
@@ -21,38 +24,86 @@ class OcrCandidatesTest {
 
     @Test
     fun constants() {
-        assertEquals(0.02f, PaddleConfidenceFilter.ALTERNATIVE_FLOOR)
         assertEquals(90f, PaddleConfidenceFilter.ANCHOR_WORD_CONFIDENCE)
         assertEquals(4, PaddleConfidenceFilter.MIN_ANCHOR_LENGTH)
         assertEquals(3000, OcrLimits.MAX_ANCHORS)
         assertEquals(64, OcrLimits.MAX_ANCHOR_UNITS)
-        assertEquals(64, OcrLimits.MAX_CANDIDATE_CHARS)
+        assertEquals(64, OcrLimits.MAX_EVIDENCE_UNITS)
     }
 
-    @Test
-    fun doubtfulMarksCarryTheirCharactersWithAlternativesAboveTheFloor() {
-        val unsure = OcrChar("m", 0.3f, listOf(OcrAlternative("n", 0.6f), OcrAlternative("r", 0.02f), OcrAlternative("w", 0.019f)))
-        val lines = listOf(OcrLine(listOf(word("The"), word("quimdle", low = mapOf(3 to unsure)), word("ran"))))
-        for (m in listOf(PaddleConfidenceFilter.filteredMarked(lines), PaddleConfidenceFilter.fullMarked(lines))) {
-            val mark = m.marks.single()
-            assertEquals(OcrMarkKind.DOUBTFUL, mark.kind)
-            assertEquals("quimdle", m.text.substring(mark.start, mark.end))
-            // Only the uncertain character travels, at its offset, with its usable alternatives
-            // (over the floor and over MIN_ALTERNATIVE_RATIO x 0.3 = 0.045: "r" at 0.02 is not).
-            assertEquals(listOf(OcrCandidate(3, "m", 0.3f, listOf(OcrAlternative("n", 0.6f)))), mark.candidates)
+    /** The words of one decoded block of the hand-built matrix [m] (labels of [CtcTestEvidence]). */
+    private fun decodeWords(m: FloatArray, line: Float? = null): List<OcrWord> {
+        val e = CtcTestEvidence
+        val d = app.venkat.offkit.engine.ocr.paddle.CtcDecoder.decode(m, 0, m.size / e.classes, e.classes, e.labels)
+        val out = ArrayList<OcrWord>()
+        PaddlePipeline.addWords(d, out)
+        return if (line == null) out else out.map { it.copy(lineConfidence = line) }
+    }
+
+    /** Rows of [CtcTestEvidence.matrix] for [text] with a space step between words. */
+    private fun line(vararg words: Pair<String, Map<Int, Pair<Double, List<Pair<Char, Double>>>>>): FloatArray {
+        val e = CtcTestEvidence
+        val parts = ArrayList<FloatArray>()
+        for ((i, w) in words.withIndex()) {
+            if (i > 0) parts += e.step(mapOf(' ' to 0.9, null to 0.09))
+            parts += e.matrix(w.first, w.second)
         }
+        return parts.fold(FloatArray(0)) { a, b -> a + b }
     }
 
     @Test
-    fun onlyCharactersTheCorrectorMayReplaceAreSent() {
-        val a = OcrChar("a", 0.45f, listOf(OcrAlternative("o", 0.3f)))
-        val sure = OcrChar("k", 0.6f, listOf(OcrAlternative("h", 0.3f))) // over the doubtful threshold
-        val bare = OcrChar("e", 0.3f, listOf(OcrAlternative("e", 0.5f), OcrAlternative("ee", 0.4f))) // nothing usable
-        val w = word("vlasker", low = mapOf(2 to a, 4 to sure, 5 to bare))
-        assertEquals(listOf(OcrCandidate(2, "a", 0.45f, listOf(OcrAlternative("o", 0.3f)))), PaddleConfidenceFilter.candidatesOf(w))
-        // A word the corrector never looks at (punctuation, digits, short): none.
-        assertEquals(emptyList<OcrCandidate>(), PaddleConfidenceFilter.candidatesOf(word("vlasker,", low = mapOf(2 to a))))
-        assertEquals(emptyList<OcrCandidate>(), PaddleConfidenceFilter.candidatesOf(word("vla", low = mapOf(2 to a))))
+    fun aDoubtfulWordCarriesTheEvidenceOfItsTimeSpan() {
+        val unsure = mapOf(3 to (0.45 to listOf('n' to 0.1)))
+        val m = line("The" to emptyMap(), "quimdle" to unsure, "ran" to emptyMap())
+        val words = decodeWords(m)
+        assertEquals(listOf("The", "quimdle", "ran"), words.map { it.text })
+        // Only the doubtful letters-only word of 4+ letters has evidence.
+        assertEquals(listOf(false, true, false), words.map { it.ctc != null })
+        // Its span: from its first letter's step (after "The" = 6 steps and the space) to the step
+        // before the next space, its own 14 steps (letter, blank), blanks included.
+        val ev = words[1].ctc!!
+        assertEquals(14, ev.steps)
+        assertEquals(CtcTestEvidence.evidence(CtcTestEvidence.matrix("quimdle", unsure)), ev)
+        val lines = listOf(OcrLine(words.map { it.copy(lineConfidence = 95f) }))
+        for (t in listOf(PaddleConfidenceFilter.filteredMarked(lines), PaddleConfidenceFilter.fullMarked(lines))) {
+            val mark = t.marks.single()
+            assertEquals("quimdle", t.text.substring(mark.start, mark.end))
+            assertEquals(ev, mark.ctc)
+        }
+        // The line's last word spans to the end of the block.
+        val last = decodeWords(line("ran" to emptyMap(), "quimdle" to unsure))[1].ctc!!
+        assertEquals(14, last.steps)
+    }
+
+    @Test
+    fun aDoubtfulWordOfADroppedLineIsMarkedInTheFullTextOnly() {
+        val unsure = mapOf(1 to (0.45 to listOf('o' to 0.1)))
+        val kept = OcrLine(decodeWords(line("Quindle" to emptyMap(), "again" to emptyMap()), 95f))
+        val dropped = OcrLine(decodeWords(line("vlasker" to unsure, "zorp" to emptyMap()), 60f))
+        val lines = listOf(kept, dropped)
+        assertEquals("Quindle again", PaddleConfidenceFilter.filteredText(lines).trimEnd())
+        assertEquals(emptyList<OcrMark>(), PaddleConfidenceFilter.filteredMarked(lines).marks)
+        val full = PaddleConfidenceFilter.fullMarked(lines)
+        val mark = full.marks.single()
+        assertEquals("vlasker", full.text.substring(mark.start, mark.end))
+        assertEquals(OcrMarkKind.DOUBTFUL, mark.kind)
+        assertTrue(mark.ctc != null)
+        // Anchors still come from kept lines only.
+        assertEquals(listOf("Quindle", "again"), PaddleConfidenceFilter.anchorWords(lines))
+    }
+
+    @Test
+    fun wordsTheCorrectorNeverLooksAtCarryNoEvidence() {
+        val unsure = mapOf(1 to (0.45 to listOf('o' to 0.1)))
+        // Short, confident, or with no character data (hand-built, Tesseract-style): none.
+        assertNull(decodeWords(line("vla" to unsure)).single().ctc)
+        assertNull(decodeWords(line("vlasker" to emptyMap())).single().ctc)
+        assertNull(PaddleConfidenceFilter.evidenceOf(OcrWord("abcd", 30f)))
+        // Characters that do not spell the word: none.
+        val w = decodeWords(line("vlasker" to unsure)).single()
+        assertTrue(PaddleConfidenceFilter.evidenceOf(w) != null)
+        assertNull(PaddleConfidenceFilter.evidenceOf(w.copy(text = "vlaskex")))
+        assertNull(PaddleConfidenceFilter.evidenceOf(w.copy(text = "vlasker,")))
     }
 
     @Test
@@ -68,7 +119,7 @@ class OcrCandidatesTest {
         assertEquals(listOf("Their", "grobble", "mend"), a)
         assertTrue(!PaddleConfidenceFilter.isLettersOnly("docu-"))
         // The reviewer's case: with "ment" no anchor, "mend" read unsure is not turned into "ment".
-        val mend = app.venkat.offkit.engine.OcrMark(0, 4, OcrMarkKind.DOUBTFUL, candidates = listOf(OcrCandidate(3, "d", 0.45f, listOf(OcrAlternative("t", 0.4f)))))
+        val mend = CtcTestEvidence.mark(0, "mend", 3, 't', gap = 0.1)
         val set = app.venkat.offkit.feature.ocr.OcrCorrector.anchorSet(PaddleConfidenceFilter.anchorWords(lines.take(2)))
         assertEquals("mend", app.venkat.offkit.feature.ocr.OcrCorrector.correctPage("mend", listOf(mend), set).first)
     }
@@ -85,19 +136,12 @@ class OcrCandidatesTest {
     }
 
     @Test
-    fun candidatesAreCapped() {
-        val unsure = { _: Int -> OcrChar("q", 0.3f, listOf(OcrAlternative("x", 0.2f))) }
-        val longText = "q".repeat(OcrLimits.MAX_CANDIDATE_CHARS + 1)
-        val long = OcrWord(longText, 30f, 95f, longText.indices.map(unsure))
-        assertEquals(emptyList<OcrCandidate>(), PaddleConfidenceFilter.candidatesOf(long))
-        val okText = "q".repeat(OcrLimits.MAX_CANDIDATE_CHARS)
-        val ok = OcrWord(okText, 30f, 95f, okText.indices.map(unsure))
-        assertEquals(OcrLimits.MAX_CANDIDATE_CHARS, PaddleConfidenceFilter.candidatesOf(ok).size)
-        // Characters that do not spell the word: none.
-        assertEquals(emptyList<OcrCandidate>(), PaddleConfidenceFilter.candidatesOf(OcrWord("abcd", 30f, 95f, listOf(OcrChar("a", 0.3f, emptyList())))))
-        // A word with no character data (Tesseract-style): none.
-        assertEquals(emptyList<OcrCandidate>(), PaddleConfidenceFilter.candidatesOf(OcrWord("abcd", 30f)))
-        // Tesseract sends no candidates and no anchors.
+    fun evidenceIsCapped() {
+        val unsure = mapOf(0 to (0.45 to listOf('x' to 0.1)))
+        val text = (0 until OcrLimits.MAX_EVIDENCE_UNITS + 1).map { if (it % 2 == 0) 'q' else 'w' }.joinToString("")
+        assertNull(decodeWords(line(text to unsure)).single().ctc)
+        assertTrue(decodeWords(line(text.dropLast(1) to unsure)).single().ctc != null)
+        // Tesseract sends no evidence and no anchors.
         val lines = listOf(OcrLine(listOf(word("quimdle", p = 0.3f))))
         assertEquals(emptyList<String>(), OcrConfidenceFilter.anchorWords(lines))
     }

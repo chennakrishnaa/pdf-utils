@@ -1,5 +1,6 @@
 package app.venkat.offkit.engine.ocr
 
+import app.venkat.offkit.engine.CtcEvidence
 import app.venkat.offkit.engine.OcrLimits
 import app.venkat.offkit.engine.OcrMarkKind
 import java.util.Locale
@@ -17,17 +18,18 @@ import java.util.Locale
  *    [MIN_LINE_CONFIDENCE] and its words hold a letter or digit. Otherwise the whole line is left
  *    out.
  * 2. [fullText] keeps every line with a non-blank word.
- * 3. In both texts a word of a line rule 1 keeps is marked [OcrMarkKind.DOUBTFUL] when its own
- *    confidence is below [DOUBTFUL_WORD_CONFIDENCE] and it holds a letter or digit. Words of
- *    dropped lines are not marked (in the full text the whole line is already uncertain).
+ * 3. In both texts a word is marked [OcrMarkKind.DOUBTFUL] when its own confidence is below
+ *    [DOUBTFUL_WORD_CONFIDENCE] and it holds a letter or digit. Since F1 this holds for the
+ *    words of dropped lines too, which only the full text contains (so they can be corrected
+ *    there); anchors still come from kept lines only.
  *
  * Blank words are skipped in both texts. Lines and paragraphs are laid out exactly as for
  * Tesseract ([OcrConfidenceFilter.build]): words joined by a space, a blank line between
  * paragraphs, no blank lines left where a line disappeared.
  *
  * For the corrector (A2, `feature/ocr/OcrCorrector`, in the UI process, over all pages of a
- * run): each doubtful mark carries its word's uncertain characters with their alternatives at or
- * above [ALTERNATIVE_FLOOR] ([candidatesOf]), and [anchorWords] lists the page's confidently read
+ * run): each doubtful mark carries the model's CTC evidence over its word's time span
+ * ([evidenceOf], [CtcEvidence]), and [anchorWords] lists the page's confidently read
  * letters-only words. The engine itself never changes a word.
  */
 object PaddleConfidenceFilter : OcrTextRule {
@@ -40,16 +42,6 @@ object PaddleConfidenceFilter : OcrTextRule {
      * (`PaddleOrtEndToEndTest`): see [isDoubtful]'s test for the share of words marked.
      */
     const val DOUBTFUL_WORD_CONFIDENCE = 50f
-
-    /** An alternative character below this probability (0 to 1) is not sent to the corrector. */
-    const val ALTERNATIVE_FLOOR = 0.02f
-
-    /**
-     * An alternative is used (and sent) only when its probability is at least this times the
-     * probability of the character it would replace: a clear reading (say 0.49) is not overruled
-     * by a faint alternative (0.021), while a close call (0.40 against 0.30) is.
-     */
-    const val MIN_ALTERNATIVE_RATIO = 0.15f
 
     /** Characters that end a line with a word split over two lines: hyphen-minus, U+2010 hyphen, soft hyphen. */
     val HYPHENS: Set<Char> = setOf('-', '‐', '­')
@@ -64,9 +56,9 @@ object PaddleConfidenceFilter : OcrTextRule {
 
     override fun filteredText(lines: List<OcrLine>): String = OcrConfidenceFilter.build(lines, ::keptWords)
 
-    override fun fullMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::nonBlankWords, ::markOf, ::candidatesOf)
+    override fun fullMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::nonBlankWords, ::markOf, ::evidenceOf)
 
-    override fun filteredMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::keptWords, ::markOf, ::candidatesOf)
+    override fun filteredMarked(lines: List<OcrLine>): MarkedText = OcrConfidenceFilter.buildMarked(lines, ::keptWords, ::markOf, ::evidenceOf)
 
     /** The words of [line] the rule keeps: all its non-blank words, or none. */
     fun keptWords(line: OcrLine): List<OcrWord> {
@@ -111,34 +103,16 @@ object PaddleConfidenceFilter : OcrTextRule {
     }
 
     /**
-     * The candidates sent for doubtful [word]: only the characters the corrector may replace
-     * (its rule d: own probability below [DOUBTFUL_WORD_CONFIDENCE] / 100), each with its offset
-     * in the word and its alternatives that could replace it (at or above [ALTERNATIVE_FLOOR], of
-     * the same length, not the character itself; at most [OcrLimits.MAX_CANDIDATE_ALTERNATIVES]).
-     * A character with no such alternative has no entry. None at all when the corrector would not
-     * look at the word (not letters only, shorter than [MIN_ANCHOR_LENGTH], longer than
-     * [OcrLimits.MAX_CANDIDATE_CHARS]) or the characters do not spell it.
+     * The evidence sent with doubtful [word]: its [OcrWord.ctc] when the corrector could look at
+     * the word (letters only, [MIN_ANCHOR_LENGTH] to [OcrLimits.MAX_EVIDENCE_UNITS] units, its
+     * characters spelling it, one step each); null otherwise.
      */
-    fun candidatesOf(word: OcrWord): List<OcrCandidate> {
+    fun evidenceOf(word: OcrWord): CtcEvidence? {
+        val ev = word.ctc ?: return null
         val t = word.text.trim()
-        if (word.chars.isEmpty() || t.length > OcrLimits.MAX_CANDIDATE_CHARS || t.length < MIN_ANCHOR_LENGTH || !isLettersOnly(t)) return emptyList()
-        if (word.chars.joinToString("") { it.text } != t) return emptyList()
-        val threshold = DOUBTFUL_WORD_CONFIDENCE / 100f
-        val out = ArrayList<OcrCandidate>()
-        var offset = 0
-        for (c in word.chars) {
-            val at = offset
-            offset += c.text.length
-            if (!(c.probability < threshold)) continue
-            val alts = c.alternatives
-                .filter {
-                    it.probability >= ALTERNATIVE_FLOOR && it.probability >= MIN_ALTERNATIVE_RATIO * c.probability &&
-                        it.text != c.text && it.text.length == c.text.length
-                }
-                .take(OcrLimits.MAX_CANDIDATE_ALTERNATIVES)
-            if (alts.isNotEmpty()) out.add(OcrCandidate(at, c.text, c.probability, alts))
-        }
-        return out
+        if (t.length > OcrLimits.MAX_EVIDENCE_UNITS || t.length < MIN_ANCHOR_LENGTH || !isLettersOnly(t)) return null
+        if (word.chars.joinToString("") { it.text } != t) return null
+        return ev
     }
 
     /** Every code point of [s] is a letter. */
@@ -148,8 +122,9 @@ object PaddleConfidenceFilter : OcrTextRule {
     fun isDoubtful(word: OcrWord): Boolean =
         word.confidence < DOUBTFUL_WORD_CONFIDENCE && word.text.any { it.isLetterOrDigit() }
 
-    private fun markOf(line: OcrLine, word: OcrWord): OcrMarkKind? =
-        if (isDoubtful(word) && keptWords(line).isNotEmpty()) OcrMarkKind.DOUBTFUL else null
+    /** Same rule in every line (F1): in the full text the words of dropped lines are marked too. */
+    @Suppress("UNUSED_PARAMETER")
+    private fun markOf(line: OcrLine, word: OcrWord): OcrMarkKind? = if (isDoubtful(word)) OcrMarkKind.DOUBTFUL else null
 
     private fun nonBlankWords(line: OcrLine): List<OcrWord> = line.words.filter { it.text.isNotBlank() }
 }

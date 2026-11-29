@@ -1,5 +1,6 @@
 package app.venkat.offkit.engine.ocr
 
+import app.venkat.offkit.engine.CtcEvidence
 import app.venkat.offkit.engine.OcrMark
 import app.venkat.offkit.engine.OcrMarkKind
 
@@ -21,21 +22,23 @@ data class OcrWord(
     val confidence: Float,
     val lineConfidence: Float = confidence,
     val chars: List<OcrChar> = emptyList(),
+    /**
+     * Enhanced only: the model's evidence over the word's time span (see
+     * `PaddlePipeline.addWords`) for a word the corrector could look at (letters only, 4 to
+     * [app.venkat.offkit.engine.OcrLimits.MAX_EVIDENCE_UNITS] units, own confidence below
+     * [PaddleConfidenceFilter.DOUBTFUL_WORD_CONFIDENCE]); null otherwise.
+     */
+    val ctc: CtcEvidence? = null,
 )
 
-/** One character the Enhanced engine read: [text], its [probability] (0 to 1), [alternatives] highest first. */
-data class OcrChar(val text: String, val probability: Float, val alternatives: List<OcrAlternative>)
+/**
+ * One character the Enhanced engine read: [text], its [probability] (0 to 1), [alternatives]
+ * highest first, and [step], the CTC time step that emitted it (the first of its run; -1 unknown).
+ */
+data class OcrChar(val text: String, val probability: Float, val alternatives: List<OcrAlternative>, val step: Int = -1)
 
 /** Another character the model considered at the same position, with its [probability] (0 to 1). */
 data class OcrAlternative(val text: String, val probability: Float)
-
-/**
- * One uncertain character of a doubtful word, as sent to the corrector: it starts at UTF-16
- * offset [at] within the word, reads [text] with [probability] (0 to 1), and the model's
- * [alternatives] for it, highest first. Only characters the corrector may replace are sent (see
- * [PaddleConfidenceFilter.candidatesOf]); other characters of the word have no entry.
- */
-data class OcrCandidate(val at: Int, val text: String, val probability: Float, val alternatives: List<OcrAlternative>)
 
 /**
  * One recognised text line, words in reading order. [newParagraph]: the line starts a paragraph
@@ -109,7 +112,7 @@ object OcrConfidenceFilter : OcrTextRule {
         lines: List<OcrLine>,
         words: (OcrLine) -> List<OcrWord>,
         mark: ((OcrLine, OcrWord) -> OcrMarkKind?)?,
-        candidates: ((OcrWord) -> List<OcrCandidate>)? = null,
+        evidence: ((OcrWord) -> CtcEvidence?)? = null,
     ): MarkedText {
         val sb = StringBuilder()
         val marks = ArrayList<OcrMark>()
@@ -126,8 +129,8 @@ object OcrConfidenceFilter : OcrTextRule {
                 sb.append(w.text.trim())
                 val kind = mark?.invoke(line, w)
                 if (kind != null && sb.length > start) {
-                    val chars = if (kind == OcrMarkKind.DOUBTFUL && candidates != null) candidates(w) else emptyList()
-                    marks.add(OcrMark(start, sb.length, kind, candidates = chars))
+                    val ev = if (kind == OcrMarkKind.DOUBTFUL && evidence != null) evidence(w) else null
+                    marks.add(OcrMark(start, sb.length, kind, ctc = ev))
                 }
             }
             sb.append('\n')
