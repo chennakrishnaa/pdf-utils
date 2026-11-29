@@ -109,7 +109,7 @@ class OcrWireTest {
         assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeOcr(v)))
         assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeAny(v)))
         // Stable names on the wire.
-        assertEquals(listOf("doubtful"), OcrMarkKind.entries.map { it.wireName })
+        assertEquals(listOf("doubtful", "corrected"), OcrMarkKind.entries.map { it.wireName })
         val b = EngineWire.encodeOcr(v)
         // An older reply without marks: no marks, the text is fine.
         val bare = b.deepCopy().apply { for (k in keySet().filter { it.contains("mark") }) remove(k) }
@@ -140,5 +140,71 @@ class OcrWireTest {
         val n = OcrLimits.MAX_MARKS + 3
         val many = PdfOcrText.Ok(2 * n, 2 * n, false, List(n) { OcrMark(2 * it, 2 * it + 1, d) })
         assertEquals(OcrLimits.MAX_MARKS, (EngineWire.decodeOcr(EngineWire.encodeOcr(many)) as PdfOcrText.Ok).marks.size)
+    }
+
+    private val cands = listOf(
+        app.venkat.offkit.engine.ocr.OcrChar("q", 0.99f, emptyList()),
+        app.venkat.offkit.engine.ocr.OcrChar("u", 0.98f, emptyList()),
+        app.venkat.offkit.engine.ocr.OcrChar("i", 0.97f, emptyList()),
+        app.venkat.offkit.engine.ocr.OcrChar("m", 0.3f, listOf(app.venkat.offkit.engine.ocr.OcrAlternative("n", 0.6f), app.venkat.offkit.engine.ocr.OcrAlternative("r", 0.025f))),
+    )
+
+    @Test
+    fun candidatesAndAnchorsRoundTrip() {
+        val d = OcrMarkKind.DOUBTFUL
+        val v = PdfOcrText.Ok(
+            10, 12, false,
+            marks = listOf(OcrMark(0, 4, d, chars = cands), OcrMark(5, 7, d)),
+            fullMarks = listOf(OcrMark(2, 6, d, chars = cands)),
+            anchors = listOf("Quindle", "zorbel"),
+        )
+        assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeOcr(v)))
+        assertEquals(v, EngineWire.decodeOcr(EngineWire.encodeAny(v)))
+    }
+
+    @Test
+    fun missingOrMalformedCandidatesAndAnchorsAreEmptyAndTheReplyStillSucceeds() {
+        val d = OcrMarkKind.DOUBTFUL
+        val v = PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, d, chars = cands)), anchors = listOf("Quindle"))
+        val b = EngineWire.encodeOcr(v)
+        val plain = PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, d)))
+        // Missing: none.
+        assertEquals(plain, EngineWire.decodeOcr(b.deepCopy().apply { remove("markChars"); remove("ocrAnchors") }))
+        // Malformed candidates: that mark has none, the mark and the reply stand.
+        for (bad in listOf("", "q", "q\u001Fx", "q\u001F2.0", "q\u001FNaN", "\u001F0.5", "q\u001F0.5\u001E", "qqq\u001F0.5",
+            "q\u001F0.5\u001Eu\u001F0.5", // spells a word of another length
+            (1..70).joinToString("\u001E") { "q\u001F0.5" })) {
+            val got = EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("markChars", arrayOf(bad)) })
+            assertEquals(bad, PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, d)), anchors = listOf("Quindle")), got)
+        }
+        // An array of the wrong length: no candidates.
+        assertEquals(listOf(OcrMark(0, 4, d)), (EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("markChars", arrayOf("a", "b")) }) as PdfOcrText.Ok).marks)
+        // Anchors: bad entries dropped, the cap kept.
+        val anchors = arrayOf("Good", "ba3d", "", "x".repeat(OcrLimits.MAX_ANCHOR_UNITS + 1), "stop.", null, "Fine")
+        assertEquals(listOf("Good", "Fine"), (EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("ocrAnchors", anchors) }) as PdfOcrText.Ok).anchors)
+        val many = Array(OcrLimits.MAX_ANCHORS + 5) { "word" }
+        assertEquals(OcrLimits.MAX_ANCHORS, (EngineWire.decodeOcr(b.deepCopy().apply { putStringArray("ocrAnchors", many) }) as PdfOcrText.Ok).anchors.size)
+        // A wrong type under the key: none, still Ok.
+        assertEquals(emptyList<String>(), (EngineWire.decodeOcr(b.deepCopy().apply { putInt("ocrAnchors", 3) }) as PdfOcrText.Ok).anchors)
+    }
+
+    @Test
+    fun anA1StyleReplyStillParses() {
+        // As A1 wrote it: marks without candidates, no anchors.
+        val b = android.os.Bundle().apply {
+            putString("kind", "ocrOk")
+            putInt("units", 10)
+            putInt("fullUnits", 12)
+            putInt("truncated", 0)
+            putIntArray("markRanges", intArrayOf(0, 4))
+            putStringArray("markKinds", arrayOf("doubtful"))
+        }
+        assertEquals(PdfOcrText.Ok(10, 12, false, marks = listOf(OcrMark(0, 4, OcrMarkKind.DOUBTFUL))), EngineWire.decodeOcr(b))
+        // And a corrected mark sent by a newer writer is read with its original.
+        val c = android.os.Bundle(b).apply {
+            putStringArray("markKinds", arrayOf("corrected"))
+            putStringArray("markOriginals", arrayOf("quimdle"))
+        }
+        assertEquals(listOf(OcrMark(0, 4, OcrMarkKind.CORRECTED, "quimdle")), (EngineWire.decodeOcr(c) as PdfOcrText.Ok).marks)
     }
 }
