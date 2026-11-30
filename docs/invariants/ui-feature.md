@@ -1,0 +1,233 @@
+# Implicit invariants: UI and feature logic (I2)
+
+Area: `feature/**` (reader, ocr, tool ViewModels), `ui/reader/{ZoomMath,ZoomableList}`,
+`ui/components/{Reorder,Selection,JobFlow,JobState,Format}`, `core/JobViewModel`, `core/textexport`.
+Baseline: `overhaul` at 6dd5126. Line numbers refer to that tree. Paths are relative to
+`app/src/main/java/app/venkat/offkit/`.
+
+Proof scripts: `proofs/ui-feature/` (see its README; `run_all.sh`). JUnit:
+`app/src/test/java/app/venkat/offkit/invariants/ui/` (`PureInvariantsTest`, `JobViewModelInvariantsTest`).
+Already-fixed bugs with property tests (docs/bugs/*.md: RDR-1/2, H5-6, Z2-x, Z4-1, Z5-x, RD-x, …)
+were not redone.
+
+## Totals
+
+| Status | Count | Entries |
+|---|---|---|
+| PROVED (SMT) | 12 | I2-01, 02, 04, 06, 08, 09, 10, 11, 12, 13, 20, 21 |
+| PROVED (model-checked) | 1 | I2-22 |
+| PROVED (exhaustive) | 5 | I2-15, 16, 17, 19, 24 |
+| PROVED (argument) | 3 | I2-05, 14, 18 |
+| COUNTEREXAMPLE | 2 | I2-03, I2-23 |
+| TESTED ONLY / OPEN | 3 | I2-25, 26, 27 |
+
+Global assumptions the proofs rest on (each entry repeats the ones it uses):
+- **A1** `ZoomableListState` is built with finite `minScale`/`maxScale` (all call sites use the
+  defaults 1f / 5f; `require` at ZoomableList.kt:62-63 admits `+Inf`, so this is not enforced).
+- **A2** No NaN zoom target reaches `ZoomMath.zoom` (targets come from `animate` between finite values,
+  `scale * zoomChange` from Compose's `calculateZoom` (1f when the previous span is 0), or the saved
+  state). Not checked in code: a NaN target would survive `clampScale` (witness I2-01b).
+- **A3** Compose reports finite, non-negative viewport sizes and finite pointer positions (A4).
+- **A5** Viewport heights are at most 65,536 px (only for I2-03's search domain).
+- **A8** In OCR the full text of a page is never shorter than the filtered text (comment at
+  OcrViewModel.kt:374; produced by the engine, not checked in this area).
+- **A9** Every `JobViewModel` handler and coroutine continuation runs on the main thread
+  (viewModelScope = Main.immediate; `save`'s continuation runs on `jobs.processScope`, which the
+  tests construct with `Dispatchers.Main`).
+- JVM semantics: `java.lang.Character` case mapping of the HOST JDK (21) for I2-15/16; Android's
+  ICU-based tables may differ (see I2-16).
+
+## Entries
+
+### I2-01 Zoom scale stays in [minScale, maxScale] and is never NaN — PROVED (SMT)
+- Statement: for minScale >= 1, maxScale >= minScale, maxScale finite and any non-NaN target
+  (including +-Inf), `clampScale` never throws and returns a value in [min, max]; hence every
+  division by `scale` in ZoomMath (zoom, pan, contentPoint, listHeight) and in
+  `flingVertically` (ZoomableList.kt:288) divides by a finite value >= 1.
+- Relied on: ZoomMath.kt:56,58,69,81,86; ZoomableList.kt:288. Established: ZoomableList.kt:62-63,104-106,135.
+- If false: NaN/Inf offsets, zero-size list, IllegalArgumentException from `coerceIn`.
+- Proof: `zoom.py` I2-01 (FP32). Rests on A1, A2; witness I2-01b shows a NaN target passes through.
+
+### I2-02 Horizontal pan stays in [0, maxOffsetX] and nothing becomes NaN — PROVED (SMT)
+- Statement: after `zoom()` (and `pan()`, the same clamp), `offsetX` is not NaN, in
+  [0, maxOffsetX(newScale, w)], `clampOffsetX` never throws (its max is never NaN/negative) and the
+  scroll delta is not NaN.
+- Relied on: ZoomableList.kt:229-236 (translationX), ZoomMath.kt:57-58. Established: ZoomMath.kt:32-37.
+- Proof: `zoom.py` I2-02a..e, split per step (one chained FP query timed out after 8 min); each step
+  is proved for all values the previous step allows, a sound over-approximation. Rests on A1-A4 and
+  I2-01. Note (I2-02d): `maxOffsetX` is +Inf for a finite but absurd viewport (~1.7e38 px); harmless.
+  The existing `zoom-bounds` random test covers the range, not NaN-freedom or the no-throw fact.
+
+### I2-03 The scaled list fills the viewport: listHeight(h, s) * s >= h — COUNTEREXAMPLE
+- Statement (ZoomableList.kt:155-158 doc: "so once scaled it exactly fills the viewport"): the list
+  measured `ceil(h / s)` tall and drawn `s` times larger covers all `h` viewport pixels.
+- Relied on: ZoomableList.kt:229 (`Constraints.fixed(width, listHeight(height, scale))`, scaleY = scale).
+- Counterexample (Z3, confirmed on the real code by `PureInvariantsTest.i2_03_scaledListFillsViewport`,
+  ignored): h = 61, s = 3.5882351f: `61f / s` rounds to exactly 17.0f, so `listHeight = 17`, and
+  17 * s = 60.9999967 < 61 (float product 60.999996). Also h = 32800, s = 2.0017087f (exact real
+  product short). The float quotient rounds down to an integer although the true quotient is just
+  above it, so `ceil` does not round up.
+- Severity: cosmetic and practically invisible (the gap is < 0.0001 px; the last row's coverage is
+  anti-aliased). Reachable: yes, any pinch can land on such a scale. Also proved: listHeight is in
+  [1, max(1, h)] (I2-03a, no overflow, never 0).
+
+### I2-04 pageRect never has a negative width — PROVED (SMT)
+- Statement: for itemWidthPx in [1, 8191] and any double page width pw in [0, w), the Float rect
+  `(left.toFloat(), (left + pw).toFloat())` has 0 <= left, right <= itemWidth and width >= 0, so
+  `detailPlan`'s `coerceIn(0f, pw)` / `coerceIn(0f, ph)` (min <= max) can never throw.
+- Relied on: ReaderPlanner.kt:248-254. Established: ReaderPlanner.kt:135-142 (only by the
+  monotonicity of rounding; nothing states it). itemWidthPx bound: ReaderScreen.kt:648.
+- Proof: `planner.py` I2-04 (FP64 -> FP32 conversion modelled). ph >= 0 is explicit (`coerceIn(0.0, …)`).
+
+### I2-05 visibleRect's clamps are ordered — PROVED (argument)
+- Statement: `visibleRect`'s `coerceIn(0f, w)` / `coerceIn(0f, h)` need itemWidthPx >= 0 and
+  itemHeightPx >= 0. Callers pass `PageGeometry.itemWidthPx` (from ReaderScreen.kt:648,
+  `coerceIn(1, MAX_ITEM_WIDTH_PX)`, so >= 1) and heights from `itemHeightPx` (ReaderPlanner.kt:125-128,
+  `coerceIn(1.0, …)` or 1 for NaN, so >= 1). NaN offsets: `coerceIn` passes NaN through and
+  `ItemRect.isEmpty` (`!(right > left && …)`) is true for NaN, so the result is null, not garbage.
+- Backed by the existing random `planner-plan` / `planner-item` properties (RDR-1).
+
+### I2-06 Scaled page sizes fit in Int (pixelRect's Long -> Int is exact) — PROVED (SMT)
+- Statement: for sides in (0, 2,880,000] pt (`sanePageDims`) and scale in (0, 16], `ceil(pt * scale)`
+  <= Int.MAX_VALUE, so `PixelRect(left.toInt(), …)` and `RenderRequest(…, right - left, …)` never
+  truncate. Every planned scale is `min(…, MAX_SCALE)` (ReaderPlanner.kt:207, 243) and only lowered
+  after (`nextDown`, `fitPixels`: I2-08b).
+- Relied on: ReaderPlanner.kt:316-325, 275. Established: PdfReader.sanePageDims (engine side), MAX_SCALE.
+- Proof: `planner.py` I2-06.
+
+### I2-08 fitPixels terminates with scale > 0 — PROVED (SMT)
+- Statement: the loop `while (pixels > maxPixels && scale > Float.MIN_VALUE) scale *= 0.98f` ends,
+  and the result is > 0 (the KDoc says "always > 0").
+- Subtlety: the guard alone does not end it: `s * 0.98f == s` for subnormal s up to ~25 ulps above
+  `Float.MIN_VALUE` (witness I2-08a). It ends because (I2-08b) for s > 0, 0 < s*0.98f <= s (so the
+  sequence is non-increasing and never reaches 0), and (I2-08c) at every fixed point a sane side
+  is 1 px, so `pixels` is 1 (base: 1 x 1; detail: pixelRect clamps to [left+1, max(left+1, w)] = 1 x 1)
+  <= maxPixels (>= 1 by `ReaderLimits.init`), and the loop has exited.
+- Relied on: ReaderPlanner.kt:211, 266, 330-341. Proof: `planner.py` I2-08a..c.
+
+### I2-09 savingPercent is the true percentage — PROVED (SMT)
+- Statement: for 0 <= new < orig <= 2^56, `(orig - new) * 100` does not wrap and the quotient is in
+  [0, 100], so `.toInt().coerceIn(1, 100)` only lifts 0 to 1.
+- Relied on: Format.kt:73-75 (shown on Compress results). Witness I2-09b: above ~9.2e16 bytes the
+  Long product wraps (unreachable: no 92 PB file).
+
+### I2-10 SearchMath.step stays in [0, size) — PROVED (SMT)
+- Statement: for 0 < size <= 2^30 and any current, step(size, current, forward) is in [0, size).
+  Callers pass `hits.size` <= MAX_HITS (I2-20).
+- Witness I2-10b, confirmed on the real code (`PureInvariantsTest.i2_10_…`, a passing test that
+  documents the bound): step(1,317,555,636, 1,270,279,245, false) < 0 because `current - 1 + size`
+  wraps. Unreachable (size <= 10,000).
+
+### I2-11 CtcForward's indices are in range — PROVED (SMT)
+- Statement: n = 2·len + 1 > 0 and text[s/2] (odd s), text[s/2 - 1] (odd s >= 2), a[s-1], a[s-2],
+  a[n-2] are all in range, for len < 2^30 - 1. Witness I2-11b: len >= 2^30 makes n wrap negative
+  (unreachable: candidate words are short; `MAX_STEPS` = 512 bounds the evidence, not the text).
+- Relied on: CtcForward.kt:22-37. Proof: `intmath.py` I2-11.
+
+### I2-12 CtcForward.logAdd is never NaN and never below its inputs — PROVED (SMT)
+- Statement: for x, y not NaN and not +Inf, logAdd(x, y) is not NaN, >= max(x, y), and finite for
+  finite inputs. Relied on by the corrector's comparison `!(gap <= MAX_CTC_GAP)` (OcrCorrector.kt:216):
+  a NaN would silently reject every candidate.
+- Proof: `logadd.py` with exp/ln1p abstracted by their java.lang.Math contracts (exp(-d) in [0,1],
+  ln1p in [0, 0.7]). Precondition holds when emissions are log probabilities: CtcEvidence.logProb
+  returns ln of probabilities or `LN_FLOOR` (engine area, not proved here). Witness I2-12c: +Inf, +Inf -> NaN.
+
+### I2-13 boundedHighlights returns at most 500 rectangles — PROVED (SMT)
+- Statement: for 500 < size <= Int.MAX - 499, run = (size + 499) / 500 > 0 and ceil(size / run) <= 500.
+  The existing `selection-highlights` test samples this; the proof covers all sizes and the hidden
+  overflow bound (witness I2-13b: size + 499 wraps; unreachable).
+
+### I2-14 GoToPage.parse never overflows — PROVED (argument)
+- `clean` keeps at most MAX_DIGITS = 9 ASCII digits and `parse` rejects more after trimming zeros, so
+  `toInt()` sees at most 999,999,999 < 2^31 - 1. Backed by the existing `go-to-page` property.
+
+### I2-15 fold keeps UTF-16 length (search offsets map back to the original text) — PROVED (exhaustive)
+- Statement: `fold(s).length == s.length` for every s, and fold(a + b) = fold(a) + fold(b) when a does
+  not end inside a pair. `find` reports offsets in the folded text and they are used on the original
+  (`text.rects(start until end)`, ReaderSearch.kt `rectsOf`, scanPages); `parse` relies on it for
+  non-empty words (`query.words[0][0]`).
+- Proof: fold works code point by code point and keeps a mapping only when `charCount` is equal
+  (else the original code point is kept), so the length claim reduces to single code points:
+  `PureInvariantsTest.i2_15_foldKeepsLengthOfEveryCodePoint` runs every code point 0..0x10FFFF
+  (lone surrogates included); `…HomomorphicAwayFromPairs` checks the concatenation on all triples
+  of a class-covering alphabet. Assumption: host JDK case tables.
+
+### I2-16 fold is idempotent (a query typed in folded form finds the text) — PROVED (exhaustive)
+- `fold(fold(c)) == fold(c)` for every code point (`i2_16_foldIsIdempotent`, host JDK 21 tables).
+  Android's tables (ICU) are not checked; a device with different data could differ.
+
+### I2-17 scanOrder is a permutation — PROVED (exhaustive)
+- For every pageCount 0..200 and start -3..203 plus Int.MIN/MAX: the order is a permutation of the
+  pages starting at the clamped start. Every page is scanned once, which I2-19 needs. The function
+  is a sum of two ranges, so larger counts behave the same (argument).
+
+### I2-18 Reader/OCR job tokens are monotone — PROVED (argument)
+- `generation` (ReaderViewModel.kt:252, OcrViewModel) is only ever incremented, on the main thread,
+  so `gen != generation` rejects every stale completion. It would wrap after 2^31 opens; unreachable.
+
+### I2-19 Search hits stay sorted and hitsOn finds a page's hits — PROVED (exhaustive)
+- Statement: `SearchResults.addPage` inserts a page's hits at the binary-search position of its first
+  hit; that keeps `hits` strictly sorted only if no hit of that page is already present and the page's
+  hits are sorted (find returns them in increasing start). `hitsOn` uses `-it - 1`, assuming
+  `SearchHit(page, -1, -1)` is never found (no start is -1).
+- Proof: all 720 scan orders of 6 pages with 0-2 hits each (`i2_19_…`), plus I2-17 (each page once).
+  The real scan uses `scanOrder` so pages never repeat.
+
+### I2-20 Search hit cap holds after concatenation — PROVED (SMT)
+- Statement: `results.hits.size <= MAX_HITS` after every page and `limit > 0` at every page start
+  (so `find`'s `limit <= 0` early return never fires). Inductive step in `intmath.py`.
+
+### I2-21 OCR text cap holds for both variants; room.toInt() exact — PROVED (SMT, under A8)
+- Statement: total characters of the full and of the filtered variant stay <= MAX_TOTAL_CHARS and
+  `room` fits in Int. `total` counts only the full variant (OcrViewModel.kt:391): the filtered total is
+  bounded only because filtered <= full per page (A8). Witness I2-21b: without A8 the filtered total
+  can pass the cap. A8 is stated in a comment but not checked in this area.
+
+### I2-22 JobViewModel couples result, share and running state — PROVED (model-checked)
+- J1 pending != null ⇔ lastResult != null ⇔ state is Done; J2 shareRequest ⇒ Done; J3 Running ⇔
+  isRunning; J4 saving ⇒ Done ∧ pending ∧ ¬running; J5 a share in flight ⇒ Done.
+- Relied on: `save()` reads `pending` after checking Done; screens show the result only in Done; Back
+  asks only when Done (`hasUnsavedWork`).
+- Model: `jobvm_model.py`, 14 reachable states, all checked. Tie to the code:
+  `JobViewModelInvariantsTest.i2_22_…` drives the real ViewModel (fake engine) through all 110
+  sequences (every single event, every RUN, a, b) with checks after each event, after idling and
+  after settling; every observed (phase, saving, lastResult != null, isRunning, shareRequest != null)
+  must be in the model's projection. Rests on A9.
+
+### I2-23 No share is prepared while a save runs — COUNTEREXAMPLE
+- Statement (implied by `share()` refusing when `done.saving`, JobViewModel.kt share): save and
+  share never overlap. `save()` does not look at `shareJob`, so run → done → share → save (before the
+  copy is ready) has both running; the share request (chooser) then arrives while saving.
+- Confirmed: `JobViewModelInvariantsTest.i2_23_noShareWhileSaving` (ignored) fails with
+  "share request … delivered while saving=true".
+- Severity: low. Both only read the result file; the chooser opens over a "Saving…" screen.
+  Reachable by a user who taps Share and then Save quickly (the share copy of a large result takes
+  time).
+
+### I2-24 capText keeps a prefix, never splits a pair it cut — PROVED (exhaustive)
+- `capText(s, max)` (OcrModel.kt:230-235, used at OcrViewModel.kt:379-380): prefix of s, length in
+  [max - 1, max] when cut, never ends on a high surrogate whose low half was cut. Exhaustive over all
+  strings of length <= 6 over {a, high, low} and max in -2..7 (`i2_24_…`). The reader's twin
+  `capForClipboard` is covered by the existing `selection-copy-cap` property.
+
+### I2-25 ZoomableListState.isZooming is false at rest — OPEN (argument sketch only)
+- `animations` is incremented inside the launched coroutine and decremented in its `finally`
+  (ZoomableList.kt:270-277); a coroutine cancelled before it starts never runs either. Not tied to a
+  test; Compose gesture timing was not modelled.
+
+### I2-26 OCR run state machine (Opening/Locked/Ready/Running/Done/Failed) — OPEN
+- Candidate invariants (a result never coexists with a running job; a stale run's progress never
+  lands after cancel: `gen == generation` at OcrViewModel.kt:260) were inventoried but not
+  model-checked within the turn budget.
+
+### I2-27 Reader open/lock/print/share state machine — OPEN
+- Candidates: a selection only on a loaded page; print/share never of a replaced document
+  (P1-3 already covers print). Not reached.
+
+## Left out
+I2-07 (baseRequest width/height in Int) was withdrawn: it is an explicit `coerceIn(1, Int.MAX_VALUE)`.
+Explicitly guarded code (tool ViewModels' move/remove index checks, `require` in `ReaderLimits`),
+properties already covered by fixed-bug property tests (planner item size/detail coverage RDR-1/2,
+selection surrogate clamp H5-6, search rect fetching Z2/Z4, share naming RD-2), `Reorder.kt` (UI
+only; indices are checked in the ViewModels), `TextExport` share-name truncation (RD-2 property),
+`DocxWriter`, and UI composition code.
