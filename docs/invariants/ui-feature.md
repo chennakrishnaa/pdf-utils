@@ -15,11 +15,14 @@ were not redone.
 | Status | Count | Entries |
 |---|---|---|
 | PROVED (SMT) | 12 | I2-01, 02, 04, 06, 08, 09, 10, 11, 12, 13, 20, 21 |
-| PROVED (model-checked) | 1 | I2-22 |
+| PROVED (model-checked) | 3 | I2-22 (14 states), I2-26 (48 states), I2-27 (15 states) |
 | PROVED (exhaustive) | 5 | I2-15, 16, 17, 19, 24 |
-| PROVED (argument) | 3 | I2-05, 14, 18 |
+| PROVED (argument) | 6 | I2-05, 14, 18, 25, 28, 29 |
 | COUNTEREXAMPLE | 2 | I2-03, I2-23 |
-| TESTED ONLY / OPEN | 3 | I2-25, 26, 27 |
+| TESTED ONLY / OPEN | 0 | |
+
+28 entries (I2-07 was withdrawn). Each argument entry is backed by a test of the real code named
+in the entry.
 
 Global assumptions the proofs rest on (each entry repeats the ones it uses):
 - **A1** `ZoomableListState` is built with finite `minScale`/`maxScale` (all call sites use the
@@ -228,10 +231,31 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   ZoomableList, 60 seeded random gestures including double taps interrupted at once by a pinch):
   `isZooming` is false after each one settles. Randomized, backing the argument.
 
-### I2-26 OCR run state machine (Opening/Locked/Ready/Running/Done/Failed) — OPEN
-- Candidate invariants (a result never coexists with a running job; a stale run's progress never
-  lands after cancel: `gen == generation` at OcrViewModel.kt:260) were inventoried but not
-  model-checked within the turn budget.
+### I2-26 OCR run state machine — PROVED (model-checked)
+- Invariants (OcrViewModel.kt:211-271, 281-397, 409-427):
+  - O1: Failed(offerStandard) ⇒ the stopped run used Enhanced and read no Enhanced page (the
+    fallback is offered only before an Enhanced page was read; FR-4).
+  - O2: the transition into Failed(offerStandard) makes Standard the chosen engine. `setEngine` may
+    change it afterwards, so this is a property of the transition, not of the state.
+  - O3: Done.engine is the engine of the run that produced it.
+  - O4: a cancelled (or superseded) run never applies a result; the `generation` check drops it.
+  - O5: Running ⇔ one run in flight.
+- Model: `proofs/ui-feature/ocr_model.py`, a 2-page document under 6 fake-engine scenarios
+  (Enhanced loads or not × no page error / EngineCrashed on page 2 / TimedOut on both pages).
+  **48 states explored**; O1-O5 hold. The fallback is offered in exactly the 3 can't-load scenarios.
+  EngineCrashed on page 2 after an Enhanced page was read ends as Done with 1 failed page, not as an offer.
+- Tie to the code: `OcrRunInvariantsTest` + `OcrRunInvariantsUnsupportedTest` (one class per 3
+  scenarios, to stay under ~20 s each). They drive the real OcrViewModel + PdfReader with the fake
+  engine. A Kotlin port of the model's transition function predicts (phase, chosen engine, offer,
+  Done.engine, failed pages) after every event, and the real ViewModel must match it.
+  - Real runs can end before the next event (the fake engine is fast). The tie then lets the model
+    take its completion step first; the model allows both orders.
+  - Exhaustive part: RUN, SETTLE, then every pair of the 8 events, for all 6 scenarios (384 sequences).
+  - Sampled part: 2 × 30 seeded random sequences of length 6.
+  - At the end the test waits and checks that no late result of a cancelled run appears (O4).
+- Not covered: "corrections never refer to dropped text". Marks are clipped to the kept length
+  (`clipMarks`, OcrViewModel.kt:383-384) and corrections keep lengths (I2-28 step 4), but no
+  dedicated test was written for that.
 
 ### I2-27 Reader document life cycle (open / lock / unlock / cancel / close) — PROVED (model-checked)
 - Invariants (ReaderViewModel.kt:252-361, 471-482):
