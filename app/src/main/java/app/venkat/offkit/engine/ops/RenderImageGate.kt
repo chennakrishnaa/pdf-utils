@@ -733,7 +733,7 @@ internal object RenderImageGate {
     /**
      * RF-1: a dictionary key that name narrowing can match exactly: 1..[MAX_KEY_CHARS] characters,
      * each printable ASCII (0x21-0x7E), no `#`. For such a key, a content token denotes it in
-     * MuPDF's lexer (`pdf-lex.c` `lex_name`) iff [matchNames] decodes it to the same bytes. Any
+     * MuPDF's lexer (`pdf-lex.c` `lex_name`) iff [forEachName] decodes it to the same bytes. Any
      * other key (control or non-ASCII bytes, which `asName` returns UTF-8 decoded; a literal `#`,
      * e.g. MuPDF's undecoded `#00`; names MuPDF truncates at 4,095 bytes) disables narrowing.
      */
@@ -741,23 +741,12 @@ internal object RenderImageGate {
         k.length in 1..MAX_KEY_CHARS && k.all { it in '!'..'~' && it != '#' }
 
     /**
-     * Adds to [out] every key of [keys] (all [plainKey]s) that occurs as a name token in content
-     * bytes [data], tokenised as MuPDF does: a name runs from `/` to NUL, TAB, LF, FF, CR, space,
-     * a delimiter `()<>[]{}/%` or the end; `#hh` is one byte except `#00`, and a `#` not followed
-     * by two hex digits (or by `00`) is kept literally. Tokens that cannot equal a plain key are
-     * dropped as soon as that is clear; every `/` in the data starts a token, so names in strings
-     * or comments are included too (a superset). [onMiB] runs after each MiB scanned.
-     */
-    internal fun matchNames(data: ByteArray, keys: Set<String>, out: MutableSet<String>, onMiB: () -> Unit = {}) {
-        forEachName(data, onMiB) { name ->
-            if (name in keys) out.add(name)
-            true
-        }
-    }
-
-    /**
-     * Passes to [onName] every name token of [data] that could equal a [plainKey], tokenised as in
-     * [matchNames]; stops when [onName] returns false. [onMiB] runs after each MiB scanned.
+     * Passes to [onName] every name token of [data] that could equal a [plainKey], tokenised as
+     * MuPDF does: a name runs from `/` to NUL, TAB, LF, FF, CR, space, a delimiter `()<>[]{}/%` or
+     * the end; `#hh` is one byte except `#00`, and a `#` not followed by two hex digits (or by
+     * `00`) is kept literally. Tokens that cannot equal a plain key are dropped as soon as that is
+     * clear; every `/` in the data starts a token, so names in strings or comments are included too
+     * (a superset). Stops when [onName] returns false. [onMiB] runs after each MiB scanned.
      */
     internal fun forEachName(data: ByteArray, onMiB: () -> Unit = {}, onName: (String) -> Boolean) {
         val buf = ByteArray(MAX_KEY_CHARS)
