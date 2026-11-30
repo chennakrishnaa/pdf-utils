@@ -15,22 +15,24 @@ were not redone.
 | Status | Count | Entries |
 |---|---|---|
 | PROVED (SMT) | 12 | I2-01, 02, 04, 06, 08, 09, 10, 11, 12, 13, 20, 21 |
-| PROVED (model-checked) | 1 | I2-22 |
+| PROVED (model-checked) | 3 | I2-22 (14 states), I2-26 (48 states), I2-27 (15 states) |
 | PROVED (exhaustive) | 5 | I2-15, 16, 17, 19, 24 |
-| PROVED (argument) | 3 | I2-05, 14, 18 |
+| PROVED (argument) | 6 | I2-05, 14, 18, 25, 28, 29 |
 | COUNTEREXAMPLE | 2 | I2-03, I2-23 |
-| TESTED ONLY / OPEN | 3 | I2-25, 26, 27 |
+| TESTED ONLY / OPEN | 0 | |
+
+28 entries (I2-07 was withdrawn). Each argument entry is backed by a test of the real code named
+in the entry.
 
 Global assumptions the proofs rest on (each entry repeats the ones it uses):
 - **A1** `ZoomableListState` is built with finite `minScale`/`maxScale` (all call sites use the
   defaults 1f / 5f; `require` at ZoomableList.kt:62-63 admits `+Inf`, so this is not enforced).
-- **A2** No NaN zoom target reaches `ZoomMath.zoom` (targets come from `animate` between finite values,
-  `scale * zoomChange` from Compose's `calculateZoom` (1f when the previous span is 0), or the saved
-  state). Not checked in code: a NaN target would survive `clampScale` (witness I2-01b).
+- **A2** No NaN zoom target reaches `ZoomMath.zoom`. Settled as I2-29 (PROVED, argument + test),
+  given A4. The clamp itself would let a NaN through (witness I2-01b).
 - **A3** Compose reports finite, non-negative viewport sizes and finite pointer positions (A4).
 - **A5** Viewport heights are at most 65,536 px (only for I2-03's search domain).
-- **A8** In OCR the full text of a page is never shorter than the filtered text (comment at
-  OcrViewModel.kt:374; produced by the engine, not checked in this area).
+- **A8** (now settled as I2-28, PROVED) In OCR the full text of a page is never shorter than the
+  filtered text. The client enforces it for every reply (`OcrLimits.readTexts`, PdfPageRenderer.kt:475).
 - **A9** Every `JobViewModel` handler and coroutine continuation runs on the main thread
   (viewModelScope = Main.immediate; `save`'s continuation runs on `jobs.processScope`, which the
   tests construct with `Dispatchers.Main`).
@@ -177,11 +179,11 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
 - Statement: `results.hits.size <= MAX_HITS` after every page and `limit > 0` at every page start
   (so `find`'s `limit <= 0` early return never fires). Inductive step in `intmath.py`.
 
-### I2-21 OCR text cap holds for both variants; room.toInt() exact — PROVED (SMT, under A8)
+### I2-21 OCR text cap holds for both variants; room.toInt() exact — PROVED (SMT, with I2-28)
 - Statement: total characters of the full and of the filtered variant stay <= MAX_TOTAL_CHARS and
   `room` fits in Int. `total` counts only the full variant (OcrViewModel.kt:391): the filtered total is
-  bounded only because filtered <= full per page (A8). Witness I2-21b: without A8 the filtered total
-  can pass the cap. A8 is stated in a comment but not checked in this area.
+  bounded only because filtered <= full per page (A8 = I2-28). Witness I2-21b: without it the
+  filtered total could pass the cap. I2-28 proves it holds on every path.
 
 ### I2-22 JobViewModel couples result, share and running state — PROVED (model-checked)
 - J1 pending != null ⇔ lastResult != null ⇔ state is Done; J2 shareRequest ⇒ Done; J3 Running ⇔
@@ -210,19 +212,115 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   strings of length <= 6 over {a, high, low} and max in -2..7 (`i2_24_…`). The reader's twin
   `capForClipboard` is covered by the existing `selection-copy-cap` property.
 
-### I2-25 ZoomableListState.isZooming is false at rest — OPEN (argument sketch only)
-- `animations` is incremented inside the launched coroutine and decremented in its `finally`
-  (ZoomableList.kt:270-277); a coroutine cancelled before it starts never runs either. Not tied to a
-  test; Compose gesture timing was not modelled.
+### I2-25 ZoomableListState.isZooming is false at rest — PROVED (argument)
+- Statement: when no gesture and no zoom animation is in progress, `pinchActive == false` and
+  `animations == 0`. Relied on: `ReaderViewport` is passed to the planner only while `!isZooming`
+  (ReaderPlanner.kt `ReaderViewport` KDoc); a stuck counter would freeze detail renders.
+- Argument. (1) `animations`: the only increment is `animationStarted()`, the first statement of
+  the coroutine launched by `animateZoomTo` (ZoomableList.kt:270-277). It is followed, with no
+  suspension point in between, by `try { animate(…) } finally { animationEnded() }`. A coroutine
+  either never starts its body (cancelled before its first dispatch: neither call runs) or runs
+  the increment and then exactly one `finally`, on normal end, on `cancelMotion()` and on scope
+  cancellation (composition left). All calls are on the UI thread, so `++`/`--` do not race. Each
+  increment therefore has exactly one matching decrement once the coroutine ends.
+  (2) `pinchActive`: it is set true only inside the gesture loop. It is set false on the first
+  one-finger event, and the `finally` of the same `awaitEachGesture` block resets it when the
+  gesture ends or the pointer-input coroutine is cancelled (`if (pinching) state.setPinching(false)`,
+  ZoomableList.kt:363-365). `pinching` mirrors the last value set.
+- Test: `ZoomGestureInvariantsTest.i2_25_i2_29_randomGesturesKeepZoomFiniteAndSettle` (real
+  ZoomableList, 60 seeded random gestures including double taps interrupted at once by a pinch):
+  `isZooming` is false after each one settles. Randomized, backing the argument.
 
-### I2-26 OCR run state machine (Opening/Locked/Ready/Running/Done/Failed) — OPEN
-- Candidate invariants (a result never coexists with a running job; a stale run's progress never
-  lands after cancel: `gen == generation` at OcrViewModel.kt:260) were inventoried but not
-  model-checked within the turn budget.
+### I2-26 OCR run state machine — PROVED (model-checked)
+- Invariants (OcrViewModel.kt:211-271, 281-397, 409-427):
+  - O1: Failed(offerStandard) ⇒ the stopped run used Enhanced and read no Enhanced page (the
+    fallback is offered only before an Enhanced page was read; FR-4).
+  - O2: the transition into Failed(offerStandard) makes Standard the chosen engine. `setEngine` may
+    change it afterwards, so this is a property of the transition, not of the state.
+  - O3: Done.engine is the engine of the run that produced it.
+  - O4: a cancelled (or superseded) run never applies a result; the `generation` check drops it.
+  - O5: Running ⇔ one run in flight.
+- Model: `proofs/ui-feature/ocr_model.py`, a 2-page document under 6 fake-engine scenarios
+  (Enhanced loads or not × no page error / EngineCrashed on page 2 / TimedOut on both pages).
+  **48 states explored**; O1-O5 hold. The fallback is offered in exactly the 3 can't-load scenarios.
+  EngineCrashed on page 2 after an Enhanced page was read ends as Done with 1 failed page, not as an offer.
+- Tie to the code: `OcrRunInvariantsTest` + `OcrRunInvariantsUnsupportedTest` (one class per 3
+  scenarios, to stay under ~20 s each). They drive the real OcrViewModel + PdfReader with the fake
+  engine. A Kotlin port of the model's transition function predicts (phase, chosen engine, offer,
+  Done.engine, failed pages) after every event, and the real ViewModel must match it.
+  - Real runs can end before the next event (the fake engine is fast). The tie then lets the model
+    take its completion step first; the model allows both orders.
+  - Exhaustive part: RUN, SETTLE, then every pair of the 8 events, for all 6 scenarios (384 sequences).
+  - Sampled part: 2 × 30 seeded random sequences of length 6.
+  - At the end the test waits and checks that no late result of a cancelled run appears (O4).
+- Not covered: "corrections never refer to dropped text". Marks are clipped to the kept length
+  (`clipMarks`, OcrViewModel.kt:383-384) and corrections keep lengths (I2-28 step 4), but no
+  dedicated test was written for that.
 
-### I2-27 Reader open/lock/print/share state machine — OPEN
-- Candidates: a selection only on a loaded page; print/share never of a replaced document
-  (P1-3 already covers print). Not reached.
+### I2-27 Reader document life cycle (open / lock / unlock / cancel / close) — PROVED (model-checked)
+- Invariants (ReaderViewModel.kt:252-361, 471-482):
+  - R1: Open ⇒ a session and no waiting private copy.
+  - R2: Locked ⇔ a private copy waits for its password.
+  - R3: Idle/Failed ⇒ nothing live, nothing in flight.
+  - R4: an unlock in flight only for the waiting copy.
+  - R5: an open in flight only while Opening, and alone.
+  - R6: at most 2 live document copies, and 2 only while Locked over a shown document (by
+    design, the shown document stays open until the new one opens).
+  - The model also covers "no completion is applied for a request that is no longer current".
+    Each superseding event (open, cancelPassword, close) bumps `generation`, and a stale
+    completion only closes or discards its own result. The test checks that this leaves no copy
+    on disk.
+- Model: `proofs/ui-feature/reader_model.py`: **15 states explored**, R1-R6 hold in all. Rest
+  projections (phase, copies): Failed/0, Idle/0, Locked/1, Locked/2, Open/1.
+- Tie to the code: `ReaderLifecycleInvariantsTest`. Events are sent without waiting, so a
+  completion can land before or after the next event. The test keeps the set of model states the
+  real ViewModel may be in. At each SETTLE and at the end it checks the real (phase,
+  `reader-*` folders on disk) against the model's possible rest states.
+  - Exhaustive part: all 144 sequences of length <= 2 over 8 events, from a fresh reader and from
+    one with a document open; every one of the 5 rest projections is reached.
+  - Sampled part: 40 seeded random sequences of length 7.
+- Not covered here: print and share of the open document. "A password-opened document is never
+  printed as encrypted bytes" is the fixed bug P1-3, with its own property in
+  `properties/reader/ReaderActionsPropertiesTest`; it was not redone.
+
+### I2-28 An OCR page's filtered text is never longer than its full text — PROVED (argument)
+- Relied on: OcrViewModel.kt:377-394 (the cap counts only the full text, I2-21).
+- Producers traced:
+  1. Text layer (OcrViewModel.kt:315-319): `full` stays null, `whole = text`: equal.
+  2. OCR reply: `PdfReader.ocr` (PdfReader.kt:436) takes both texts only from
+     `OcrLimits.readTexts(out, units, fullUnits)`. That function returns null unless
+     `units in 0..fullUnits` (PdfPageRenderer.kt:475), and the two strings are exactly `units` and
+     `fullUnits` chars (`text.length == units + fullUnits`, then substring). A null becomes
+     `ReaderOcr.Err` (the page is not read). So **no engine reply, hostile or not**, gives a page
+     with filtered longer than full. This is an explicit check, but nothing says the cap depends on it.
+  3. The rules behind the reply: `filteredText` keeps a subset of each line's non-blank words
+     (Tesseract `keptWords` filters them, Paddle keeps all or none), laid out by the same
+     `OcrConfidenceFilter.build`. Per line the filtered part has no more words, the same trimmed
+     words and fewer spaces. Each paragraph '\n' in the filtered text maps injectively to one in
+     the full text: a break carried from dropped lines lands on the first line the full text keeps
+     at or after the flag, and the full builder is non-empty whenever the filtered one is.
+  4. Corrector (OcrCorrector.kt:207-209, 248-249): it replaces one UTF-16 unit by a `letter` of
+     length 1 (`if (letter.length != 1)` skips it), so corrected texts keep their length.
+  5. Show/hide doubtful only picks which of the two stored texts is shown.
+  So a real page cannot break it, and neither can a hostile reply.
+- Tests: `OcrTextInvariantsTest.i2_28_rulesNeverMakeFilteredLongerThanFull` (20,000 random pages,
+  both rules; randomized, backing step 3) and `…replyCheckRefusesFilteredLongerThanFull` (exhaustive
+  over units, fullUnits in 0..6 on the real `readTexts`, step 2).
+
+### I2-29 No real pinch produces a NaN zoom target (assumption A2) — PROVED (argument)
+- Statement: the targets `ZoomMath.zoom` receives are never NaN, so I2-01's precondition holds.
+- Call sites: `animateZoomTo` (ZoomableList.kt:270) animates between `state.scale` (I2-01: finite)
+  and a target from `doubleTapTarget` or `step` (`clampScale(scale * 1.5f or / 1.5f)`, finite).
+  The pinch (ZoomableList.kt:336-341) uses `state.scale * event.calculateZoom()`.
+  Compose's `calculateZoom` (disassembled from foundation's `TransformGestureDetectorKt`)
+  returns `1f` when either centroid size is 0 (zero span, one finger, unspecified centroid)
+  and otherwise `current / previous`. Both sizes are mean distances from the finite pointer
+  positions (A4), so the ratio is positive, or +Inf in the absurd case, and +Inf clamps to max.
+  NaN would need both sizes infinite: pointer coordinates above about 1e19 px, which no
+  MotionEvent reports. The saved-state restore clamps a value that was already in range.
+- Test: the same `ZoomGestureInvariantsTest`, with zero-span pinches (two fingers on one point,
+  one moving away and back; two fingers moving together) among the gestures. Scale and offset stay
+  finite and in range.
 
 ## Left out
 I2-07 (baseRequest width/height in Int) was withdrawn: it is an explicit `coerceIn(1, Int.MAX_VALUE)`.

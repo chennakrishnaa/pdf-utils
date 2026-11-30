@@ -20,6 +20,8 @@ Files:
 - `kt.py`: Kotlin semantics helpers (`coerceIn` that throws when min > max, wrap-around BitVecs).
 - `zoom.py`: I2-01, I2-02, I2-03. `planner.py`: I2-04, I2-06, I2-08.
 - `intmath.py`: I2-09, I2-10, I2-11, I2-13, I2-20, I2-21. `logadd.py`: I2-12.
+- `ocr_model.py`: I2-26 (tied by `OcrRunInvariantsTest.kt`).
+- `reader_model.py`: I2-27 (tied by `ReaderLifecycleInvariantsTest.kt`).
 - `jobvm_model.py`: I2-22, I2-23 (tied to the real code by
   `app/src/test/java/app/venkat/offkit/invariants/ui/JobViewModelInvariantsTest.kt`).
 
