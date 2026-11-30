@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import app.venkat.offkit.FakePdfEngine
 import app.venkat.offkit.PdfUtilApp
+import app.venkat.offkit.R
 import app.venkat.offkit.core.CoreTestSupport
 import app.venkat.offkit.core.JobInput
 import app.venkat.offkit.core.JobViewModel
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -41,20 +43,24 @@ import java.util.concurrent.Executors
  * failing save, share, share handled, reset, invalidate, leave), with random settling between
  * them: it never reaches an illegal state; only a successful save marks a result saved and a
  * share never does (RD-1); nothing runs while saving (H1); and once the tool is left and all
- * work has ended, no job file is left behind (H1, Z5-2, RD-3/PR-4 cleanup).
+ * work has ended, no job file is left behind (H1). Also: a save without a result changes nothing
+ * and reports it (M3); a handled share never surfaces later (Z2-4); a job started from a reader
+ * never wipes shared copies (Z5-3); one result is shared through one copy (RD-3) and stale copies
+ * do not pile up (PR-4).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class JobStatePropTest {
     class Vm(app: Application, jobs: PdfJobs) : JobViewModel(app, jobs) {
         fun merge(uris: List<Uri>) = startJob(inputs = uris.map { JobInput.Pdf(it) }) { e, files, out, job -> e.merge(files, out, job) }
+        fun mergeReaderCopy(file: File) = startJob(inputs = listOf(JobInput.ReaderCopy(file))) { e, files, out, job -> e.merge(files, out, job) }
         fun invalidate() = invalidateResult()
         fun leave() = onCleared()
         override fun suggestedFileName() = "merged.pdf"
         override val toolId = "merge"
     }
 
-    enum class Op { RUN, RUN_FAILING, CANCEL, SAVE, SAVE_FAILING, SHARE, SHARE_HANDLED, RESET, INVALIDATE, SETTLE }
+    enum class Op { RUN, RUN_FAILING, RUN_READER, CANCEL, SAVE, SAVE_FAILING, SHARE, SHARE_HANDLED, SHARE_THEN_HANDLED, RESET, INVALIDATE, SETTLE }
 
     private lateinit var app: Application
     private lateinit var fake: FakePdfEngine
@@ -77,7 +83,9 @@ class JobStatePropTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    private fun jobFiles(): List<File> = File(app.cacheDir, "jobs").walkTopDown().filter { it.isFile }.toList()
+    /** Job files, not counting the live reader's own copy. */
+    private fun jobFiles(): List<File> =
+        File(app.cacheDir, "jobs").walkTopDown().filter { it.isFile && it.parentFile?.name != "reader-prop" }.toList()
 
     private fun waitFor(what: String, cond: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000
@@ -102,12 +110,32 @@ class JobStatePropTest {
 
     private fun runSequence(ops: List<Op>) {
         File(app.cacheDir, "jobs").deleteRecursively()
+        File(app.cacheDir, "shared").deleteRecursively()
         val vm = Vm(app, PdfJobs(app, engineExec.asCoroutineDispatcher(), Dispatchers.IO, Dispatchers.Main))
         val sinks = HashMap<Uri, ByteArrayOutputStream>()
         val input = Uri.parse("content://app.venkat.offkit.test/${System.nanoTime()}/a.pdf")
         shadowOf(app.contentResolver).registerInputStreamSupplier(input) { ByteArrayInputStream("%PDF".toByteArray()) }
+        // A live reader's copy and its share copy (Z5-3): only a job not started from a reader may wipe shared/.
+        val readerCopy = File(app.cacheDir, "jobs/reader-prop/doc.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF") }
+        val sentinel = File(app.cacheDir, "shared/reader-share/doc.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF") }
+        var plainRunAccepted = false
+        var resultId = 0 // bumped by every accepted run: one result per id
+        val shareUris = HashMap<Int, MutableSet<Uri>>()
+        val sharedResultsSinceWipe = HashSet<Int>()
+        var expectNoRequest = false // Z2-4: after onShareHandled no share request may appear unasked
+        val unavailable = app.getString(R.string.core_result_unavailable)
+
+        fun sharedDirs() = File(app.cacheDir, "shared").listFiles()?.filter { it.name != "reader-share" }.orEmpty()
 
         fun check(after: String) {
+            vm.shareRequest.value?.let { req ->
+                assertFalse("$after: share request appeared after it was handled", expectNoRequest)
+                // RD-3: one result is shared through one copy.
+                val uris = shareUris.getOrPut(resultId) { HashSet() }.apply { add(req.uri) }
+                assertTrue("$after: result $resultId shared through ${uris.size} copies", uris.size == 1)
+                sharedResultsSinceWipe += resultId
+            }
+            if (!plainRunAccepted) assertTrue("$after: a reader's share copy was wiped", sentinel.isFile)
             val s = vm.jobState.value
             when (s) {
                 JobUiState.Idle, is JobUiState.Failed -> Unit
@@ -127,9 +155,19 @@ class JobStatePropTest {
 
         for ((i, op) in ops.withIndex()) {
             val tag = "op $i $op"
+            val before = vm.jobState.value
+            val canStart = !vm.isRunning && !before.isSaving
+            if (canStart && op in setOf(Op.RUN, Op.RUN_FAILING, Op.RUN_READER)) {
+                resultId++
+                if (op != Op.RUN_READER) { plainRunAccepted = true; sharedResultsSinceWipe.clear() }
+            }
+            // A share attempt may leave the result's one copy even when cancelled (it is then reused).
+            if (before is JobUiState.Done && op in setOf(Op.SHARE, Op.SHARE_THEN_HANDLED)) sharedResultsSinceWipe += resultId
             when (op) {
                 Op.RUN -> { fake.results.remove(FakePdfEngine.Op.MERGE); vm.merge(listOf(input)) }
                 Op.RUN_FAILING -> { fake.results[FakePdfEngine.Op.MERGE] = PdfResult.Err(PdfError.Corrupt); vm.merge(listOf(input)) }
+                Op.RUN_READER -> { fake.results.remove(FakePdfEngine.Op.MERGE); vm.mergeReaderCopy(readerCopy) }
+                Op.SHARE_THEN_HANDLED -> { vm.share(); vm.onShareHandled(); expectNoRequest = true }
                 Op.CANCEL -> vm.cancel()
                 Op.SAVE, Op.SAVE_FAILING -> {
                     val dest = Uri.parse("content://dest.test/${System.nanoTime()}.pdf")
@@ -140,8 +178,14 @@ class JobStatePropTest {
                         shadowOf(app.contentResolver).registerOutputStream(dest, FailingSink())
                     }
                     vm.save(dest)
+                    // M3: a save with no result changes nothing and says the result is gone.
+                    if (before !is JobUiState.Done) {
+                        assertEquals("$tag: state changed by a save without a result", before, vm.jobState.value)
+                        assertEquals("$tag: no 'unavailable' message", unavailable, vm.saveError.value)
+                    }
                 }
                 Op.SHARE -> {
+                    expectNoRequest = false
                     vm.share()
                     // Let the share copy finish (or fail) so later events meet a prepared share.
                     val deadline = System.currentTimeMillis() + 2_000
@@ -149,17 +193,26 @@ class JobStatePropTest {
                         (vm.jobState.value as? JobUiState.Done)?.saving == false && System.currentTimeMillis() < deadline
                     ) { idle(); Thread.sleep(2) }
                 }
-                Op.SHARE_HANDLED -> vm.onShareHandled()
+                Op.SHARE_HANDLED -> { vm.onShareHandled(); expectNoRequest = true }
                 Op.RESET -> vm.reset()
                 Op.INVALIDATE -> vm.invalidate()
-                Op.SETTLE -> waitFor("$tag settled") { !vm.isRunning && !vm.jobState.value.isSaving }
+                Op.SETTLE -> {
+                    waitFor("$tag settled") { !vm.isRunning && !vm.jobState.value.isSaving }
+                    // PR-4 / RD-3: at most one shared copy per result shared since the last wipe.
+                    assertTrue("$tag: ${sharedDirs().size} shared copies for ${sharedResultsSinceWipe.size} results",
+                        sharedDirs().size <= sharedResultsSinceWipe.size)
+                }
             }
             check(tag)
             idle()
             check("$tag (idled)")
         }
         waitFor("final settle") { !vm.isRunning && !vm.jobState.value.isSaving }
+        Thread.sleep(20) // a cancelled share that was handled has had time to answer, if it wrongly could
+        idle()
         check("settled")
+        assertTrue("settled: ${sharedDirs().size} shared copies for ${sharedResultsSinceWipe.size} results",
+            sharedDirs().size <= sharedResultsSinceWipe.size)
         val end = vm.jobState.value
         if (end is JobUiState.Idle || end is JobUiState.Failed) {
             waitFor("no job files at rest in $end") { jobFiles().isEmpty() }
