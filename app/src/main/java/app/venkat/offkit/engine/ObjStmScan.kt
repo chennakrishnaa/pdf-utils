@@ -5,6 +5,7 @@ import com.artifex.mupdf.fitz.PDFObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
@@ -417,9 +418,9 @@ internal object ObjStmScan {
 
         /** A positional read window over the file (fixed buffer, no whole-file array). */
         private inner class Window {
-            private val buf = ByteBuffer.allocate(CHUNK)
+            val buf: ByteBuffer = ByteBuffer.allocate(CHUNK).order(ByteOrder.LITTLE_ENDIAN)
 
-            /** The window's bytes: [len] bytes of the file from [start]. */
+            /** The window's bytes: [len] bytes of the file from [start] ([buf]'s array). */
             val bytes: ByteArray = buf.array()
             var start = 0L
                 private set
@@ -529,17 +530,9 @@ internal object ObjStmScan {
                 val c = search.at(p)
                 if (c < 0) return -1
                 if (c != 'o'.code && c != '#'.code) {
-                    // search.at(p) left p in the window: skip to the next `o` or `#` in its array
-                    // (the same bytes at() would give, without a call and bounds work per byte).
-                    val b = search.bytes
-                    val n = search.len
-                    var i = (p - search.start).toInt() + 1
-                    while (i < n) {
-                        val x = b[i]
-                        if (x == O || x == HASH) break
-                        i++
-                    }
-                    p = search.start + i
+                    // search.at(p) left p in the window: skip the bytes that cannot start an `obj`
+                    // in its array (the same bytes at() would give), without a call per byte.
+                    p = search.start + skipInWindow((p - search.start).toInt() + 1)
                     continue
                 }
                 val e = objAt(p)
@@ -553,6 +546,52 @@ internal object ObjStmScan {
                 p++
             }
         }
+
+        /**
+         * Index in the search window, from [from], of the first byte [objAt] could match at: an `o`
+         * followed by `b` or `#`, or a `#` followed by `6` (`#6f`/`#6F` is the only escaped `o`), or
+         * an `o` or `#` as the window's last byte (its next byte is not in the window). Any other
+         * `o` or `#` makes [objAt] return -1, so skipping it changes nothing. The window's length
+         * when there is none.
+         */
+        private fun skipInWindow(from: Int): Int {
+            val b = search.bytes
+            val bb = search.buf
+            val n = search.len
+            var i = from
+            // 8 bytes at a time: m has 0x80 in exactly the bytes that are `o` or `#` (little-endian,
+            // so the lowest set bit is the first such byte); each is tested in turn.
+            while (i <= n - 8) {
+                val v = bb.getLong(i)
+                var m = zeroBytes(v xor ALL_O) or zeroBytes(v xor ALL_HASH)
+                while (m != 0L) {
+                    val j = i + (java.lang.Long.numberOfTrailingZeros(m) ushr 3)
+                    if (mayStartObj(b, j, n)) return j
+                    m = m and (m - 1)
+                }
+                i += 8
+            }
+            while (i < n) {
+                if (mayStartObj(b, i, n)) return i
+                i++
+            }
+            return n
+        }
+
+        /** [skipInWindow]'s test of the byte at [j] of [b] (valid bytes until [n]). */
+        @Suppress("NOTHING_TO_INLINE")
+        private inline fun mayStartObj(b: ByteArray, j: Int, n: Int): Boolean {
+            val x = b[j]
+            return if (x == O) {
+                j + 1 >= n || b[j + 1].let { it == B || it == HASH }
+            } else {
+                x == HASH && (j + 1 >= n || b[j + 1] == SIX)
+            }
+        }
+
+        /** 0x80 in each byte of [x] that is zero, 0 elsewhere (exact: no carry between bytes). */
+        @Suppress("NOTHING_TO_INLINE")
+        private inline fun zeroBytes(x: Long): Long = (((x and ALL_7F) + ALL_7F) or x or ALL_7F).inv()
 
         /** W5: end of an `obj` at [p], each letter literal or `#xx` (hex in either case), else -1. Reads at most 9 bytes. */
         private fun objAt(p: Long): Long {
@@ -877,6 +916,11 @@ internal object ObjStmScan {
     private const val BACK = 48
     private const val O = 'o'.code.toByte()
     private const val HASH = '#'.code.toByte()
+    private const val B = 'b'.code.toByte()
+    private const val SIX = '6'.code.toByte()
+    private const val ALL_7F = 0x7f7f7f7f7f7f7f7fL
+    private const val ALL_O = 0x6f6f6f6f6f6f6f6fL
+    private const val ALL_HASH = 0x2323232323232323L
     private const val ENDSTREAM = "endstream"
     private const val OBJ = "obj"
 }
