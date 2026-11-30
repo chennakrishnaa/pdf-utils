@@ -42,7 +42,7 @@ internal object ColorSpaceGate {
      * The kind of [colorSpace] (the image's `/ColorSpace` value as returned by `get`, owned by the
      * caller). Objects created here are destroyed here.
      */
-    fun classify(colorSpace: PDFObject): Kind = Scope().use { s ->
+    fun classify(colorSpace: PDFObject): Kind = ObjectScope().use { s ->
         val cs = if (colorSpace.isIndirect) s.add(colorSpace.resolve()) else colorSpace
         when {
             cs.isName -> deviceKind(cs.asName())
@@ -70,7 +70,7 @@ internal object ColorSpaceGate {
     private fun plainDirectDict(o: PDFObject): Boolean = !o.isIndirect && o.isDictionary && !o.isStream
 
     /** An `/Alternate` MuPDF may load without reading any stream: device names or Cal forms. */
-    private fun alternateOk(s: Scope, alt: PDFObject): Boolean {
+    private fun alternateOk(s: ObjectScope, alt: PDFObject): Boolean {
         if (alt.isNull) return true
         val a = if (alt.isIndirect) s.add(alt.resolve()) else alt
         return when {
@@ -91,7 +91,7 @@ internal object ColorSpaceGate {
      * `/Alternate` absent or plain ([alternateOk]); and the decoded profile, inflated here under a
      * bound ([decodedSizeWithin]), ≤ [MAX_PROFILE_DECODED_BYTES].
      */
-    private fun iccKind(s: Scope, ref: PDFObject): Kind {
+    private fun iccKind(s: ObjectScope, ref: PDFObject): Kind {
         if (!ref.isIndirect || !ref.isStream) return Kind.SKIP
         val n = s.add(ref.get("N")).let { if (it.isIndirect) s.add(it.resolve()) else it }
         val kind = when (if (n.isInteger) n.asInteger() else 0) {
@@ -121,7 +121,7 @@ internal object ColorSpaceGate {
     }
 
     /** `/Filter` of [dict] read as MuPDF reads it, decided by [ImageFilters.decide]. */
-    private fun filterChain(s: Scope, dict: PDFObject): ImageFilters.Chain {
+    private fun filterChain(s: ObjectScope, dict: PDFObject): ImageFilters.Chain {
         val raw = s.add(dict.get("Filter"))
         if (raw.isNull) return ImageFilters.decide(present = false, names = null)
         val filter = if (raw.isIndirect) s.add(raw.resolve()) else raw
@@ -167,13 +167,14 @@ internal object ColorSpaceGate {
 
     /** Profile-stream keys whose presence makes the image skipped (external file, abbreviated parms, unvetted streams). */
     private val PROFILE_SKIP_KEYS = listOf("F", "FFilter", "FDecodeParms", "DecodeParms", "DP", "Metadata")
+}
 
-    private class Scope : AutoCloseable {
-        private val items = ArrayList<PDFObject>()
-        fun add(o: PDFObject): PDFObject { items.add(o); return o }
-        override fun close() {
-            for (i in items.indices.reversed()) items[i].let { if (it !== PDFObject.Null) it.destroy() }
-            items.clear()
-        }
+/** Collects MuPDF objects and destroys them (in reverse order, skipping `PDFObject.Null`) on close. */
+internal class ObjectScope : AutoCloseable {
+    private val items = ArrayList<PDFObject>()
+    fun add(o: PDFObject): PDFObject { items.add(o); return o }
+    override fun close() {
+        for (i in items.indices.reversed()) items[i].let { if (it !== PDFObject.Null) it.destroy() }
+        items.clear()
     }
 }

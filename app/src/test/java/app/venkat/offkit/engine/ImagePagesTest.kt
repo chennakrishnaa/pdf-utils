@@ -260,7 +260,7 @@ class ImagePagesTest {
     fun pngWithLongTrailerIsAcceptedAndTrailerNotEmbedded() {
         val png = Fixtures.png(tmp.root, "p.png", width = 300, height = 200)
         val trailed = Fixtures.withTrailer(png, 70 * 1024)
-        assertEquals(png.length(), ImagePages.pngEnd(trailed))
+        assertEquals(png.length(), ImagePages.pngScan(trailed)?.end)
         assertAccepted(trailed)
         val plainPdf = single("p.pdf", png, PageSize.FIT_IMAGE)
         val pdf = single("pt.pdf", trailed, PageSize.FIT_IMAGE)

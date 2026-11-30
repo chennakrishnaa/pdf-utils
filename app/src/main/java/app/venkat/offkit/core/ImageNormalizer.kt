@@ -1,6 +1,5 @@
 package app.venkat.offkit.core
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -9,7 +8,6 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.media.ExifInterface
-import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
@@ -47,26 +45,6 @@ object ImageNormalizer {
     private val transcodes = java.util.concurrent.atomic.AtomicInteger()
 
     val transcodeCountInThisProcess: Int get() = transcodes.get()
-
-    /**
-     * Copies [uri] and normalises it in THIS process. Production code must not call this in the
-     * UI process: `PdfJobs` copies the raw bytes and lets the `:engine` process run [normalizeFile]
-     * (through `ImagePreparer`). Kept for in-process tests.
-     */
-    @VisibleForTesting
-    @Throws(IOException::class, UnsupportedImageException::class)
-    fun normalize(
-        context: Context,
-        uri: Uri,
-        destDir: File,
-        index: Int,
-        isCancelled: () -> Boolean = { false },
-    ): File {
-        destDir.mkdirs()
-        val raw = rawFile(destDir, index)
-        UriIo.copyToFile(context, uri, raw, isCancelled)
-        return normalizeFile(raw, destDir, index)
-    }
 
     /** `img_NNN.raw` in [destDir]: where the raw bytes of image input [index] are copied. */
     fun rawFile(destDir: File, index: Int): File = File(destDir, "${baseName(index)}.raw")

@@ -4,9 +4,7 @@ import app.venkat.offkit.Fixtures
 import app.venkat.offkit.engine.CompressFilterGateTest.Companion.deflate
 import app.venkat.offkit.engine.CompressFilterGateTest.Companion.imagePage
 import app.venkat.offkit.engine.ops.ColorSpaceGate
-import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.PDFDocument
-import com.artifex.mupdf.fitz.PDFObject
 import org.junit.AfterClass
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -142,32 +140,6 @@ class CompressColorSpaceGateTest {
     }
 
     /* ------------------------------------------------------------------ helpers */
-
-    private inline fun <T> fast(what: String, block: () -> T): T {
-        val t0 = System.nanoTime()
-        val r = block()
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("$what took $ms ms", ms < 2000)
-        return r
-    }
-
-    /** Runs [block] on the largest image XObject of [file] (the page image, not a profile). */
-    private fun <T> withImage(file: File, block: (PDFObject) -> T): T {
-        val doc = Document.openDocument(file.absolutePath) as PDFDocument
-        try {
-            for (num in 1 until doc.countObjects()) {
-                val obj = doc.newIndirect(num, 0)
-                try {
-                    if (obj.isStream && obj.get("Subtype").let { it.isName && it.asName() == "Image" }) return block(obj)
-                } finally {
-                    obj.destroy()
-                }
-            }
-            error("no image in ${file.name}")
-        } finally {
-            doc.destroy()
-        }
-    }
 
     private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
 

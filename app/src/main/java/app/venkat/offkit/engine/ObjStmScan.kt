@@ -406,14 +406,6 @@ internal object ObjStmScan {
             return i - off
         }
 
-        private fun asciiWhite(c: Int) = c == 0 || c == 8 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32 || c == 0x7F
-
-        private fun hexDigit(c: Int): Int = when (c) {
-            in '0'.code..'9'.code -> c - '0'.code
-            in 'a'.code..'f'.code -> c - 'a'.code + 10
-            in 'A'.code..'F'.code -> c - 'A'.code + 10
-            else -> -1
-        }
     }
 
     private const val CHUNK = 64 * 1024
@@ -550,8 +542,8 @@ internal object ObjStmScan {
                 q += if (c == k.code) {
                     1
                 } else if (c == '#'.code) {
-                    val h = hex(search.at(q + 1))
-                    val l = hex(search.at(q + 2))
+                    val h = hexDigit(search.at(q + 1))
+                    val l = hexDigit(search.at(q + 2))
                     if (h < 0 || l < 0 || h * 16 + l != k.code) return -1
                     3
                 } else {
@@ -702,9 +694,9 @@ internal object ObjStmScan {
                 p++
                 var ch = c
                 if (c == '#'.code) {
-                    val h = hex(at(p))
+                    val h = hexDigit(at(p))
                     val n = at(p + 1)
-                    val l = hex(n)
+                    val l = hexDigit(n)
                     if (h >= 0 && n < 0) {
                         p++
                     } else if (h >= 0 && l >= 0 && !(h == 0 && n == '0'.code)) {
@@ -849,16 +841,21 @@ internal object ObjStmScan {
 
         private fun isDelim(c: Int) = c == '('.code || c == ')'.code || c == '<'.code || c == '>'.code ||
             c == '['.code || c == ']'.code || c == '{'.code || c == '}'.code || c == '/'.code || c == '%'.code
-
-        private fun hex(c: Int): Int = when (c) {
-            in '0'.code..'9'.code -> c - '0'.code
-            in 'a'.code..'f'.code -> c - 'a'.code + 10
-            in 'A'.code..'F'.code -> c - 'A'.code + 10
-            else -> -1
-        }
     }
 
     private const val BACK = 48
     private const val ENDSTREAM = "endstream"
     private const val OBJ = "obj"
+}
+
+/** `filter-basic.c` `iswhite`: the whitespace the ASCIIHex and ASCII85 decoders skip. */
+internal fun asciiWhite(c: Int): Boolean =
+    c == 0x0A || c == 0x0D || c == 0x09 || c == 0x20 || c == 0x00 || c == 0x0C || c == 0x08 || c == 0x7F
+
+/** Value of the hex digit [c] (either case), or -1. */
+internal fun hexDigit(c: Int): Int = when (c) {
+    in '0'.code..'9'.code -> c - '0'.code
+    in 'a'.code..'f'.code -> c - 'a'.code + 10
+    in 'A'.code..'F'.code -> c - 'A'.code + 10
+    else -> -1
 }

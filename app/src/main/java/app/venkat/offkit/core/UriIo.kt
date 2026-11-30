@@ -125,26 +125,6 @@ object UriIo {
     }
 
     /**
-     * Copies [src] to [dest], opening the destination with mode `"wt"` so an existing longer
-     * document is truncated. [isCancelled] is polled between chunks (throws
-     * [CancellationException]). Returns the number of bytes written.
-     *
-     * @throws IOException if [dest] cannot be opened or written, or [src] cannot be read.
-     */
-    @Throws(IOException::class)
-    fun copyToUri(context: Context, src: File, dest: Uri, isCancelled: () -> Boolean = { false }): Long {
-        try {
-            val output = context.contentResolver.openOutputStream(dest, "wt")
-                ?: throw IOException("Cannot open $dest for writing")
-            return output.use { out ->
-                FileInputStream(src).use { inp -> pump(inp, out, isCancelled) }
-            }
-        } catch (e: Throwable) {
-            throw wrap(e, "Cannot write $dest")
-        }
-    }
-
-    /**
      * Copies [src] into [out] and flushes it; does not close [out]. [isCancelled] is polled
      * between chunks (throws [CancellationException]). Returns the number of bytes written.
      */
