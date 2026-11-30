@@ -207,12 +207,32 @@ remote/RemoteEngine.kt:363 (output watch cap).
 Relied on: ObjStmScan.kt:456.
 
 **I1-24 — `OcrPageOp.scaleFor` returns a positive scale whose render is within MAX_PIXELS (12 M)
-and MAX_SIDE (30000).** TESTED ONLY (`RandomizedInvariantsTest.i1_24`: 200,000 random sizes over
-1e-6..1e38 pt and a 14 x 14 grid of edge sizes including Float.MIN_VALUE and Float.MAX_VALUE;
-all pass). Relied on: A-SIDE (every OCR entry above) and OcrPageOp.kt:139. Not proved: after 64
-shrink steps (OcrPageOp.kt:258-263) the function returns `s` without checking the caps. A
-proof needs the Float rounding of `ceil(pt * s)` against the 0.999 steps. I did not attempt
-that in Z3's FP theory (sqrt and the 64-step loop make it a large query).
+and MAX_SIDE (30000); in particular its unchecked exit after 64 shrink steps
+(ops/OcrPageOp.kt:258-263) is never reached.** PROVED (argument), backed by
+`ScaleForBoundaryTest` (deliberate boundary search: every Float exponent including subnormals
+x 5 mantissas, paired with each other and with page sizes; sides within ulps of 7200 pt where
+`w * 300/72` meets 30000; sizes within ulps of the 12 M pixel bound at 41 aspect ratios
+2^-20..2^20; extreme ratios down to Float.MIN_VALUE x Float.MAX_VALUE; 200k random Float bit
+patterns. It checks the caps AND that at most 2 shrink steps were used), and
+`RandomizedInvariantsTest.i1_24`.
+Relied on: A-SIDE (I1-12/13/14), OcrPageOp.kt:139-141 (`.toInt()` of the sizes).
+Input bound: w, h are finite positive Floats, enforced by `pageDimsOf` (ops/RenderPageOp.kt:34),
+the only source of `dims` at OcrPageOp.kt:137.
+*Proof.* Let d0 = min(300/72, sqrt(12e6/(wh)), 30000/w, 30000/h) (exact reals). (1) Every term
+is positive and >= 3.2e-35 because w, h <= 3.41e38 (so wh <= 1.17e77 in double, no overflow,
+and wh >= 2e-90, no underflow to 0), hence above the smallest normal Float (1.18e-38): s0 and
+every shrink step stay normal Floats, so each Float rounding has relative error <= 2^-24. (2) The
+double evaluation of the terms (one division, one division + sqrt) and `toFloat` give
+s0 <= d0 (1 + 6e-8). The step `s *= 0.999f` multiplies by 0.999f = 0.99900001287 and rounds, so
+after k steps s_k <= d0 (1 + 6e-8) c^k with c = 0.99900001287 (1 + 2^-24) < 0.9990000725.
+(3) `scaled` = ceil(pt.toDouble() * s.toDouble()): a product of two 24-bit significands is exact
+in a double, so x = w s_k and y = h s_k are exact and pw = ceil(x), ph = ceil(y).
+(4) Sides: x <= 30000 (1 + 6e-8) c^k; for k >= 1 this is <= 29970.003 < 30000, so pw, ph <= 30000;
+for all k, x, y <= X = 30000.002. (5) Pixels: xy <= 12e6 (1 + 6e-8)^2 c^(2k) = P_k, and
+pw ph < (x + 1)(y + 1) = xy + x + y + 1 with x + y <= X + P_k / X <= 30400.01 (for a fixed
+product the sum is largest at the extreme side). For k = 2: P_2 <= 12e6 * 0.9960063 = 11,952,076,
+so pw ph < 11,952,076 + 30,401.01 < 12,000,000. (6) pw, ph >= 1 because x, y > 0. So the loop
+returns at the latest at its 3rd iteration (k = 2); the 64-iteration exit is unreachable. ∎
 
 **I1-25 — `EngineWire.fitOcr`'s final fallback (EngineWire.kt:614, returned without measuring)
 is within `MAX_REPLY_BYTES`.** OPEN. True by inspection, since it holds 3 ints and a short
