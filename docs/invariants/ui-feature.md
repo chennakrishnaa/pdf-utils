@@ -29,8 +29,8 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   state). Not checked in code: a NaN target would survive `clampScale` (witness I2-01b).
 - **A3** Compose reports finite, non-negative viewport sizes and finite pointer positions (A4).
 - **A5** Viewport heights are at most 65,536 px (only for I2-03's search domain).
-- **A8** In OCR the full text of a page is never shorter than the filtered text (comment at
-  OcrViewModel.kt:374; produced by the engine, not checked in this area).
+- **A8** (now settled as I2-28, PROVED) In OCR the full text of a page is never shorter than the
+  filtered text. The client enforces it for every reply (`OcrLimits.readTexts`, PdfPageRenderer.kt:475).
 - **A9** Every `JobViewModel` handler and coroutine continuation runs on the main thread
   (viewModelScope = Main.immediate; `save`'s continuation runs on `jobs.processScope`, which the
   tests construct with `Dispatchers.Main`).
@@ -177,11 +177,11 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
 - Statement: `results.hits.size <= MAX_HITS` after every page and `limit > 0` at every page start
   (so `find`'s `limit <= 0` early return never fires). Inductive step in `intmath.py`.
 
-### I2-21 OCR text cap holds for both variants; room.toInt() exact — PROVED (SMT, under A8)
+### I2-21 OCR text cap holds for both variants; room.toInt() exact — PROVED (SMT, with I2-28)
 - Statement: total characters of the full and of the filtered variant stay <= MAX_TOTAL_CHARS and
   `room` fits in Int. `total` counts only the full variant (OcrViewModel.kt:391): the filtered total is
-  bounded only because filtered <= full per page (A8). Witness I2-21b: without A8 the filtered total
-  can pass the cap. A8 is stated in a comment but not checked in this area.
+  bounded only because filtered <= full per page (A8 = I2-28). Witness I2-21b: without it the
+  filtered total could pass the cap. I2-28 proves it holds on every path.
 
 ### I2-22 JobViewModel couples result, share and running state — PROVED (model-checked)
 - J1 pending != null ⇔ lastResult != null ⇔ state is Done; J2 shareRequest ⇒ Done; J3 Running ⇔
@@ -223,6 +223,30 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
 ### I2-27 Reader open/lock/print/share state machine — OPEN
 - Candidates: a selection only on a loaded page; print/share never of a replaced document
   (P1-3 already covers print). Not reached.
+
+### I2-28 An OCR page's filtered text is never longer than its full text — PROVED (argument)
+- Relied on: OcrViewModel.kt:377-394 (the cap counts only the full text, I2-21).
+- Producers traced:
+  1. Text layer (OcrViewModel.kt:315-319): `full` stays null, `whole = text`: equal.
+  2. OCR reply: `PdfReader.ocr` (PdfReader.kt:436) takes both texts only from
+     `OcrLimits.readTexts(out, units, fullUnits)`. That function returns null unless
+     `units in 0..fullUnits` (PdfPageRenderer.kt:475), and the two strings are exactly `units` and
+     `fullUnits` chars (`text.length == units + fullUnits`, then substring). A null becomes
+     `ReaderOcr.Err` (the page is not read). So **no engine reply, hostile or not**, gives a page
+     with filtered longer than full. This is an explicit check, but nothing says the cap depends on it.
+  3. The rules behind the reply: `filteredText` keeps a subset of each line's non-blank words
+     (Tesseract `keptWords` filters them, Paddle keeps all or none), laid out by the same
+     `OcrConfidenceFilter.build`. Per line the filtered part has no more words, the same trimmed
+     words and fewer spaces. Each paragraph '\n' in the filtered text maps injectively to one in
+     the full text: a break carried from dropped lines lands on the first line the full text keeps
+     at or after the flag, and the full builder is non-empty whenever the filtered one is.
+  4. Corrector (OcrCorrector.kt:207-209, 248-249): it replaces one UTF-16 unit by a `letter` of
+     length 1 (`if (letter.length != 1)` skips it), so corrected texts keep their length.
+  5. Show/hide doubtful only picks which of the two stored texts is shown.
+  So a real page cannot break it, and neither can a hostile reply.
+- Tests: `OcrTextInvariantsTest.i2_28_rulesNeverMakeFilteredLongerThanFull` (20,000 random pages,
+  both rules; randomized, backing step 3) and `…replyCheckRefusesFilteredLongerThanFull` (exhaustive
+  over units, fullUnits in 0..6 on the real `readTexts`, step 2).
 
 ## Left out
 I2-07 (baseRequest width/height in Int) was withdrawn: it is an explicit `coerceIn(1, Int.MAX_VALUE)`.
