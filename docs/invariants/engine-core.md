@@ -1,0 +1,242 @@
+# Implicit invariants of `engine/**` and `core/**` (task I1)
+
+Tree: `overhaul` at 4760f04. Paths are relative to `app/src/main/java/app/venkat/offkit/`.
+Proof scripts: `proofs/engine-core/*.py` (how to run them: `proofs/README.md`). Tests:
+`app/src/test/java/app/venkat/offkit/invariants/engine/` (`ExhaustiveInvariantsTest`,
+`RandomizedInvariantsTest`, `CounterexamplesTest`).
+
+A Z3 proof holds only if the Kotlin lines quoted in its script were transcribed correctly; every
+script quotes them with file:line for review. Floating-point steps that Z3 does not model are
+abstracted to Reals with a stated error allowance, noted in the entry.
+
+## Status totals
+
+| Status | Count | Entries |
+|---|---|---|
+| PROVED (SMT) | 12 | 01, 03, 04, 05, 06, 07, 09, 12, 14, 15, 22, 23 |
+| PROVED (exhaustive) | 3 | 02, 13, 20 |
+| PROVED (argument) | 4 | 11, 16, 17, 18 |
+| COUNTEREXAMPLE | 4 | 08, 10, 21, 29 |
+| TESTED ONLY | 1 | 24 |
+| OPEN | 5 | 19, 25, 26, 27, 28 |
+| **Total** | **29** | |
+
+## Assumptions the proofs rest on
+
+- **A-SIDE**: the gray page given to `PaddlePipeline.recognize` has sides <= `OcrLimits.MAX_SIDE`
+  (30000). Established by `OcrPageOp.scaleFor` (ops/OcrPageOp.kt:250-264), which is itself only
+  TESTED (I1-24); `PaddlePipeline.recognize` checks only `gray.size >= width * height`
+  (ocr/paddle/PaddlePipeline.kt:47). Load-bearing for I1-12, I1-14 (the script shows I1-14 fails
+  without it) and I1-13.
+- **A-INPUT**: the PDF lengths passed to `DecryptCopyOp.maxOutputBytes` (ops/DecryptCopyOp.kt:93,
+  remote/RemoteEngine.kt:363) and scanned by `ObjStmScan` (ObjStmScan.kt:424) are <= 1 GiB
+  (`ImageLimits.MAX_INPUT_PDF_BYTES`, the input cap of `PdfInputs`). Not checked at the point of
+  use. Load-bearing for I1-22 (the script shows overflow without it) and I1-23.
+- **A-CLAMP**: every `TextBox` that reaches `BoxSampler.sample` has its corners in
+  `[0, pageW] x [0, pageH]`: true for the only producer, `DbPostProcessor.boxes`
+  (ocr/paddle/DbPostProcessor.kt:159-160, `coerceIn`; the corners are finite because
+  `rx, ry > 0` and the moments are finite). `TextBox` is `internal`, so nothing else in the app
+  builds one. I1-29 shows the sampler is unsafe without it.
+- **A-FP** (I1-12, I1-14): IEEE double rounding in a few sums and divisions is covered by a
+  stated relative allowance (1e-9 and 1e-12) far above the real error bound.
+
+## Inventory
+
+### Image declared-size limits and the render gate (security limits, memory)
+
+**I1-01 — `ImageLimits.dimensions`: `width * height` does not wrap.** PROVED (SMT),
+`limits_arith.py`.
+Relied on: engine/ImageLimits.kt:93. Established: the earlier `when` branches (:91-92) leave
+only 1..MAX_EDGE (65500) for both. If false: a wrapped product could pass a pixel cap, i.e. a
+decompression bomb gets past the gate.
+
+**I1-02 — `ImageLimits.pngBytesPerPixel` is null or in 1..8 and equals the PNG table.**
+PROVED (exhaustive), `ExhaustiveInvariantsTest.i1_02`: all colour types -1..300 and bit depths
+-1..300 plus Int extremes, with and without tRNS (outside those ranges the `when`/`in` tests
+return null by construction). Relied on: ImageLimits.kt:127 (multiplier of the sample-byte cap).
+Established: ImageLimits.kt:136-147. If false: the 60 MB PNG sample cap would mis-measure.
+
+**I1-03 — `ImageLimits.jpeg`: `width * height * components` does not wrap.** PROVED (SMT).
+Relied on: ImageLimits.kt:113. Established: dimensions() OK (I1-01 guard), components in
+{1,3,4} (:105, :149).
+
+**I1-04 — `ImageLimits.png`: `width * height * bytesPerPixel` does not wrap.** PROVED (SMT),
+using I1-02 for the 1..8 range. Relied on: ImageLimits.kt:127. Established: :123-126.
+
+**I1-05 — `RenderImageGate.charge`: `pageCost += cost` does not wrap; between calls pageCost is
+in [0, 1 GiB].** PROVED (SMT, inductive step; base pageCost = 0). Relied on:
+ops/RenderImageGate.kt:518-522. Established: the per-image cap at :519, the page cap at :521
+(`refuse()` throws), and cost >= 0 (I1-06, I1-07). If false: a page of many images could wrap
+the page budget and render.
+
+**I1-06 — `checkImage`: `w.toLong() * h * n * (bpc > 8 ? 2 : 1)` is positive and does not
+wrap.** PROVED (SMT) given n in 1..32; n's range by case analysis of `components()`
+(RenderImageGate.kt:599-626): every branch returns 1, 3 or 4, an ICC `N` only when in 1..32, a
+DeviceN count `coerceIn(1, 32)`, or for Indexed `maxOf(1, components(base))` at depth < 2,
+which by induction on depth is in 1..32. Relied on: :512. Established: :509-511.
+
+**I1-07 — `jpx`: `w * h * c` and `w * h * minOf(c, 4)` do not wrap; the cost is positive.**
+PROVED (SMT, in two steps: ranges after the guards on BitVecs, then the products). Relied on:
+RenderImageGate.kt:565-567. Established: :562-563 and `sizAt` (:852-861: two u32 differences
+and a 16-bit component count).
+
+**I1-08 — predictor row check `(columns * colors * bits + 7) / 8 > 1 MiB` is faithful (the Long
+product does not wrap).** **COUNTEREXAMPLE.** Relied on: RenderImageGate.kt:587. Not
+established: `intOf` (:686-689) gives any Int, so each factor is up to 2^31-1 and the product up
+to 2^93. Z3 model and real-code confirmation: `/Columns 1073741824 /Colors 1073741824
+/BitsPerComponent 16` (2^64 wraps to 0) passes the gate (`CounterexamplesTest.i1_08_*`, a
+256 MiB control row is refused). Severity: low. Reachable from any PDF, but MuPDF refuses
+more than 32 colours when it opens the predictor ("too many color components"), and with
+colours <= 32, bpc <= 16 and columns <= 2^31-1 the product is under 2^41, which cannot wrap,
+so the gap only reaches parameters MuPDF itself rejects.
+
+**I1-09 — the Kotlin ASCII85 decoders (`Ascii85Input`, ObjStmScan's) give MuPDF's bytes although
+their Int arithmetic wraps.** PROVED (SMT), `ascii85.py`, for full groups and partial groups of
+2, 3, 4 digits. Relied on: RenderImageGate.kt:951-962, ObjStmScan.kt:352-380 (the gate reads the
+JPEG header from these bytes; a different decode would vet a different header than MuPDF
+decodes). Established: by being the same mod-2^32 operations as MuPDF's `unsigned int` code
+(transcribed from filter-basic.c `next_a85d`; MuPDF's source is not in this repo, so that side
+is from the 1.28 source as quoted in the script).
+
+**I1-10 — `jpxSize` walks JP2 boxes forward only and its offsets do not wrap (it reads the SIZ
+openjpeg would read, or returns null).** **COUNTEREXAMPLE.** Relied on: RenderImageGate.kt:819-848
+(`off += length` at :846, loop test `off + 8 <= raw.size` at :823). Not established: an XLBox
+length near 2^63 wraps `off`. Confirmed on the real code (`CounterexamplesTest.i1_10a/b`):
+(a) one XL box of length `Long.MAX_VALUE - 7`: `off + 8` wraps negative, `off.toInt()` = -8,
+`u32(raw, -8)` throws ArrayIndexOutOfBoundsException (escapes `checkPage`, which has no catch);
+(b) a `free` box hiding a `jp2c` box in its payload, then an XL box whose length wraps `off` to
+`Long.MIN_VALUE + 8`: jpxSize returns the hidden box's declared (1,1,1) instead of null.
+Severity: low. Reachable with a crafted PDF holding a JPX image. openjpeg refuses box lengths
+>= 2^32 ("Cannot handle box sizes higher than 2^32"), so the file is not decoded and the size
+check is not bypassed in practice. The render of that page ends in an error rather than a
+refusal.
+
+### Enhanced OCR (PaddleOCR) pipeline: arithmetic and indices
+
+**I1-11 — `PilResize.coeffs`: each output position's window has at most `ksize` taps and lies
+inside the input.** PROVED (argument), backed by `RandomizedInvariantsTest.i1_11` (3000 random
+plus edge (in, out) pairs, read through reflection).
+Relied on: ocr/paddle/PilResize.kt:45 (`kk[xx * ksize + x]`: a longer window would overwrite the
+next position's coefficients, silently) and :73/:90. Established: :23-33.
+*Proof.* Let s = support >= 1, c = center, a = c - s + 0.5, b = c + s + 0.5 (as computed).
+xmin = max(0, trunc(a)), n = min(trunc(b), in) - xmin. If a >= 0, trunc = floor on both ends and
+n <= floor(b) - floor(a) <= floor(b - a) + 1. If a < 0, xmin = 0 >= a and n <= floor(b) <= b - a
+< floor(b - a) + 1. b - a = 2s up to one rounding of each sum, so b - a <= 2s(1 + 2^-52) and
+floor(b - a) <= floor(2s) except when 2s is within 2^-50 below an integer, where floor(2s) is that
+integer minus 1 and the bound gains 1. In every case n <= floor(2s) + 2 when 2s is non-integer
+(floor(2s) + 2 <= 2 ceil(s) + 1 = ksize because 2 ceil(s) >= floor(2s) + 1), and n <= 2s + 1 =
+ksize when s is an integer. xmin + n <= in by the clamp at :33, xmin >= 0 by :31. ∎
+
+**I1-12 — PilResize's Int accumulator `ss` does not wrap and is >= 0 at `clip8`.** PROVED (SMT),
+`paddle_arith.py`, under A-SIDE and A-FP. Relied on: PilResize.kt:72-73, :89-90, `clip8`.
+Established: non-negative triangle weights normalised to sum 1, 22-bit fixed point, n <= 30000
+taps (I1-11 and the clamp). Bound: 2^21 + 255 (2^22 + n/2) < 1.08e9.
+
+**I1-13 — `PaddlePipeline.detSize`: both sides in 32..1600, multiples of 32.** PROVED
+(exhaustive), `ExhaustiveInvariantsTest.i1_13`: every long side 1..30000 at its maximum (the
+formula is monotone in the side for a fixed long side, argued in the test's KDoc), plus the
+full grid up to 1700 x 1700. Relied on: PaddlePipeline.kt (detect: `FloatArray(3 * plane)`, the
+det model's input shape, `PilResize` division by outSize). Under A-SIDE.
+
+**I1-14 — `BoxSampler.reg`'s box-average sum (`Int`, 255 f^2) does not wrap.** PROVED (SMT)
+under A-SIDE and A-CLAMP: f <= bh / 72, bh <= page diagonal, f <= the shorter side. Relied on:
+ocr/paddle/BoxSampler.kt:53. Established: :46 and DbPostProcessor.kt:159-160. Without A-SIDE (only
+`width * height <= Int.MAX`) Z3 finds a counterexample (page 208925 x 2903, f = 2902), so the
+side cap is load-bearing. The OCR render never produces such a page (A-SIDE).
+
+**I1-15 — every `gray[]` read in `BoxSampler.sample` is inside the page.** PROVED (SMT) under
+A-CLAMP. Relied on: BoxSampler.kt:50, :53, :69. Established: :41-46 (coerceIn, min with pw,
+max(1, ..), f <= region side) and the clamp of x/y at :57-66 (NaN gives index 0).
+
+**I1-16 — `BoxSampler.width` is in 1..3200 for any quad (NaN, infinities); a batch input is
+bounded (6 x 3 x 48 x 3200 floats).** PROVED (argument): `min(MAX_WIDTH, max(1, v))` with
+`NaN.toInt() = 0` and `±Inf.toInt()` saturating; the batch width is the max of these (or 320).
+Backed by `RandomizedInvariantsTest.i1_16`. Relied on: PaddlePipeline.kt:107 (`chw`, the
+`FloatArray` of a batch) and BoxSampler.kt:59-73 (writes `48 x stride`).
+
+**I1-17 — `CtcDecoder.evidence`: a label's slot byte is in 1..254, never `EMPTY` (255); so its own
+encoding is always accepted by `CtcEvidence.of` (it returns null only for the documented
+reasons).** PROVED (argument): a label index i is appended only while the table has < 254
+entries (CtcDecoder.kt:122), so i <= 253 and v = i + 1 <= 254 = table length bound, and
+`v.toByte() and 0xFF == v`. The blank is 0, the empty slot 255. `CtcEvidence.of` (:100) accepts
+v <= labels.length or v == EMPTY. Backed by `RandomizedInvariantsTest.i1_17_*` (random blocks,
+and a 400-label span giving null, a 250-label span non-null).
+
+**I1-18 — `CtcDecoder.topK` returns the K most probable classes, ties to the lower index.**
+PROVED (argument): loop invariant over c: `p[0..filled)` is sorted descending and holds the
+top-`filled` values of classes < c, with ties in index order (a later class is inserted only
+past entries it strictly exceeds, `v > p[j-1]`, so an equal earlier class stays first; a full
+list is entered only when `v > p[k-1]`, so an equal later class never displaces). Backed by
+`RandomizedInvariantsTest.i1_17_18` against a full sort with frequent ties. Relied on: the
+evidence the corrector scores (CtcDecoder.kt:84-98, :105).
+
+**I1-29 — `BoxSampler.sample` is total over every `TextBox` the type admits.**
+**COUNTEREXAMPLE**, unreachable. A corner at +Infinity (or >= 2^31) makes
+`ceil(..).toInt() + 1` wrap to Int.MIN_VALUE (BoxSampler.kt:43), `rx1 - rx0` wraps to a huge
+width and the read goes far past the page (`CounterexamplesTest.i1_29`, passes by catching the
+exception). Severity: none in the app, because A-CLAMP holds for the only producer. It would
+matter if another caller ever built `TextBox`es.
+
+### OCR file, wire and process limits
+
+**I1-19 — the reply's evidence pool never exceeds `2 * OcrLimits.MAX_MARKS` entries (the
+decoder drops the whole pool above that, EngineWire.kt:691).** OPEN. Requires the engine side to
+cap marks per text at MAX_MARKS before `encodeOcr`; I did not trace where `marks`/`fullMarks`
+are capped in `PaddleConfidenceFilter`/`OcrPageOp`. If false: evidence silently lost (no
+safety impact).
+
+**I1-20 — the OCR output file is at most `OcrLimits.MAX_FILE_BYTES`.** PROVED (exhaustive) +
+argument: `ExhaustiveInvariantsTest.i1_20` runs the real UTF-8 encoder over all 0x110000 code
+points that `OcrLimits.isAllowed` keeps: <= 3 bytes per UTF-16 unit. The file is
+`filtered + full` (ops/OcrPageOp.kt:112), each cleaned to <= MAX_UNITS units (`OcrLimits.clean`)
+and made only of allowed code points, hence <= 2 x MAX_UNITS x 3 = MAX_FILE_BYTES
+(PdfPageRenderer.kt:374), the size RemoteEngine checks before reading.
+
+**I1-21 — `EngineLimits.memoryLimitFor(total)` is positive for a positive RAM size.**
+**COUNTEREXAMPLE** (`limits_arith.py`, `CounterexamplesTest.i1_21`): `memoryLimitFor(64) == 0`
+(`total / 100 * 40` truncates). For total >= 100 it is positive and never wraps (PROVED).
+Relied on: PdfUtilApp.kt:54 → RemoteEngine's RSS watch (a 0 limit kills the engine on its first
+sample). Severity: none. `ActivityManager.MemoryInfo.totalMem` is never under 100 bytes on a
+real device.
+
+**I1-22 — `DecryptCopyOp.maxOutputBytes` does not wrap.** PROVED (SMT) under A-INPUT; Z3 shows
+the input cap is load-bearing (input 4.6e18 wraps). Relied on: ops/DecryptCopyOp.kt:93,
+remote/RemoteEngine.kt:363 (output watch cap).
+
+**I1-23 — `ObjStmScan` budget `2 * size + 64 MiB` does not wrap.** PROVED (SMT) under A-INPUT.
+Relied on: ObjStmScan.kt:456.
+
+**I1-24 — `OcrPageOp.scaleFor` returns a positive scale whose render is within MAX_PIXELS (12 M)
+and MAX_SIDE (30000).** TESTED ONLY (`RandomizedInvariantsTest.i1_24`: 200,000 random sizes over
+1e-6..1e38 pt and a 14 x 14 grid of edge sizes including Float.MIN_VALUE and Float.MAX_VALUE;
+all pass). Relied on: A-SIDE (every OCR entry above) and OcrPageOp.kt:139. Not proved: after 64
+shrink steps (OcrPageOp.kt:258-263) the function returns `s` without checking the caps. A
+proof needs the Float rounding of `ceil(pt * s)` against the 0.999 steps. I did not attempt
+that in Z3's FP theory (sqrt and the 64-step loop make it a large query).
+
+**I1-25 — `EngineWire.fitOcr`'s final fallback (EngineWire.kt:614, returned without measuring)
+is within `MAX_REPLY_BYTES`.** OPEN. True by inspection, since it holds 3 ints and a short
+string, but no test here measures it with a Parcel (needs Robolectric).
+
+**I1-26 — `ImagePages.readKept`: after sorting, edit spans are disjoint and within [0, end], so
+`k = span.start - pos >= 0` (ImagePages.kt:154).** OPEN. The spans come from one forward pass of
+`jpegScan` (each segment is either metadata or a rewrite, never both), which suggests
+disjointness, but I did not write the argument or a test.
+
+**I1-27 — ObjStmScan's ASCII decoder writes at most 4 bytes per loop iteration, so
+`o <= out.size - 4` (ObjStmScan.kt:347) keeps every write in range.** OPEN. By inspection every
+branch writes at most 4 bytes (`z`: 4, group end: 4, `~`: <= 3, hex: 1), but this has no
+randomized test of the real code here.
+
+**I1-28 — `RenderLimits.check` / `scaledWidth`: `left.toLong() + width` and
+`ceil(pt * scale).toLong()` cannot wrap for checked requests.** OPEN (not reached; low risk: all
+operands are Int or Float widened to Long/Double).
+
+## Left out
+
+Not inventoried: `core/` beyond what the engine uses (`RecentFiles`, `DisplayNames`, `UriIo`,
+`JobViewModel`, `PdfJobs`, `TextExport`/`DocxWriter`), `PdfReader`, `ReadingOrder`, the
+`ObjStmScan` tokenizer state machine, `ObjectGraph` budgets, `EngineServer`/`RemoteEngine`
+concurrency (request ids, watchdog ordering), `ColorSpaceGate`, `CompressOp`'s resample sizes
+and `ImagePages` page geometry (Float layout). Concurrency ordering and the wire budget for the
+anchor and mark arrays are the most important of these to look at next.
