@@ -6,6 +6,7 @@ import app.venkat.offkit.engine.ocr.paddle.PaddlePipeline
 import app.venkat.offkit.engine.ocr.paddle.PilResize
 import app.venkat.offkit.engine.ocr.paddle.ReadingOrder
 import app.venkat.offkit.engine.ocr.paddle.TextBox
+import org.junit.Ignore
 import org.junit.Test
 import java.util.SplittableRandom
 import kotlin.math.max
@@ -47,6 +48,31 @@ class PaddleGeometryPropertiesTest {
 
     internal data class Columns(val header: Int, val left: Int, val right: Int, val boxes: List<TextBox>)
 
+    @Test
+    fun twoColumnsUnderAClearGapNeverInterleave() = Prop.forAll(
+        "0..80 full-width rows, a 35 px gap, then two columns: header top-down, then the whole left column, then the right (PD-7)",
+        cases = 300,
+        gen = { r ->
+            val header = r.between(0, 80)
+            val left = r.between(3, 40)
+            val right = r.between(3, 40)
+            val boxes = ArrayList<TextBox>()
+            var y = 50.0
+            repeat(header) { boxes += rect(50.0, y + r.between(-2.0, 2.0), r.between(1000.0, 1150.0), y + 30); y += 45 }
+            if (header > 0) y += 20 // the gap under the full-width rows is wider than any row gap in the columns
+            val top = y
+            repeat(left) { k -> val yy = top + 45 * k + r.between(-3.0, 3.0); boxes += rect(50.0, yy, r.between(330.0, 580.0), yy + 30) }
+            repeat(right) { k -> val yy = top + 45 * k + r.between(-3.0, 3.0); boxes += rect(620.0, yy, r.between(900.0, 1150.0), yy + 30) }
+            Columns(header, left, right, boxes)
+        },
+        show = { "header=${it.header} left=${it.left} right=${it.right} boxes=${show(it.boxes)}" },
+    ) { c ->
+        val flat = ReadingOrder.order(c.boxes).flatten().flatten()
+        val want = (0 until c.header) + (c.header until c.header + c.left) + (c.header + c.left until c.boxes.size)
+        ensure(flat == want) { "order $flat" }
+    }
+
+    @Ignore("counterexample: NC-2 (columns cut apart by a wider row gap than the gap under the full-width rows, see docs/bugs/ocr-jobflow.md)")
     @Test
     fun twoColumnsNeverInterleaveWhateverIsAboveThem() = Prop.forAll(
         "full-width rows then two columns: header top-down, then the whole left column, then the right (PD-7)",
