@@ -31,14 +31,6 @@ class EngineSecurityTest {
 
     private fun out(name: String) = File(dir, name).also { it.delete() }
 
-    private inline fun <T> fast(what: String, block: () -> T): T {
-        val t0 = System.nanoTime()
-        val r = block()
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("$what took $ms ms", ms < 2000)
-        return r
-    }
-
     /** The four bomb shapes of the audit, as generated equivalents. */
     private fun bombs(): Map<String, File> = mapOf(
         // SA-2: progressive 65500×65500 in < 2 KB (case-jpeg-kill).

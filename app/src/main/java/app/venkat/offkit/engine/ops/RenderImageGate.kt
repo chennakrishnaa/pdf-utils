@@ -3,6 +3,8 @@ package app.venkat.offkit.engine.ops
 import app.venkat.offkit.engine.ImageLimits
 import app.venkat.offkit.engine.ImagePages
 import app.venkat.offkit.engine.ObjectGraph
+import app.venkat.offkit.engine.asciiWhite
+import app.venkat.offkit.engine.hexDigit
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfInputException
 import com.artifex.mupdf.fitz.PDFDocument
@@ -177,7 +179,7 @@ internal object RenderImageGate {
     }
 
     private class Walk(private val doc: PDFDocument, private val isCancelled: () -> Boolean) : AutoCloseable {
-        private val s = Scope()
+        private val s = ObjectScope()
         private val count = doc.countObjects()
         /**
          * K7-1: object numbers already handled, one set per [Role]. An object reachable in several
@@ -437,7 +439,7 @@ internal object RenderImageGate {
             val cs = s.add(res.get("ColorSpace"))
             if (cs.isDictionary) for (k in keys(cs)) {
                 tick()
-                Scope().use { t -> components(t, t.add(cs.get(k))) }
+                ObjectScope().use { t -> components(t, t.add(cs.get(k))) }
             }
         }
 
@@ -473,7 +475,7 @@ internal object RenderImageGate {
             if (!v.isStream) return
             child(v, listOf(v), level + 1)
             val looksLikeImage = nameOf(s.add(v.get("Subtype"))) == "Image" ||
-                Scope().use { t -> !geta(t, v, "Width", "W").isNull }
+                ObjectScope().use { t -> !geta(t, v, "Width", "W").isNull }
             if (looksLikeImage) image(v, mask = false)
         }
 
@@ -485,7 +487,7 @@ internal object RenderImageGate {
          * its masks checked when it is also drawn.
          */
         private fun image(img: PDFObject, mask: Boolean) {
-            if (firstVisit(img, Role.IMAGE)) Scope().use { t -> checkImage(t, img) }
+            if (firstVisit(img, Role.IMAGE)) ObjectScope().use { t -> checkImage(t, img) }
             if (mask || !firstVisit(img, Role.MASKS)) return
             for (k in MASK_KEYS) {
                 val m = s.add(img.get(k))
@@ -494,7 +496,7 @@ internal object RenderImageGate {
             }
         }
 
-        private fun checkImage(t: Scope, img: PDFObject) {
+        private fun checkImage(t: ObjectScope, img: PDFObject) {
             val w = intOf(t, geta(t, img, "Width", "W"))
             val h = intOf(t, geta(t, img, "Height", "H"))
             val imageMask = t.add(geta(t, img, "ImageMask", "IM")).let { it.isBoolean && it.asBoolean() }
@@ -523,7 +525,7 @@ internal object RenderImageGate {
 
         /** Raw bytes of an image stream for header inspection, under the per-image and per-page caps. */
         private fun rawForInspection(img: PDFObject): ByteArray {
-            val len = Scope().use { t -> intOf(t, t.add(img.get("Length"))) }
+            val len = ObjectScope().use { t -> intOf(t, t.add(img.get("Length"))) }
             if (len > MAX_INSPECT_BYTES) refuse()
             val raw = img.readRawStream()
             if (raw.size > MAX_INSPECT_BYTES) refuse()
@@ -568,7 +570,7 @@ internal object RenderImageGate {
         }
 
         /** Predictor and CCITT parameters of each filter in the chain. */
-        private fun decodeParms(t: Scope, img: PDFObject, filters: List<String>) {
+        private fun decodeParms(t: ObjectScope, img: PDFObject, filters: List<String>) {
             val dp = t.add(geta(t, img, "DecodeParms", "DP")).let { if (it.isIndirect) t.add(it.resolve()) else it }
             for ((i, f) in filters.withIndex()) {
                 // An array holds one entry per filter; a single dictionary is checked against every filter.
@@ -596,7 +598,7 @@ internal object RenderImageGate {
          * Components of the tile MuPDF decodes for colour space [cs] (owned by the caller's scope).
          * Unknown or unresolvable spaces count 4. An ICC profile is vetted ([iccOk]).
          */
-        private fun components(t: Scope, csIn: PDFObject, depth: Int = 0): Long {
+        private fun components(t: ObjectScope, csIn: PDFObject, depth: Int = 0): Long {
             val cs = if (csIn.isIndirect) t.add(csIn.resolve()) else csIn
             if (cs.isNull) return 1
             if (cs.isName) return when (cs.asName()) {
@@ -626,7 +628,7 @@ internal object RenderImageGate {
         /** SR2-1 bounds on an ICC profile stream [ref] (checked once per object). */
         private fun iccOk(ref: PDFObject) {
             if (!ref.isStream || !firstVisit(ref, Role.ICC)) return
-            Scope().use { t ->
+            ObjectScope().use { t ->
                 val len = intOf(t, t.add(ref.get("Length")))
                 if (len < 0 || len > ColorSpaceGate.MAX_PROFILE_RAW_BYTES) refuse()
                 val filters = filterNames(t, ref) ?: refuse()
@@ -648,7 +650,7 @@ internal object RenderImageGate {
          * cannot be scanned: not raw or plain Flate, larger than [MAX_CONTENT_SCAN_BYTES] decoded,
          * or past the page's [MAX_PAGE_SCAN_BYTES].
          */
-        private fun contentBytes(st: PDFObject): ByteArray? = Scope().use { t ->
+        private fun contentBytes(st: PDFObject): ByteArray? = ObjectScope().use { t ->
             val filters = filterNames(t, st) ?: return null
             if (!t.add(geta(t, st, "DecodeParms", "DP")).isNull) return null
             val len = intOf(t, t.add(st.get("Length")))
@@ -679,12 +681,12 @@ internal object RenderImageGate {
     }
 
     /** [dict]`[long]`, or `[short]` when the long key is absent (`pdf_dict_geta`). */
-    private fun geta(t: Scope, dict: PDFObject, long: String, short: String): PDFObject {
+    private fun geta(t: ObjectScope, dict: PDFObject, long: String, short: String): PDFObject {
         val v = t.add(dict.get(long))
         return if (v.isNull) t.add(dict.get(short)) else v
     }
 
-    private fun intOf(t: Scope, o: PDFObject): Int {
+    private fun intOf(t: ObjectScope, o: PDFObject): Int {
         val v = if (o.isIndirect) t.add(o.resolve()) else o
         return if (v.isInteger) v.asInteger() else if (v.isNumber) v.asFloat().toInt() else 0
     }
@@ -695,7 +697,7 @@ internal object RenderImageGate {
      * Canonical filter names (`Filter|F`) as MuPDF reads them: empty list if absent; an unknown
      * name is kept as-is; null when the entry is neither a name nor an array of names.
      */
-    private fun filterNames(t: Scope, dict: PDFObject): List<String>? {
+    private fun filterNames(t: ObjectScope, dict: PDFObject): List<String>? {
         val raw = geta(t, dict, "Filter", "F")
         if (raw.isNull) return emptyList()
         val f = if (raw.isIndirect) t.add(raw.resolve()) else raw
@@ -733,7 +735,7 @@ internal object RenderImageGate {
     /**
      * RF-1: a dictionary key that name narrowing can match exactly: 1..[MAX_KEY_CHARS] characters,
      * each printable ASCII (0x21-0x7E), no `#`. For such a key, a content token denotes it in
-     * MuPDF's lexer (`pdf-lex.c` `lex_name`) iff [matchNames] decodes it to the same bytes. Any
+     * MuPDF's lexer (`pdf-lex.c` `lex_name`) iff [forEachName] decodes it to the same bytes. Any
      * other key (control or non-ASCII bytes, which `asName` returns UTF-8 decoded; a literal `#`,
      * e.g. MuPDF's undecoded `#00`; names MuPDF truncates at 4,095 bytes) disables narrowing.
      */
@@ -741,23 +743,12 @@ internal object RenderImageGate {
         k.length in 1..MAX_KEY_CHARS && k.all { it in '!'..'~' && it != '#' }
 
     /**
-     * Adds to [out] every key of [keys] (all [plainKey]s) that occurs as a name token in content
-     * bytes [data], tokenised as MuPDF does: a name runs from `/` to NUL, TAB, LF, FF, CR, space,
-     * a delimiter `()<>[]{}/%` or the end; `#hh` is one byte except `#00`, and a `#` not followed
-     * by two hex digits (or by `00`) is kept literally. Tokens that cannot equal a plain key are
-     * dropped as soon as that is clear; every `/` in the data starts a token, so names in strings
-     * or comments are included too (a superset). [onMiB] runs after each MiB scanned.
-     */
-    internal fun matchNames(data: ByteArray, keys: Set<String>, out: MutableSet<String>, onMiB: () -> Unit = {}) {
-        forEachName(data, onMiB) { name ->
-            if (name in keys) out.add(name)
-            true
-        }
-    }
-
-    /**
-     * Passes to [onName] every name token of [data] that could equal a [plainKey], tokenised as in
-     * [matchNames]; stops when [onName] returns false. [onMiB] runs after each MiB scanned.
+     * Passes to [onName] every name token of [data] that could equal a [plainKey], tokenised as
+     * MuPDF does: a name runs from `/` to NUL, TAB, LF, FF, CR, space, a delimiter `()<>[]{}/%` or
+     * the end; `#hh` is one byte except `#00`, and a `#` not followed by two hex digits (or by
+     * `00`) is kept literally. Tokens that cannot equal a plain key are dropped as soon as that is
+     * clear; every `/` in the data starts a token, so names in strings or comments are included too
+     * (a superset). Stops when [onName] returns false. [onMiB] runs after each MiB scanned.
      */
     internal fun forEachName(data: ByteArray, onMiB: () -> Unit = {}, onName: (String) -> Boolean) {
         val buf = ByteArray(MAX_KEY_CHARS)
@@ -795,15 +786,7 @@ internal object RenderImageGate {
         }
     }
 
-    private fun hex(b: Byte?): Int {
-        val c = (b ?: return -1).toInt() and 0xFF
-        return when (c) {
-            in '0'.code..'9'.code -> c - '0'.code
-            in 'a'.code..'f'.code -> c - 'a'.code + 10
-            in 'A'.code..'F'.code -> c - 'A'.code + 10
-            else -> -1
-        }
-    }
+    private fun hex(b: Byte?): Int = if (b == null) -1 else hexDigit(b.toInt() and 0xFF)
 
     private val WHITE = setOf(0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20)
     private val DELIMITERS = "()<>[]{}/%".map { it.code }.toSet()
@@ -970,16 +953,6 @@ internal object RenderImageGate {
         }
     }
 
-    /** `filter-basic.c` `iswhite`. */
-    private fun asciiWhite(c: Int): Boolean = c == 0x0A || c == 0x0D || c == 0x09 || c == 0x20 || c == 0x00 || c == 0x0C || c == 0x08 || c == 0x7F
-
-    private fun hexDigit(c: Int): Int = when (c) {
-        in '0'.code..'9'.code -> c - '0'.code
-        in 'a'.code..'f'.code -> c - 'a'.code + 10
-        in 'A'.code..'F'.code -> c - 'A'.code + 10
-        else -> -1
-    }
-
     /**
      * K7-1: the roles an object is visited in ([Walk.firstVisit]), each tracked separately:
      * - [IMAGE]: an image's own checks ([Walk.checkImage]), whether it is drawn or a mask;
@@ -995,13 +968,4 @@ internal object RenderImageGate {
 
     private val APPEARANCE_KEYS = listOf("N", "R", "D")
     private val MASK_KEYS = listOf("SMask", "Mask")
-
-    private class Scope : AutoCloseable {
-        private val items = ArrayList<PDFObject>()
-        fun add(o: PDFObject): PDFObject { items.add(o); return o }
-        override fun close() {
-            for (i in items.indices.reversed()) items[i].let { if (it !== PDFObject.Null) it.destroy() }
-            items.clear()
-        }
-    }
 }

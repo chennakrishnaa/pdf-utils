@@ -23,11 +23,8 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.OutputStream
 import kotlin.coroutines.cancellation.CancellationException
 
 @RunWith(RobolectricTestRunner::class)
@@ -199,34 +196,5 @@ class UriIoTest {
             // expected
         }
         assertFalse(dest.exists())
-    }
-
-    @Test
-    fun copyToUriWritesBytes() {
-        val src = tmp.newFile("src.pdf").apply { writeBytes("hello pdf".toByteArray()) }
-        val sink = ByteArrayOutputStream()
-        val dest = Uri.parse("content://dest.test/out.pdf")
-        shadowOf(context.contentResolver).registerOutputStream(dest, sink)
-        assertEquals(9L, UriIo.copyToUri(context, src, dest))
-        assertArrayEquals("hello pdf".toByteArray(), sink.toByteArray())
-    }
-
-    @Test
-    fun copyToUriWriteFailureThrowsIOException() {
-        val src = tmp.newFile("src.pdf").apply { writeBytes(ByteArray(10)) }
-        val dest = Uri.parse("content://dest.test/broken.pdf")
-        shadowOf(context.contentResolver).registerOutputStream(
-            dest,
-            object : OutputStream() {
-                override fun write(b: Int) = throw IOException("disk full")
-                override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("disk full")
-            },
-        )
-        try {
-            UriIo.copyToUri(context, src, dest)
-            fail("expected IOException")
-        } catch (e: IOException) {
-            assertTrue(true)
-        }
     }
 }

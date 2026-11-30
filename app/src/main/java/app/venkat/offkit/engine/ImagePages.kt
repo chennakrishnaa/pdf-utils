@@ -53,7 +53,7 @@ internal object ImagePages {
 
     /**
      * Checks [file] structurally, then opens it. MuPDF decodes lazily and silently accepts a cut-off
-     * file, so completeness is checked here, in one streaming pass ([jpegScan] / [pngEnd]):
+     * file, so completeness is checked here, in one streaming pass ([jpegScan] / [pngScan]):
      * - JPEG (`FF D8 FF`): marker segments are walked from the start up to the end-of-image marker.
      * - PNG: chunks are walked from the signature up to `IEND`.
      * - Anything else is rejected as unsupported before any MuPDF call (SR-4); the app's
@@ -411,13 +411,8 @@ internal object ImagePages {
     private val ADOBE = "Adobe".toByteArray(Charsets.ISO_8859_1)
 
     /**
-     * Offset just past the CRC of the PNG `IEND` chunk of [file], or null if the file ends before
-     * it or a chunk runs past the end of the file. Chunks are skipped by seeking; CRCs are not checked.
-     */
-    internal fun pngEnd(file: File): Long? = pngScan(file)?.end
-
-    /**
-     * Result of [pngScan]: [end] as for [pngEnd]; [width]/[height] from the IHDR chunk as unsigned
+     * Result of [pngScan]: [end] is the offset just past the CRC of the PNG `IEND` chunk (CRCs are
+     * not checked); [width]/[height] from the IHDR chunk as unsigned
      * values and its [bitDepth] / [colorType] bytes, all -1 when the first chunk is not a 13-byte
      * IHDR (such a file is rejected); [transparency] if the file has a `tRNS` chunk (which makes
      * MuPDF decode an alpha channel).
@@ -431,7 +426,10 @@ internal object ImagePages {
         val transparency: Boolean,
     )
 
-    /** The walk of [pngEnd], also reading the declared size from the first chunk (IHDR). */
+    /**
+     * Walks the chunks of [file] by seeking, reading the declared size from the first chunk (IHDR);
+     * null if the file ends before `IEND` or a chunk runs past the end of the file.
+     */
     internal fun pngScan(file: File): PngLayout? {
         RandomAccessFile(file, "r").use { raf ->
             val fileLen = raf.length()

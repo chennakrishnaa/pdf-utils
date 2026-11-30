@@ -9,7 +9,6 @@ import app.venkat.offkit.engine.PdfInputException
 import app.venkat.offkit.engine.PdfInputs
 import app.venkat.offkit.engine.PdfPageText
 import app.venkat.offkit.engine.ScanMemo
-import app.venkat.offkit.engine.isOutOfMemoryFailure
 import com.artifex.mupdf.fitz.Cookie
 import com.artifex.mupdf.fitz.DisplayList
 import com.artifex.mupdf.fitz.DisplayListDevice
@@ -77,9 +76,9 @@ class PageTextOp(private val maxUnits: Int = PageTextFormat.MAX_UNITS) {
                 PdfInputs.checkGraph { RenderImageGate.checkPage(doc, index) { job.isCancelled() } }
                 if (memo != null) ScanMemo.rememberPage(memo, index)
             }
-            val page = loading { doc.loadPage(index) }
+            val page = loadingPage { doc.loadPage(index) }
             try {
-                val b = loading { page.bounds }
+                val b = loadingPage { page.bounds }
                 val w = b.x1 - b.x0
                 val h = b.y1 - b.y0
                 if (!w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) return PdfPageText.Err(PdfError.Corrupt)
@@ -87,7 +86,7 @@ class PageTextOp(private val maxUnits: Int = PageTextFormat.MAX_UNITS) {
                 try {
                     val cookie = Cookie()
                     try {
-                        val watcher = CancelWatcher(job, cookie)
+                        val watcher = CancelWatcher(job, cookie, "offkit-text-cancel")
                         watcher.start()
                         try {
                             val dev = DisplayListDevice(list)
@@ -128,13 +127,6 @@ class PageTextOp(private val maxUnits: Int = PageTextFormat.MAX_UNITS) {
     }
 
     private fun invalid(reason: String) = PdfPageText.Err(PdfError.Io(IllegalArgumentException(reason)))
-
-    private inline fun <T> loading(block: () -> T): T = try {
-        block()
-    } catch (e: RuntimeException) {
-        if (e is PdfInputException || isOutOfMemoryFailure(e)) throw e
-        throw PdfInputException(PdfError.Corrupt, e)
-    }
 
     /** Collects chars into flat arrays; never throws from a callback (JNI). */
     private class Collector(private val max: Int, private val w: Float, private val h: Float) : StructuredTextWalker {
@@ -192,47 +184,5 @@ class PageTextOp(private val maxUnits: Int = PageTextFormat.MAX_UNITS) {
                 sb.toString(), boxes.copyOf(sb.length * 4), starts.toIntArray(), blocks.toIntArray(), truncated,
             )
         }
-    }
-
-    /** As in [RenderPageOp]: polls [job] while `Page.run` runs and aborts [cookie] on cancel. */
-    private class CancelWatcher(private val job: JobControl, private val cookie: Cookie) {
-        @Volatile private var stop = false
-        @Volatile var aborted = false
-            private set
-        private val thread = Thread({
-            try {
-                while (!stop) {
-                    if (job.isCancelled()) {
-                        cookie.abort()
-                        aborted = true
-                        return@Thread
-                    }
-                    Thread.sleep(WATCH_MS)
-                }
-            } catch (ignored: InterruptedException) {
-                // Asked to stop.
-            }
-        }, "offkit-text-cancel").apply { isDaemon = true }
-
-        fun start() = thread.start()
-
-        fun stopAndJoin() {
-            stop = true
-            thread.interrupt()
-            var interrupted = false
-            while (true) {
-                try {
-                    thread.join()
-                    break
-                } catch (e: InterruptedException) {
-                    interrupted = true
-                }
-            }
-            if (interrupted) Thread.currentThread().interrupt()
-        }
-    }
-
-    private companion object {
-        const val WATCH_MS = 50L
     }
 }
