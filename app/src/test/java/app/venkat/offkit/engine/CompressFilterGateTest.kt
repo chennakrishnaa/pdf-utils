@@ -2,16 +2,14 @@ package app.venkat.offkit.engine
 
 import app.venkat.offkit.engine.ops.ImageFilters
 import app.venkat.offkit.engine.ops.ImageFilters.Chain
-import org.junit.AfterClass
+import org.junit.ClassRule
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.file.Files
 import java.util.Random
 import java.util.zip.Deflater
 
@@ -188,24 +186,15 @@ class CompressFilterGateTest {
         if (f.isName) listOf(f.asName()) else (0 until f.size()).map { f.get(it).asName() }
     }
 
-    private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
+    private fun write(name: String, bytes: ByteArray) = scratch.write(name, bytes)
 
-    private fun out(name: String) = File(dir, name).also { it.delete() }
+    private fun out(name: String) = scratch.out(name)
 
     companion object {
-        private lateinit var dir: File
-
-        @JvmStatic
-        @BeforeClass
-        fun setUp() {
-            dir = Files.createTempDirectory("compress-gate").toFile()
-        }
-
-        @JvmStatic
-        @AfterClass
-        fun tearDown() {
-            dir.deleteRecursively()
-        }
+        @ClassRule
+        @JvmField
+        val scratch = ClassScratch("compress-gate")
+        private val dir: File get() = scratch.dir
 
         fun deflate(b: ByteArray): ByteArray {
             val d = Deflater(9)
