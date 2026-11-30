@@ -230,3 +230,15 @@ s = Solver()
 s.add(sz >= 0, sz <= (1 << 30))
 s.add(Or(mul_ovf(L_(2), sz), add_ovf(L_(2) * sz, L_(64 << 20))))
 report("I1-23 ObjStmScan budget no overflow (size <= 1 GiB)", s)
+
+# ---------------------------------------------------------------------------------------------
+# I1-22b  The UI-side output watch (remote/RemoteEngine.kt:363
+#     val cap = DecryptCopyOp.maxOutputBytes(pdf.length(), limits.decryptOutputMarginBytes)
+#   ) is computed BEFORE the engine's 1 GiB input check (engine/PdfInputs.kt:179), so A-INPUT does
+#   not hold on that path. The arithmetic is still safe under the weaker, physical bound that a
+#   file is shorter than 2^62 bytes (4 EiB; ext4 and f2fs cap a file at 16 TiB), with the default
+#   margin (EngineLimits.decryptOutputMarginBytes = DecryptCopyOp.OUTPUT_MARGIN_BYTES = 160 MiB).
+s = Solver()
+s.add(ib < (1 << 62) - (160 << 20))
+s.add(Or(mul_ovf(L_(2), ci), add_ovf(L_(2) * ci, L_(160 << 20))))
+report("I1-22b maxOutputBytes no overflow for any file under 2^62 - 160 MiB bytes", s)

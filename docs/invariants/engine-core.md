@@ -28,10 +28,25 @@ abstracted to Reals with a stated error allowance, noted in the entry.
   TESTED (I1-24); `PaddlePipeline.recognize` checks only `gray.size >= width * height`
   (ocr/paddle/PaddlePipeline.kt:47). Load-bearing for I1-12, I1-14 (the script shows I1-14 fails
   without it) and I1-13.
-- **A-INPUT**: the PDF lengths passed to `DecryptCopyOp.maxOutputBytes` (ops/DecryptCopyOp.kt:93,
-  remote/RemoteEngine.kt:363) and scanned by `ObjStmScan` (ObjStmScan.kt:424) are <= 1 GiB
-  (`ImageLimits.MAX_INPUT_PDF_BYTES`, the input cap of `PdfInputs`). Not checked at the point of
-  use. Load-bearing for I1-22 (the script shows overflow without it) and I1-23.
+- **A-INPUT**: the PDF lengths used by `DecryptCopyOp.maxOutputBytes` and the `ObjStmScan`
+  budget are <= 1 GiB (`ImageLimits.MAX_INPUT_PDF_BYTES`). Where the cap is enforced, path by path:
+  - `ObjStmScan.check` (the budget's `size`, ObjStmScan.kt:424/456) is called only from
+    `PdfInputs.openImpl` (engine/PdfInputs.kt:185), right after the cap at :179
+    (`file.length() > MAX_INPUT_PDF_BYTES` -> OutOfMemory). Every engine open goes through
+    `openImpl` (`open`, `openForReader`, :153/:171). The other entry, `lexToken` (:110-111), is a
+    test hook with no caller in app/src/main. **Holds** (I1-23).
+  - Engine side `DecryptCopyOp.kt:93`: the document was opened by `PdfInputs.openForReader`
+    (DecryptCopyOp.kt:75), so the cap was checked on the same file. **Holds** (I1-22).
+  - UI side `RemoteEngine.kt:363` (`outputWatch`, called at :339 before the request is sent):
+    **does not pass through the cap**; the engine checks it only later. As a "every path passes
+    the cap" claim this is a counterexample. It is harmless for the arithmetic: `I1-22b` proves
+    no overflow for any length < 2^62 - 160 MiB, and no Android file system allows such a file
+    (ext4: 16 TiB). An over-cap file is then refused by the engine (OutOfMemory) before any
+    output is written. Severity: none.
+  - Both checks read `length()` again later (ObjStmScan via `ch.size()`, DecryptCopyOp via
+    `pdf.length()`): a file that grows between the check and the use would escape the cap. The
+    inputs are app-private copies in `cache/jobs` that only the app writes, so this is not
+    reachable from a file's content.
 - **A-CLAMP**: every `TextBox` that reaches `BoxSampler.sample` has its corners in
   `[0, pageW] x [0, pageH]`: true for the only producer, `DbPostProcessor.boxes`
   (ocr/paddle/DbPostProcessor.kt:159-160, `coerceIn`; the corners are finite because
@@ -271,19 +286,43 @@ of MIN_ANCHOR_LENGTH..MAX_ANCHOR_UNITS units, at most MAX_ANCHORS (ocr/PaddleCon
 2: the outer loop is entered only with size > budget (else it has returned), so the inner loop
 drops at least one entry per outer iteration, and `dropped` is bounded by `order.size`.
 
-**I1-26 — `ImagePages.readKept`: after sorting, edit spans are disjoint and within [0, end], so
-`k = span.start - pos >= 0` (ImagePages.kt:154).** OPEN. The spans come from one forward pass of
-`jpegScan` (each segment is either metadata or a rewrite, never both), which suggests
-disjointness, but I did not write the argument or a test.
+**I1-26 — `ImagePages.readKept`: the edit spans (metadata spans and rewrite spans, merged and sorted
+at ImagePages.kt:106-107) are disjoint and within [2, end], so `k = span.start - pos >= 0`
+(ImagePages.kt:154) and the final `end - pos >= 0`.** PROVED (argument + test).
+*Proof.* `jpegScan` (ImagePages.kt:307-375) reads forward only. A span is recorded only for the
+segment being read, as `[markerStart, r.pos + payload)`, where markerStart is the position of
+that segment's first `FF`, and at most one span per segment (`if` / `else if`); the segment is
+then skipped to exactly that span end (`r.skip(payload)`, or the scan returns null). So the next
+markerStart is >= the previous span's end: spans are produced in strictly increasing,
+non-overlapping order, the first at >= 2 (after SOI), and `end` = r.pos after the EOI marker,
+which is past every span. Sorting the union of two sub-sequences of one ascending disjoint
+sequence keeps it ascending and disjoint. ∎ Test: `ScannerInvariantsTest.i1_26` (20,000 random
+JPEGs with JFIF/Exif/ICC/Adobe/Photoshop/COM/APPn/DQT/DHT segments, fill bytes, garbage between
+segments, stuffed entropy data; over 10,000 of them with edits).
 
-**I1-27 — ObjStmScan's ASCII decoder writes at most 4 bytes per loop iteration, so
-`o <= out.size - 4` (ObjStmScan.kt:347) keeps every write in range.** OPEN. By inspection every
-branch writes at most 4 bytes (`z`: 4, group end: 4, `~`: <= 3, hex: 1), but this has no
-randomized test of the real code here.
+**I1-27 — ObjStmScan's ASCII decoder (`ObjStmScan.AsciiDecoder.decode`, ObjStmScan.kt:344-407)
+writes at most 4 bytes per loop iteration, so the loop guard `o <= out.size - 4` (:347) keeps
+every write inside `out`.** PROVED (exhaustive + argument).
+*Argument.* One iteration consumes one input byte c and, by branch: a85 digit: 4 bytes when it
+completes a group (count == 4), else 0; `z` at count 0: 4; `~`: 1, 2 or 3 bytes for count 2, 3,
+4, else 0; other: 0 (white space, or `ended`). Hex: a second digit 1 byte, `>` with an odd digit
+pending 1 byte, else 0. The count of bytes depends only on (mode, count, c), never on `word`, and
+count is in 0..4 (a85) or 0..1 (hex) because each branch that increments it resets it at the
+bound. With o <= out.size - 4 at the start of the iteration, at most 4 writes end at
+o + 4 <= out.size. ∎ Exhaustive test (`ScannerInvariantsTest.i1_27_asciiDecoderWritesAtMostFourPerStep`)
+over all (mode, reachable count, byte 0..255), with and without white space in the prefix, into
+a 4-byte buffer: no out-of-range write, `produced` <= 4. Plus 20,000 random streams with random
+chunking and buffer room.
 
-**I1-28 — `RenderLimits.check` / `scaledWidth`: `left.toLong() + width` and
-`ceil(pt * scale).toLong()` cannot wrap for checked requests.** OPEN (not reached; low risk: all
-operands are Int or Float widened to Long/Double).
+**I1-28 — `RenderLimits.check`: `left.toLong() + width` and `ceil(pt * scale).toLong()` cannot
+wrap; the comparison is right for every request and page.** PROVED (argument + test).
+`left`, `top`, `width`, `height` are Ints, so the Long sums are < 2^32 (no wrap). `scaled`
+(PdfPageRenderer.kt:213) multiplies two Floats as doubles (exact) and takes `ceil`; for finite
+positive pt and scale in (0, 16] the product is <= 5.5e39, and Kotlin's `Double.toLong()`
+saturates at Long.MAX_VALUE instead of wrapping, so a huge page compares as larger than any
+request: the check never refuses wrongly nor accepts past a real edge. The pixel product is a
+Long product of two Ints (< 2^62). Test: `ScannerInvariantsTest.i1_28` at the Int and Float
+extremes (Float.MAX_VALUE and Float.MIN_VALUE pages, Int.MAX_VALUE offsets).
 
 ## Left out
 
