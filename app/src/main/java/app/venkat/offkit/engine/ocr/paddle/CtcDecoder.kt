@@ -59,33 +59,53 @@ internal object CtcDecoder {
         var prev = 0
         for (t in 0 until steps) {
             val o = offset + t * classes
-            topK(data, o, classes, topC, t * k, tp)
+            // One pass: the top K and the argmax (first maximum) of the step.
+            val r = topK(data, o, classes, topC, t * k, tp)
+            val best = r and ARGMAX_MASK
+            val bestP = data[o + best]
+            // The step's own top K (read before quantisation empties slots) gives the
+            // alternatives when it holds enough of them and no value is NaN; else they are scanned.
+            val alts = if (best != 0 && best != prev && best < labels.size) {
+                (if (r and NAN_SEEN == 0) alternativesFromTop(topC, t * k, tp, classes, best, labels) else null)
+                    ?: alternatives(data, o, classes, best, labels)
+            } else null
             for (j in 0 until k) {
                 val q = if (topC[t * k + j] < 0) -1 else CtcEvidence.quantise(tp[j].toDouble())
                 if (q < 0) topC[t * k + j] = -1 else topQ[t * k + j] = q.toByte()
             }
-            var best = 0
-            var bestP = data[o]
-            for (c in 1 until classes) if (data[o + c] > bestP) { bestP = data[o + c]; best = c }
-            if (best != 0 && best != prev && best < labels.size) {
+            if (alts != null) {
                 val s = labels[best]
                 sb.append(s)
                 // A multi-code-unit entry (none in the English list) still counts as one character.
                 if (n == probs.size) probs = probs.copyOf(n * 2)
                 probs[n++] = bestP
-                chars.add(OcrChar(s, bestP, alternatives(data, o, classes, best, labels), t))
+                chars.add(OcrChar(s, bestP, alts, t))
             }
             prev = best
         }
         return Decoded(sb.toString(), probs.copyOf(n), chars, steps, topC, topQ, labels)
     }
 
-    /** The `p.size` most probable classes of the step at [o] into [cls] from [at] (-1 for none), probabilities into [p]. */
-    private fun topK(data: FloatArray, o: Int, classes: Int, cls: ShortArray, at: Int, p: FloatArray) {
+    private const val ARGMAX_MASK = 0x7FFFFFFF
+    private const val NAN_SEEN = 1 shl 31
+
+    /**
+     * The `p.size` most probable classes of the step at [o] into [cls] from [at] (-1 for none),
+     * probabilities into [p]. Returns the step's argmax over all [classes] (first maximum:
+     * `data[o + c] > best` from class 0), or-ed with [NAN_SEEN] when a value the top K looked at
+     * is NaN.
+     */
+    private fun topK(data: FloatArray, o: Int, classes: Int, cls: ShortArray, at: Int, p: FloatArray): Int {
         val k = p.size
         var filled = 0
-        for (c in 0 until minOf(classes, Short.MAX_VALUE.toInt())) {
+        var best = 0
+        var bestP = data[o]
+        var nan = false
+        val cap = minOf(classes, Short.MAX_VALUE.toInt())
+        for (c in 0 until cap) {
             val v = data[o + c]
+            if (v > bestP) { bestP = v; best = c }
+            if (v != v) nan = true
             if (filled == k && !(v > p[k - 1])) continue
             var j = if (filled < k) filled++ else k - 1
             while (j > 0 && v > p[j - 1]) {
@@ -94,6 +114,28 @@ internal object CtcDecoder {
             cls[at + j] = c.toShort(); p[j] = v
         }
         for (j in filled until k) cls[at + j] = -1
+        for (c in cap until classes) if (data[o + c] > bestP) { bestP = data[o + c]; best = c }
+        return if (nan) best or NAN_SEEN else best
+    }
+
+    /**
+     * [alternatives] read off the step's top K (classes at [at] in [cls], values in [p], before
+     * quantisation), or null when it cannot be: fewer than [ALTERNATIVES] eligible entries in it,
+     * or labels past the top K's class cap. With no NaN both rank by value, ties to the lower
+     * index (I1-18), so the first eligible entries of the top K are the alternatives.
+     */
+    private fun alternativesFromTop(cls: ShortArray, at: Int, p: FloatArray, classes: Int, best: Int, labels: List<String>): List<OcrAlternative>? {
+        val last = minOf(classes, labels.size)
+        if (last > Short.MAX_VALUE.toInt()) return null
+        var out: ArrayList<OcrAlternative>? = null
+        for (j in p.indices) {
+            val c = cls[at + j].toInt()
+            if (c <= 0 || c == best || c >= last) continue
+            if (out == null) out = ArrayList(ALTERNATIVES)
+            out.add(OcrAlternative(labels[c], p[j]))
+            if (out.size == ALTERNATIVES) return out
+        }
+        return null
     }
 
     /**

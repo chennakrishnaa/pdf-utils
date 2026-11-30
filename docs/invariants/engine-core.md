@@ -166,24 +166,24 @@ det model's input shape, `PilResize` division by outSize). Under A-SIDE.
 
 **I1-14 — `BoxSampler.reg`'s box-average sum (`Int`, 255 f^2) does not wrap.** PROVED (SMT)
 under A-SIDE and A-CLAMP: f <= bh / 72, bh <= page diagonal, f <= the shorter side. Relied on:
-ocr/paddle/BoxSampler.kt:53. Established: :46 and DbPostProcessor.kt:159-160. Without A-SIDE (only
+ocr/paddle/BoxSampler.kt:59. Established: :46 and DbPostProcessor.kt:159-160. Without A-SIDE (only
 `width * height <= Int.MAX`) Z3 finds a counterexample (page 208925 x 2903, f = 2902), so the
 side cap is load-bearing. The OCR render never produces such a page (A-SIDE).
 
 **I1-15 — every `gray[]` read in `BoxSampler.sample` is inside the page.** PROVED (SMT) under
-A-CLAMP. Relied on: BoxSampler.kt:50, :53, :69. Established: :41-46 (coerceIn, min with pw,
-max(1, ..), f <= region side) and the clamp of x/y at :57-66 (NaN gives index 0).
+A-CLAMP. Relied on: BoxSampler.kt:54, :59, :115-122. Established: :41-46 (coerceIn, min with pw,
+max(1, ..), f <= region side) and the clamp of x/y at :64-65, :76-85, :95, :103, :107, :111 (NaN gives index 0).
 
 **I1-16 — `BoxSampler.width` is in 1..3200 for any quad (NaN, infinities); a batch input is
 bounded (6 x 3 x 48 x 3200 floats).** PROVED (argument): `min(MAX_WIDTH, max(1, v))` with
 `NaN.toInt() = 0` and `±Inf.toInt()` saturating; the batch width is the max of these (or 320).
 Backed by `RandomizedInvariantsTest.i1_16`. Relied on: PaddlePipeline.kt:107 (`chw`, the
-`FloatArray` of a batch) and BoxSampler.kt:59-73 (writes `48 x stride`).
+`FloatArray` of a batch) and BoxSampler.kt:98-127 (writes `48 x stride`).
 
 **I1-17 — `CtcDecoder.evidence`: a label's slot byte is in 1..254, never `EMPTY` (255); so its own
 encoding is always accepted by `CtcEvidence.of` (it returns null only for the documented
 reasons).** PROVED (argument): a label index i is appended only while the table has < 254
-entries (CtcDecoder.kt:122), so i <= 253 and v = i + 1 <= 254 = table length bound, and
+entries (CtcDecoder.kt:164), so i <= 253 and v = i + 1 <= 254 = table length bound, and
 `v.toByte() and 0xFF == v`. The blank is 0, the empty slot 255. `CtcEvidence.of` (:100) accepts
 v <= labels.length or v == EMPTY. Backed by `RandomizedInvariantsTest.i1_17_*` (random blocks,
 and a 400-label span giving null, a 250-label span non-null).
@@ -194,7 +194,7 @@ top-`filled` values of classes < c, with ties in index order (a later class is i
 past entries it strictly exceeds, `v > p[j-1]`, so an equal earlier class stays first; a full
 list is entered only when `v > p[k-1]`, so an equal later class never displaces). Backed by
 `RandomizedInvariantsTest.i1_17_18` against a full sort with frequent ties. Relied on: the
-evidence the corrector scores (CtcDecoder.kt:84-98, :105).
+evidence the corrector scores (CtcDecoder.kt:98-119, `evidence` :147).
 
 **I1-29 — `BoxSampler.sample` is total over every `TextBox` the type admits.**
 **COUNTEREXAMPLE**, unreachable. A corner at +Infinity (or >= 2^31) makes
