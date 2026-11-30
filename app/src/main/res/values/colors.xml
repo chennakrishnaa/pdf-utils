@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Offkit · Option B "Paper light". Material 3 colour roles (light). -->
 <resources>
-    <color name="offkit_primary">#C2372B</color>
     <color name="offkit_background">#F7F4EF</color>
 
     <!-- extra roles used by the design -->
