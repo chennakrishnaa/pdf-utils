@@ -60,7 +60,7 @@ class GateFunctionsPropertyTest {
         data class In(val keys: Set<String>, val data: ByteArray, val odd: String) {
             override fun toString() = "In(keys=$keys, odd=${odd.take(40).map { it.code }}, data=${Prop.hexDump(data)})"
         }
-        Prop.forAll("matchNames finds every lexed key", 800, { r ->
+        Prop.forAll("forEachName finds every lexed key", 800, { r ->
             val keys = List(1 + r.nextInt(6)) { String(CharArray(1 + if (r.chance(0.1)) r.nextInt(127) else r.nextInt(6)) { ('!'.code + r.nextInt(94)).toChar() }).replace('#', 'H') }.toSet()
             val out = ByteArrayOutputStream()
             repeat(1 + r.nextInt(8)) {
@@ -84,7 +84,7 @@ class GateFunctionsPropertyTest {
             assertTrue("keys are plain", x.keys.all(RenderImageGate::plainKey))
             assertFalse("odd key accepted as plain", RenderImageGate.plainKey(x.odd))
             val got = HashSet<String>()
-            RenderImageGate.matchNames(x.data, x.keys, got)
+            RenderImageGate.forEachName(x.data) { name -> if (name in x.keys) got.add(name); true }
             val want = mupdfNames(x.data).filter { it in x.keys }.toSet()
             assertTrue("missed ${want - got}", got.containsAll(want))
         }
