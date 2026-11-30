@@ -557,18 +557,6 @@ class ObjStmAsciiTest {
         }
     }
 
-    private fun basicPage(pdf: HostilePdf) {
-        pdf.add(1, "<</Type/Catalog/Pages 2 0 R>>")
-        pdf.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
-        pdf.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>")
-        pdf.stream(4, "", "BT ET".latin1())
-    }
-
-    private fun assertTooLarge(what: String = "", block: () -> Unit) {
-        val e = runCatching(block).exceptionOrNull()
-        assertTrue("$what: expected OutOfMemory, got $e", e is PdfInputException && e.error == PdfError.OutOfMemory)
-    }
-
     private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
     private fun out(name: String) = File(dir, name).also { it.delete() }
 

@@ -2,8 +2,6 @@ package app.venkat.offkit.engine
 
 import app.venkat.offkit.engine.ops.ImageFilters
 import app.venkat.offkit.engine.ops.ImageFilters.Chain
-import com.artifex.mupdf.fitz.Document
-import com.artifex.mupdf.fitz.PDFDocument
 import org.junit.AfterClass
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -182,37 +180,12 @@ class CompressFilterGateTest {
         }
     }
 
-    private inline fun <T> fast(what: String, block: () -> T): T {
-        val t0 = System.nanoTime()
-        val r = block()
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("$what took $ms ms", ms < 2000)
-        return r
-    }
-
     /** The raw (undecoded) stream of the only image XObject in [file]. */
     private fun imageRawStream(file: File): ByteArray = withImage(file) { obj -> obj.readRawStream() }
 
     private fun imageFilters(file: File): List<String> = withImage(file) { obj ->
         val f = obj.get("Filter")
         if (f.isName) listOf(f.asName()) else (0 until f.size()).map { f.get(it).asName() }
-    }
-
-    private fun <T> withImage(file: File, block: (com.artifex.mupdf.fitz.PDFObject) -> T): T {
-        val doc = Document.openDocument(file.absolutePath) as PDFDocument
-        try {
-            for (num in 1 until doc.countObjects()) {
-                val obj = doc.newIndirect(num, 0)
-                try {
-                    if (obj.isStream && obj.get("Subtype").let { it.isName && it.asName() == "Image" }) return block(obj)
-                } finally {
-                    obj.destroy()
-                }
-            }
-            error("no image in ${file.name}")
-        } finally {
-            doc.destroy()
-        }
     }
 
     private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
