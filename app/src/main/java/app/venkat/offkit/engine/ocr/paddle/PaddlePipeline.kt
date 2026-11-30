@@ -91,7 +91,17 @@ class PaddlePipeline(
         )
     }
 
-    /** One [Decoded] per box (same order), or null when cancelled. */
+    /**
+     * One [Decoded] per box (same order), or null when cancelled.
+     *
+     * The batching (width order, [REC_BATCH] per call, each batch padded to its widest crop and
+     * at least [REC_MIN_WIDTH]) decides the width every crop is recognised at, and that width
+     * changes the model's output, not only in the last bits: measured in perf/RESULTS-X4.md, a
+     * different batch plan flips the text of borderline lines and dropping the minimum width
+     * changes the text of about 30% of narrow crops. Which crops share a batch at a fixed width
+     * does not matter (scores agree to 1e-4). So a faster plan is a change of results, to be
+     * checked against the accuracy fixtures, not a free optimisation.
+     */
     internal fun recognizeBoxes(
         gray: ByteArray, width: Int, height: Int, boxes: List<TextBox>, cancelled: () -> Boolean,
     ): List<Decoded>? {

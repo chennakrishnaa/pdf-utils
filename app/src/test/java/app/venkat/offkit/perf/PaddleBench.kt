@@ -112,6 +112,30 @@ class PaddleBench {
         }
     }
 
+    /**
+     * Recognition inference cost as a function of batch size x width (random input; the model's
+     * cost does not depend on the values), and the padding the current batching feeds per page:
+     * the measurements behind perf/RESULTS-X4.md.
+     */
+    @Test
+    fun recognitionCostByBatchShape() {
+        val rec = PaddleData.models.rec
+        val rnd = java.util.Random(1)
+        for (n in listOf(1, 6, 12)) for (w in listOf(160, 320, 880, 1600)) {
+            val input = FloatArray(n * 3 * BoxSampler.HEIGHT * w) { rnd.nextFloat() * 2 - 1 }
+            val shape = intArrayOf(n, 3, BoxSampler.HEIGHT, w)
+            Bench.run("paddle.rec-inference(ORT,native) by shape", "n=$n w=$w (${n * w} columns)") { rec.run(input, shape) }
+        }
+        for (r in PaddleData.recorded) {
+            val p = r.page
+            val boxes = PaddlePipeline(r.replayDet(), r.replayRec(), PaddleData.dictionary).detect(p.px, p.w, p.h) { false }!!
+            val widths = boxes.map(BoxSampler::width).sorted()
+            val real = widths.sumOf { it.toLong() }
+            val fed = widths.chunked(PaddlePipeline.REC_BATCH).sumOf { b -> max(PaddlePipeline.REC_MIN_WIDTH, b.max()).toLong() * b.size }
+            Bench.note("paddle ${p.name}: ${boxes.size} crops, widths ${widths.first()}..${widths.last()}, real columns $real, fed $fed (padding %.1f%%)".format(100.0 * (fed - real) / fed))
+        }
+    }
+
     /** A dense synthetic layout: 3 columns x 110 rows x 4 boxes = 1,320 boxes (a newspaper page). */
     @Test
     fun readingOrderDenseLayout() {
