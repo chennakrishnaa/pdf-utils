@@ -163,6 +163,44 @@ class RenderImageGatePropertyTest {
     }
 
     /**
+     * RF-6 (the fixed part): an ICC profile named by a `/ColorSpace` resource is vetted however the
+     * resource is spelled: direct or indirect array, Indexed base, an indirect `/ColorSpace`
+     * dictionary, among benign entries, in the page's or a drawn form's resources, used by the
+     * content or not. An 8 MiB profile is refused; the same shapes with a 3 KB profile pass.
+     */
+    @Test
+    fun iccProfilesOfColourSpaceResourcesAreVetted() {
+        val bombData = deflate(ByteArray(8 shl 20))
+        val benignData = deflate(ByteArray(3000) { (it % 251).toByte() })
+        data class Cs(val shape: String, val before: Int, val after: Int, val inForm: Boolean, val use: String, val n: Int)
+        fun build(c: Cs, bomb: Boolean): ByteArray {
+            val pdf = HostilePdf()
+            val entry = when (c.shape) {
+                "direct" -> "[/ICCBased 11 0 R]"
+                "indirect" -> { pdf.add(12, "[/ICCBased 11 0 R]"); "12 0 R" }
+                else -> "[/Indexed[/ICCBased 11 0 R]0<000000>]"
+            }
+            val dict = "<<" + (0 until c.before).joinToString("") { "/A$it/DeviceRGB" } + "/CS0 $entry" + (0 until c.after).joinToString("") { "/Z$it/DeviceGray" } + ">>"
+            val cs = if (c.shape == "dictRef") { pdf.add(13, dict.replace("/CS0 $entry", "/CS0[/ICCBased 11 0 R]")); "13 0 R" } else dict
+            val content = when (c.use) { "fill" -> "/CS0 cs 1 0 0 sc 0 0 10 10 re f"; "stroke" -> "/CS0 CS 1 0 0 SC 0 0 m 9 9 l S"; else -> "0 0 10 10 re f" }
+            pdf.add(1, "<</Type/Catalog/Pages 2 0 R>>")
+            pdf.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
+            val pageRes = if (c.inForm) "<</XObject<</F 20 0 R>>>>" else "<</ColorSpace $cs>>"
+            pdf.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources $pageRes/Contents 4 0 R>>")
+            pdf.stream(4, "", (if (c.inForm) "/F Do" else content).latin1())
+            if (c.inForm) pdf.stream(20, "/Subtype/Form/BBox[0 0 200 200]/Resources<</ColorSpace $cs>>", content.latin1())
+            pdf.stream(11, "/N ${c.n}/Filter/FlateDecode", if (bomb) bombData else benignData, flate = false)
+            return pdf.bytes()
+        }
+        Prop.forAll("ICC profiles of colour-space resources are vetted", 150, { r ->
+            Cs(r.pick("direct", "indirect", "indexed", "dictRef"), r.nextInt(4), r.nextInt(4), r.chance(0.4), r.pick("fill", "stroke", "none"), r.pick(listOf(1, 3)))
+        }, { c -> sequenceOf(c.copy(before = 0), c.copy(after = 0), c.copy(inForm = false)).filter { it != c } }) { c ->
+            assertTrue("8 MiB ICC profile in $c was not refused", refused(build(c, bomb = true)))
+            assertTrue("3 KB ICC profile in $c was refused", !refused(build(c, bomb = false)))
+        }
+    }
+
+    /**
      * W3: the nesting budget is a threshold. For random chain depths around [RenderImageGate.MAX_NESTING],
      * a chain of benign forms passes when it is well under the limit and is refused when well over it,
      * and refusal is monotone in depth (a deeper chain is never accepted when a shallower one is refused).
