@@ -103,7 +103,7 @@ def model_a(filter_on=True, per_call_queue=True):
 # remote/EngineServer.kt
 #   :90   private val cancelledId = AtomicLong(Long.MIN_VALUE)
 #   :140-142  override fun cancel(requestId: Long) { cancelledId.set(requestId) }
-#   :167  override fun isCancelled(): Boolean = clientGone || cancelledId.get() == id
+#   :164  override fun isCancelled(): Boolean = clientGone || cancelledId.get() == id
 #   :64   worker = Executors.newSingleThreadExecutor   (requests run one at a time, in order)
 #   IEngineService.aidl: `oneway void run(..)`, `oneway void cancel(..)`: oneway calls on one binder
 #   object are delivered in the order sent, so run/cancel reach the service FIFO.

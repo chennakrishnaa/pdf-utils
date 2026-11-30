@@ -14,12 +14,19 @@ abstracted to Reals with a stated error allowance, noted in the entry.
 | Status | Count | Entries |
 |---|---|---|
 | PROVED (SMT) | 12 | 01, 03, 04, 05, 06, 07, 09, 12, 14, 15, 22, 23 |
-| PROVED (exhaustive) | 3 | 02, 13, 20 |
-| PROVED (argument) | 4 | 11, 16, 17, 18 |
+| PROVED (exhaustive) | 7 | 02, 13, 20, 27 (real code over the whole domain); 33, 34, 35 (explicit-state model explored exhaustively, tied to the real code by tests) |
+| PROVED (argument) | 12 | 11, 16, 17, 18, 19, 24, 25, 26, 28, 30, 31, 32 (each with a test of the real code) |
 | COUNTEREXAMPLE | 4 | 08, 10, 21, 29 |
-| TESTED ONLY | 1 | 24 |
-| OPEN | 5 | 19, 25, 26, 27, 28 |
-| **Total** | **29** | |
+| TESTED ONLY | 0 | |
+| OPEN | 0 | |
+| **Total** | **35** | |
+
+Also a path-level counterexample to the assumption A-INPUT: the UI-side output watch
+(remote/RemoteEngine.kt:363) does not pass through the 1 GiB cap. It is harmless; see A-INPUT
+below.
+
+To run everything: `proofs/README.md` (Z3 scripts and the Python models) and
+`./gradlew testDebugUnitTest --tests 'app.venkat.offkit.invariants.engine.*'`.
 
 ## Assumptions the proofs rest on
 
@@ -52,6 +59,10 @@ abstracted to Reals with a stated error allowance, noted in the entry.
   (ocr/paddle/DbPostProcessor.kt:159-160, `coerceIn`; the corners are finite because
   `rx, ry > 0` and the moments are finite). `TextBox` is `internal`, so nothing else in the app
   builds one. I1-29 shows the sampler is unsafe without it.
+- **A-KILL** (I1-34): `connector.kill(pid)` (Process.killProcess, same UID) really ends the
+  engine process, so a call that gave up never shares a process with the next call. The model
+  shows that without it a cancelled request can stop seeing its cancel (the next call's cancel
+  overwrites `cancelledId`) and run on.
 - **A-FP** (I1-12, I1-14): IEEE double rounding in a few sums and divisions is covered by a
   stated relative allowance (1e-9 and 1e-12) far above the real error bound.
 
@@ -324,11 +335,54 @@ request: the check never refuses wrongly nor accepts past a real edge. The pixel
 Long product of two Ints (< 2^62). Test: `ScannerInvariantsTest.i1_28` at the Int and Float
 extremes (Float.MAX_VALUE and Float.MIN_VALUE pages, Int.MAX_VALUE offsets).
 
+### Engine process ordering (RemoteEngine / EngineServer)
+
+Model: `proofs/engine-core/remote_ordering.py` (plain Python, explicit states, breadth-first over
+every interleaving). Each model also runs a broken variant of the mechanism, which must and does
+give a counterexample; this shows the mechanism is load-bearing and the checker can find
+violations. Tie to the real code: `RemoteOrderingTest` (Robolectric, real RemoteEngine and
+EngineServer).
+
+**I1-33 — a call accepts only the result of its own request, and request ids strictly increase
+for the life of a RemoteEngine (across rebinds and kills).** PROVED (exhaustive model, 3 calls,
+2946 states). Relied on: the caller of every `call()` decodes the bundle as the reply to its
+request. Established: `nextId` is a RemoteEngine field incremented under `lock`
+(remote/RemoteEngine.kt:168, :464), each attempt has its own queue and callback object
+(:465-478), and the callback keeps an event only `if (requestId == id)`. The adversary in the
+model delivers late results to old callbacks and invokes any callback with any issued id.
+Variants: a session-wide queue with the filter, or a per-call queue without it, each fails under
+that adversary (with the real server, which always answers on the request's own callback with
+its own id, EngineServer.kt `handle`, either alone would do: the two are a double defence).
+Test: `i1_33_eachCallGetsItsOwnResult_idsIncrease` (a service that sends a stale id on the new
+callback and late results on every old callback before the right one; ids increase across
+`release()`).
+
+**I1-34 — on the server a request observes cancellation only through a cancel of its own id, and
+while it runs a cancel it received is never overwritten.** PROVED (exhaustive model, 126 states)
+under A-KILL. Relied on: ops return `Cancelled` and stop at the first `isCancelled()`
+(EngineServer.kt `isCancelled() = clientGone || cancelledId.get() == id`). Established: run and
+cancel are `oneway` on one binder (IEngineService.aidl), so they arrive in the order sent. One
+worker thread runs requests in order (EngineServer.kt:64). The client cancels only its current
+request (RemoteEngine.kt:596-603) and then either receives the result or kills the process.
+Variant "kill fails": request 0 is cancelled, the next call sends run(1), cancel(1) to the same
+process, and request 0 runs on with `cancelledId = 1`. Test: `i1_34_onlyOwnCancelStopsARequest`
+(cancels of ids 4, 6 and Long.MIN_VALUE + 1 during request 5 do not stop it; cancel(7) stops 7).
+
+**I1-35 — a death of the engine during a call is never missed: the call either sees `lost` when
+it starts (and retries on a new binding) or finds `Event.Lost` in its own queue.** PROVED
+(exhaustive model of the four @Volatile accesses under sequential consistency, JLS 17.4.4).
+Relied on: the wait loop ends on Lost instead of running to its time limit. Established: the
+attempt publishes its queue BEFORE reading `lost` (RemoteEngine.kt:465-470); `markLost` writes
+`lost` BEFORE reading `events` (:143-146). Variant (read `lost` first): the death is missed (trace
+in the script output). Test: `i1_35_deathAroundCallStartIsNeverMissed` (150 calls, each racing a
+death 0-2 ms after the bind; every call ends EngineCrashed/EngineUnavailable in < 5 s against a
+60 s limit).
+
 ## Left out
 
-Not inventoried: `core/` beyond what the engine uses (`RecentFiles`, `DisplayNames`, `UriIo`,
-`JobViewModel`, `PdfJobs`, `TextExport`/`DocxWriter`), `PdfReader`, `ReadingOrder`, the
-`ObjStmScan` tokenizer state machine, `ObjectGraph` budgets, `EngineServer`/`RemoteEngine`
-concurrency (request ids, watchdog ordering), `ColorSpaceGate`, `CompressOp`'s resample sizes
-and `ImagePages` page geometry (Float layout). Concurrency ordering and the wire budget for the
-anchor and mark arrays are the most important of these to look at next.
+Assigned to another worker: the rest of `core/` (`RecentFiles`, `DisplayNames`, `UriIo`,
+`JobViewModel`, `PdfJobs`, `TextExport`/`DocxWriter`, `PdfReader`). Not inventoried here: the
+`ObjStmScan` tokenizer state machine, `ObjectGraph` budgets, `ColorSpaceGate`, `ReadingOrder`,
+`CompressOp` resample sizes, `ImagePages` page geometry (Float layout), and the wait loop's time
+accounting in RemoteEngine (freeze discounts, `FROZEN_DEATH_GAP_MS` classification), which
+would need a timed model.
