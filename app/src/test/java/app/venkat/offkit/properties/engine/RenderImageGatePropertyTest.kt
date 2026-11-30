@@ -163,6 +163,32 @@ class RenderImageGatePropertyTest {
     }
 
     /**
+     * W3: the nesting budget is a threshold. For random chain depths around [RenderImageGate.MAX_NESTING],
+     * a chain of benign forms passes when it is well under the limit and is refused when well over it,
+     * and refusal is monotone in depth (a deeper chain is never accepted when a shallower one is refused).
+     */
+    @Test
+    fun nestingRefusalIsAMonotoneThreshold() {
+        fun chain(d: Int): ByteArray {
+            val pdf = HostilePdf()
+            pdf.add(1, "<</Type/Catalog/Pages 2 0 R>>")
+            pdf.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
+            pdf.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject<</F 10 0 R>>>>/Contents 4 0 R>>")
+            pdf.stream(4, "", "/F Do".latin1())
+            for (i in 0 until d) pdf.stream(10 + i, "/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</F ${11 + i} 0 R>>>>", (if (i + 1 < d) "/F Do" else "").latin1())
+            return pdf.bytes()
+        }
+        val limit = RenderImageGate.MAX_NESTING
+        val memo = HashMap<Int, Boolean>()
+        fun ref(d: Int) = memo.getOrPut(d) { refused(chain(d)) }
+        Prop.forAll("nesting threshold", 40, { r -> limit - 20 + r.nextInt(40) }, { d -> sequenceOf(d - 1).filter { it > 0 } }) { d ->
+            if (d < limit - 8) assertTrue("depth $d refused", !ref(d))
+            if (d > limit + 8) assertTrue("depth $d accepted", ref(d))
+            if (ref(d)) assertTrue("depth ${d + 1} accepted after $d refused", ref(d + 1))
+        }
+    }
+
+    /**
      * K7-1: an object reached first in other roles (an image's /SMask, an ICC profile, an /Annots
      * entry, an ExtGState soft-mask group) and then drawn by `Do` is checked in its drawn role. T is
      * either an oversized image or a form that draws one; the decoys come first in every order.
