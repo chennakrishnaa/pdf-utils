@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import app.venkat.offkit.FakePdfEngine
 import app.venkat.offkit.PdfUtilApp
+import app.venkat.offkit.core.CoreTestSupport
 import app.venkat.offkit.core.JobInput
 import app.venkat.offkit.core.JobViewModel
 import app.venkat.offkit.core.PdfJobs
@@ -62,6 +63,7 @@ class JobStatePropTest {
     @Before
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
+        CoreTestSupport.clearFileProviderCache()
         fake = FakePdfEngine()
         (app as PdfUtilApp).engine = fake
         RecentFilesStore.resetForTesting()
@@ -139,7 +141,14 @@ class JobStatePropTest {
                     }
                     vm.save(dest)
                 }
-                Op.SHARE -> vm.share()
+                Op.SHARE -> {
+                    vm.share()
+                    // Let the share copy finish (or fail) so later events meet a prepared share.
+                    val deadline = System.currentTimeMillis() + 2_000
+                    while (vm.shareRequest.value == null && vm.saveError.value == null &&
+                        (vm.jobState.value as? JobUiState.Done)?.saving == false && System.currentTimeMillis() < deadline
+                    ) { idle(); Thread.sleep(2) }
+                }
                 Op.SHARE_HANDLED -> vm.onShareHandled()
                 Op.RESET -> vm.reset()
                 Op.INVALIDATE -> vm.invalidate()

@@ -60,7 +60,12 @@ class NamesAndPathsPropTest {
     fun shareFileNamesAreOneBoundedSegmentInsideTheirFolder() {
         // RD-2: at most 200 UTF-8 bytes on a code-point boundary, a .pdf, one path segment.
         val dir = tmp.newFolder("shared", "abc").canonicalFile
-        Prop.forAll("shareFileName", cases = 1_500, gen = { it.nastyString(if (it.chance(0.3)) 400 else 60) },
+        val wide = intArrayOf(0x4E2D, 0xAC00, 0x1F600, 0xE9, 'a'.code, 0x0301, ' '.code, '.'.code)
+        Prop.forAll("shareFileName", cases = 1_500, gen = { r ->
+            // Half the inputs are long runs of 2-, 3- and 4-byte characters (RD-2's CJK names).
+            if (r.nextBoolean()) r.nastyString(if (r.chance(0.3)) 400 else 60)
+            else buildString { repeat(r.nextInt(150)) { appendCodePoint(wide[r.nextInt(wide.size)]) } }
+        },
             shrink = Prop::shrinkString, show = { s -> s.codePoints().toArray().joinToString(" ") { "%04X".format(it) } }) { raw ->
             val name = PdfJobs.shareFileName(raw)
             val bytes = name.toByteArray(Charsets.UTF_8)
@@ -76,18 +81,20 @@ class NamesAndPathsPropTest {
         }
     }
 
-    /** Independent oracle: real path of the longest existing prefix, then lexical rest. */
-    private fun resolve(p: Path): Path {
-        var existing = p
-        val rest = ArrayList<Path>()
-        while (!Files.exists(existing)) {
-            rest.add(0, existing.fileName ?: return p.normalize())
-            existing = existing.parent ?: return p.normalize()
+    /**
+     * Where the kernel would open [p]: an existing path's real path; a missing leaf in an existing
+     * folder is that folder's real path plus the name; otherwise it cannot be opened (null).
+     */
+    private fun osTarget(p: Path): Path? = try {
+        val name = p.fileName?.toString()
+        when {
+            Files.exists(p) -> p.toRealPath()
+            name == null || name == "." || name == ".." -> null
+            p.parent != null && Files.isDirectory(p.parent) -> p.parent.toRealPath().resolve(name)
+            else -> null
         }
-        var r = existing.toRealPath()
-        for (seg in rest) r = r.resolve(seg)
-        r = r.normalize()
-        return if (r == p) r else if (Files.exists(r, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(r)) resolve(r) else r
+    } catch (e: Exception) {
+        null
     }
 
     @Test
@@ -107,13 +114,17 @@ class NamesAndPathsPropTest {
             (listOf(prefix) + List(r.nextInt(6)) { r.pick(segs) }).joinToString("/")
         }, shrink = { p -> p.split('/').let { s -> (s.size - 1 downTo 1).asSequence().map { s.take(it).joinToString("/") } } }) { p ->
             val path = File(p).toPath()
-            val inside = path.isAbsolute && resolve(path.toAbsolutePath()).let { it.startsWith(rootReal) && it != rootReal }
+            val target = if (path.isAbsolute) osTarget(path) else null
+            val inside = target != null && target.startsWith(rootReal) && target != rootReal
             val accepted = try {
                 EngineServer.checkPaths(root, listOf(p)); true
             } catch (e: SecurityException) {
                 false
             }
-            assertEquals("path $p (resolves to ${resolve(path.toAbsolutePath())})", inside, accepted)
+            // Sound: never accepts a path the kernel would open outside the root. Complete: every
+            // openable path inside the root is accepted (unopenable ones may go either way).
+            if (accepted) assertTrue("accepted $p, opens at $target", target == null || inside)
+            if (target != null) assertEquals("path $p (opens at $target)", inside, accepted)
         }
     }
 
