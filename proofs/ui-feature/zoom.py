@@ -67,7 +67,7 @@ v, thr = coerce_in_f(raw, zero, mo)
 s.add(Or(fpIsNaN(mo), thr, fpIsNaN(v), fpLT(v, zero), fpGT(v, mo)))
 check("I2-02c clampOffsetX: no throw, result in [0, maxOffsetX], not NaN (and may be +inf only if w*(s-1) is)", s)
 s = Solver(); s.add(finite(w), fpGEQ(w, zero), pos_scale(ns), fpLEQ(ns, FPVal(5.0, F32)), fpIsInf(maxOff(ns)))
-check("I2-02d maxOffsetX finite for finite viewport and scale <= 5 ... (witness search)", s, expect="sat")
+check("I2-02d witness: maxOffsetX is +inf for a finite but huge viewport", s, expect="sat")
 # step 4: scrollDelta = from.y/scale - to.y/newScale not NaN
 s = Solver(); s.add(finite(fy), finite(ty), pos_scale(sc), pos_scale(ns))
 s.add(fpIsNaN(fpSub(RNE(), fpDiv(RNE(), fy, sc), fpDiv(RNE(), ty, ns))))
