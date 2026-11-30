@@ -46,30 +46,83 @@ internal object BoxSampler {
         val f = max(1, min((bh / HEIGHT / 1.5).toInt(), min(regW, regH)))
         val rw = regW / f; val rh = regH / f
         val inv = 1.0f / (f * f)
+        // Box averages (f >= 2) are cached per region cell: each output reads 4 cells and
+        // neighbouring outputs share them. Same value as recomputing (`s * inv`). The cache is
+        // used only when it has no more cells than the samples read.
+        val cache = if (f > 1 && rw.toLong() * rh <= 4L * HEIGHT * nw) FloatArray(rw * rh).also { it.fill(-1f) } else null
         fun reg(xi: Int, yi: Int): Float {
             if (f == 1) return (gray[(ry0 + yi) * pw + rx0 + xi].toInt() and 0xFF).toFloat()
+            val ci = yi * rw + xi
+            if (cache != null) { val c = cache[ci]; if (c >= 0f) return c }
             var s = 0
             val bx0 = rx0 + xi * f; val by0 = ry0 + yi * f
             for (yy in by0 until by0 + f) { val r = yy * pw; for (xx in bx0 until bx0 + f) s += gray[r + xx].toInt() and 0xFF }
-            return s * inv
+            val a = s * inv
+            if (cache != null) cache[ci] = a
+            return a
         }
         val ux = bx - ax; val uy = by - ay; val vx = dx - ax; val vy = dy - ay
         val maxX = rw - 1.001; val maxY = rh - 1.001
+        // Per column: `ax + gu * ux` and `ay + gu * uy` (the first two terms of the sums below,
+        // which associate left to right, so the values are the same as computed in the loop).
+        val colX = DoubleArray(nw); val colY = DoubleArray(nw)
+        for (i in 0 until nw) {
+            val gu = (i + 0.5) / nw
+            colX[i] = ax + gu * ux; colY[i] = ay + gu * uy
+        }
+        val fd = f.toDouble()
+        // Region coordinate of a sample, clamped (NaN gives 0). `v / 1.0 == v` exactly (NaN
+        // included), so f == 1 skips the division.
+        fun regX(i: Int, gvx: Double): Double {
+            val x = if (f == 1) (colX[i] + gvx) - rx0 - 0.5 else ((colX[i] + gvx) - rx0) / fd - 0.5
+            val c = if (x > maxX) maxX else x
+            return if (c < 0) 0.0 else c
+        }
+        fun regY(i: Int, gvy: Double): Double {
+            val y = if (f == 1) (colY[i] + gvy) - ry0 - 0.5 else ((colY[i] + gvy) - ry0) / fd - 0.5
+            val c = if (y > maxY) maxY else y
+            return if (c < 0) 0.0 else c
+        }
+        // An axis-aligned box (the usual case): when vx is +-0, gv * vx is the same signed zero in
+        // every row, so a column's x (and xi, fx, xj) is the same in every row; when uy is +-0,
+        // likewise a row's y is the same in every column. Those are computed once.
+        val colFixed = vx == 0.0; val rowFixed = uy == 0.0
+        val cxi = IntArray(if (colFixed) nw else 0); val cfx = FloatArray(cxi.size); val cxj = IntArray(cxi.size)
+        if (colFixed) {
+            val gvx = 0.5 / HEIGHT * vx
+            for (i in 0 until nw) {
+                val x = regX(i, gvx); val xi = x.toInt()
+                cxi[i] = xi; cfx[i] = (x - xi).toFloat(); cxj[i] = min(xi + 1, rw - 1)
+            }
+        }
         for (j in 0 until HEIGHT) {
             val gv = (j + 0.5) / HEIGHT
+            val gvx = gv * vx; val gvy = gv * vy
             val o = offset + j * stride
+            var ryi = 0; var rfy = 0f; var ryj = 0
+            if (rowFixed) { val y = regY(0, gvy); ryi = y.toInt(); rfy = (y - ryi).toFloat(); ryj = min(ryi + 1, rh - 1) }
             for (i in 0 until nw) {
-                val gu = (i + 0.5) / nw
-                var x = ((ax + gu * ux + gv * vx) - rx0) / f - 0.5
-                var y = ((ay + gu * uy + gv * vy) - ry0) / f - 0.5
-                x = if (x > maxX) maxX else x; if (x < 0) x = 0.0
-                y = if (y > maxY) maxY else y; if (y < 0) y = 0.0
-                val xi = x.toInt(); val yi = y.toInt()
-                val fx = (x - xi).toFloat(); val fy = (y - yi).toFloat()
-                val xj = min(xi + 1, rw - 1); val yj = min(yi + 1, rh - 1)
-                val v = reg(xi, yi) * (1 - fx) * (1 - fy) + reg(xj, yi) * fx * (1 - fy) +
-                    reg(xi, yj) * (1 - fx) * fy + reg(xj, yj) * fx * fy
-                dst[o + i] = (v / 255f - 0.5f) / 0.5f
+                val xi: Int; val fx: Float; val xj: Int
+                if (colFixed) { xi = cxi[i]; fx = cfx[i]; xj = cxj[i] } else {
+                    val x = regX(i, gvx); xi = x.toInt(); fx = (x - xi).toFloat(); xj = min(xi + 1, rw - 1)
+                }
+                val yi: Int; val fy: Float; val yj: Int
+                if (rowFixed) { yi = ryi; fy = rfy; yj = ryj } else {
+                    val y = regY(i, gvy); yi = y.toInt(); fy = (y - yi).toFloat(); yj = min(yi + 1, rh - 1)
+                }
+                val v: Float
+                if (f == 1) {
+                    val r0 = (ry0 + yi) * pw + rx0; val r1 = (ry0 + yj) * pw + rx0
+                    v = (gray[r0 + xi].toInt() and 0xFF).toFloat() * (1 - fx) * (1 - fy) +
+                        (gray[r0 + xj].toInt() and 0xFF).toFloat() * fx * (1 - fy) +
+                        (gray[r1 + xi].toInt() and 0xFF).toFloat() * (1 - fx) * fy +
+                        (gray[r1 + xj].toInt() and 0xFF).toFloat() * fx * fy
+                } else {
+                    v = reg(xi, yi) * (1 - fx) * (1 - fy) + reg(xj, yi) * fx * (1 - fy) +
+                        reg(xi, yj) * (1 - fx) * fy + reg(xj, yj) * fx * fy
+                }
+                // Dividing by 0.5f is exactly multiplying by 2f (a power of two).
+                dst[o + i] = (v / 255f - 0.5f) * 2f
             }
         }
     }
