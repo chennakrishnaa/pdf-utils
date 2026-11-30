@@ -180,10 +180,17 @@ matter if another caller ever built `TextBox`es.
 ### OCR file, wire and process limits
 
 **I1-19 — the reply's evidence pool never exceeds `2 * OcrLimits.MAX_MARKS` entries (the
-decoder drops the whole pool above that, EngineWire.kt:691).** OPEN. Requires the engine side to
-cap marks per text at MAX_MARKS before `encodeOcr`; I did not trace where `marks`/`fullMarks`
-are capped in `PaddleConfidenceFilter`/`OcrPageOp`. If false: evidence silently lost (no
-safety impact).
+decoder drops the whole pool above that, EngineWire.kt:691).** PROVED (argument + test).
+*Proof.* The only `PdfOcrText.Ok` the engine builds is at ops/OcrPageOp.kt:112 (grep of
+app/src/main: the other construction is the decoder, EngineWire.kt:765). Its `marks` and
+`fullMarks` are the third components of `OcrLimits.cleanMarked` (OcrPageOp.kt:108-109), which
+stops adding at `out.size >= MAX_MARKS` (PdfPageRenderer.kt:420). The pool built by
+`ocrBundle`/`encodeMarks` (EngineWire.kt:650-680) gets at most one new entry per mark
+(`pool.getOrPut`), over the two lists, so it has at most 2 x MAX_MARKS = 4000 entries, which is
+exactly what `decodePool` accepts. ∎ Tests (`WireBudgetTest.i1_19_*`, Robolectric Parcel):
+cleanMarked caps 5000 marks to 2000; a reply with 2000 + 2000 distinct entries decodes with every
+mark's evidence; one more entry (possible only by building `Ok` by hand) loses the whole pool, so
+the cap is load-bearing.
 
 **I1-20 — the OCR output file is at most `OcrLimits.MAX_FILE_BYTES`.** PROVED (exhaustive) +
 argument: `ExhaustiveInvariantsTest.i1_20` runs the real UTF-8 encoder over all 0x110000 code
@@ -235,8 +242,34 @@ so pw ph < 11,952,076 + 30,401.01 < 12,000,000. (6) pw, ph >= 1 because x, y > 0
 returns at the latest at its 3rd iteration (k = 2); the 64-iteration exit is unreachable. ∎
 
 **I1-25 — `EngineWire.fitOcr`'s final fallback (EngineWire.kt:614, returned without measuring)
-is within `MAX_REPLY_BYTES`.** OPEN. True by inspection, since it holds 3 ints and a short
-string, but no test here measures it with a Parcel (needs Robolectric).
+is within `MAX_REPLY_BYTES`.** PROVED (argument + test). `ocrBundle(r, [], {}, false, false)`
+puts exactly the keys `kind` (the constant "ocrOk"), `units`, `fullUnits`, `truncated` (three
+Ints): its parcel size does not depend on `r`. `WireBudgetTest.i1_25_fallbackIsSmall` measures
+it with a real Parcel (<= 1024 bytes, key set exactly those four).
+
+**I1-30 — every `encodeOcr` of an `Ok` reply is at most `MAX_REPLY_BYTES` when written to a
+Parcel.** PROVED (argument + test). *Proof by the return paths of `fitOcr`
+(EngineWire.kt:581-615):* `whole` is returned only if measured <= budget; in step 1 `bare` was
+measured <= budget before the branch that can return it, and each prefix bundle is returned only
+if measured <= budget; in step 2 a bundle is returned only if measured <= budget; step 3 is
+measured; the only unmeasured return is the step-4 fallback, I1-25. ∎ Tests
+(`WireBudgetTest.i1_30_*`): the worst case the engine can produce (2000 + 2000 marks each with a
+distinct 512-step evidence entry, 3000 anchors of 64 units: about 20 MB of advisory data) and 60
+random replies, all measured <= 256 KiB.
+
+**I1-31 — what the encoder keeps is decoded as sent: units, fullUnits and truncated always; the
+marks of each text either all (positions and kinds) or none, the full text's dropped before the
+filtered text's; the anchors as a prefix; each surviving evidence entry equal.** PROVED (argument
++ test). The engine's marks satisfy every decoder condition (EngineWire.kt:722-748): cleanMarked
+keeps them in order, non-overlapping, non-empty and within the cleaned text (PdfPageRenderer.kt:
+418-426), the engine never sets `original` (only the UI makes CORRECTED marks), and its kinds are
+known names. Its anchors satisfy `decodeAnchors`: `anchorWords` keeps only letters-only words
+of MIN_ANCHOR_LENGTH..MAX_ANCHOR_UNITS units, at most MAX_ANCHORS (ocr/PaddleConfidenceFilter.kt:
+84-100). Tested by `checkReply` in the I1-30 tests.
+
+**I1-32 — `fitOcr` terminates.** PROVED (argument). Step 1: `n = n * 3 / 4` < n for n >= 1. Step
+2: the outer loop is entered only with size > budget (else it has returned), so the inner loop
+drops at least one entry per outer iteration, and `dropped` is bounded by `order.size`.
 
 **I1-26 — `ImagePages.readKept`: after sorting, edit spans are disjoint and within [0, end], so
 `k = span.start - pos >= 0` (ImagePages.kt:154).** OPEN. The spans come from one forward pass of
