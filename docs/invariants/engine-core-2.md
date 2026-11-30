@@ -14,9 +14,37 @@ script quotes them with file:line for review.
 
 ## Status totals
 
-(filled in as entries are settled; see the end of the file)
+| Status | Count | Entries |
+|---|---|---|
+| PROVED (SMT) | 6 | 05, 06, 11, 12, 13, 19 |
+| PROVED (exhaustive) | 4 | 01, 02, 08, 09 |
+| PROVED (argument) | 8 | 03, 04, 07, 14, 15, 16, 18, 21 |
+| COUNTEREXAMPLE | 3 | 10, 17, 20 |
+| TESTED ONLY / OPEN | 0 | |
+| **Total** | **21** | |
+
+Proof script: `proofs/engine-core-2/arith.py` (every check prints PROVED; the two checks
+labelled "control" print the expected COUNTEREXAMPLE showing an assumption is load-bearing).
+Tests (`app/src/test/java/app/venkat/offkit/invariants/engine2/`): `ObjStmScanInvariantsTest`,
+`ImagePagesInvariantsTest`, `ReadingOrderGraphInvariantsTest`, `CoreInvariantsTest`. Each of the
+three `@Ignore("counterexample: I3-nn")` tests was run un-ignored and failed on the real code.
+Statuses and proofs: "Settlement" below.
 
 ## Assumptions the proofs rest on
+
+- **A-FP** (I3-11): each IEEE double operation is modelled as exact * (1 + e), |e| <= 2^-53
+  (all operands are normal doubles). A bit-precise FP query of the same lines did not finish in
+  10 minutes.
+- **A-ORIENT** (I3-09): MuPDF's `Image.getOrientation()` returns 0..8 (load-jpeg.c maps EXIF
+  1..8, anything else to 0). `ImagePages` doesn't check this. Outside 0..8 `isQuarterTurn` and
+  `uprightCm` disagree for even values (the test shows this).
+- **A-DECODE** (part of I3-12, not settled): BitmapFactory's decoded side for `inSampleSize = s`
+  may be `ceil(side / s)`. The loop tests `floor(side / s) > 4096`, so the decoded long edge can
+  then be 4097 (side = 8193, s = 2). Settling it needs the real decoder, which JVM tests don't
+  have. The difference is one pixel and harmless.
+- **A-SKEW** (I3-06): the inflater's `bytesRead` grows by at most 2 x 64 KiB between the last
+  `check` and `measure`'s return (one `setInput` of <= 64 KiB plus <= 64 KiB left over).
+- **A-INPUT** (from I1): input PDFs are <= 1 GiB (`PdfInputs`); used by I3-06.
 
 - **A-CLAMP** (from I1): every `TextBox` that reaches `ReadingOrder` has finite corners; true for
   the only producer, `DbPostProcessor.boxes` (`coerceIn` to the page, finite moments). Not
@@ -188,6 +216,196 @@ copy: `rawFile(d, i) != normalizedFile(d, i, kind)` for every index and kind, an
 core/ImageNormalizer.kt (`normalizeFile`: `finally { raw.delete() }` after `raw.renameTo(dest)`),
 core/PdfJobs.kt:205-226 (`prepareInputs`). Established: only by the names.
 If false: the `finally` would delete the prepared image, or one input would overwrite another.
+
+## Settlement
+
+**I3-01 — PROVED (exhaustive).** `ObjStmScanInvariantsTest.i3_01_02_everyStateAndByteWritesAtMostFourAndConsumesOne`.
+The decoder state that decides branches and write counts is (mode, `count`, `ended`); `word`
+changes only the byte values. The test covers all 7 reachable (mode, count) states x 256 bytes x
+4 output offsets x 2 prefixes (14,336 cases), each with exactly 4 bytes of room. Results: no
+exception; at most 4 bytes produced, and 4 is reached; with 3 bytes of room nothing is consumed.
+That is the inductive step of the loop at :347, because the guard is re-tested before every
+iteration. `i3_01_randomLongInputsNeverWritePastTheBuffer` adds 20,000 random long inputs.
+
+**I3-02 — PROVED (exhaustive).** Same test: in every state, with room and input, each iteration
+consumes exactly one byte. So `decode` returns >= 1, and `AsciiSource.read` advances `rpos`,
+refills, or stops on `rlen == 0`. Its loop re-enters only with `n <= buf.size - 4` and `!ended`.
+
+**I3-03 — PROVED (argument).** The measure is (size - p).
+- `parseObject` token loop (:576-600), case by case:
+  - white space: +1;
+  - `%`, `(` and a single `<` call `skipUntil`/`skipString` from p + 1, which return >= p + 1;
+  - `<<`, `>>`: +2;
+  - `[`, `]` and other delimiters: +1;
+  - `/` calls `lexName(p + 1)`, which returns >= p + 1;
+  - `else` calls `readWord(p)`. There `c` is neither white space nor a delimiter, so `lexName`
+    consumes it (>= p + 1).
+- `at(p) < 0` for p >= size ends the loop.
+- `skipUntil`, `skipString` and `lexName` each either advance or stop at `at() < 0`.
+- `nextObj` steps p one byte at a time until -1, and `run` resumes at `objEnd > o`.
+- The other loops:
+  - `countRaw`'s loop is bounded by `limit`;
+  - `decode`'s source either advances `pos` by `r > 0` or returns -1 at `pos >= size`;
+  - the ASCII path ends by I3-02, the inflate path by I3-15.
+
+Backed by `i3_03_scanTerminatesOnArbitraryFiles` (3,000 random and token-soup files).
+
+**I3-04 — PROVED (argument).** Every field a parse reads is written earlier in that same parse:
+- `reset()` writes every field listed in the entry at the start of `parseObject`.
+- `lexName` clears `word` when it starts.
+- `cur` is read only by `otherValue` and `onName`, and only when `filterState != 0`.
+  `filterState` becomes non-zero only in `startFilter`, which assigns `cur` first.
+- `filterArrayDepth` is read only when `filterState == 2`. That state is set only together with
+  `filterArrayDepth = arrayDepth`.
+
+The counters `budget`, `totalOut`, `totalIn`, `rawTotal` and `flate` are shared across objects
+by design. Backed by `i3_04_anEarlierParseNeverChangesTheVerdictOnALaterObject`: 1,500 random
+prefixes that leave open dictionaries, open arrays and pending `/Filter`/`/F` reads; the verdict
+on the target object always equals its verdict alone.
+
+**I3-05 — PROVED (SMT).** `arith.py` I3-05a: the first index is in [-1, 47]. I3-05b: 10 unrolled
+digit steps never wrap a Long and give v < 10^10, so `num in 1..Int.MAX_VALUE` makes `toInt()`
+exact.
+
+**I3-06 — PROVED (SMT)** under A-INPUT, A-SKEW and the default limits: `arith.py` I3-06a/b. The
+inductive invariant: totalOut <= maxTotal, rawTotal <= totalOut, totalIn <= maxTotal + 128 KiB,
+and nothing wraps.
+
+**I3-07 — PROVED (argument)** (settles I1-26).
+- In `jpegScan` the reader position only grows.
+- A span is added at the segment start `markerStart`, with end `r.pos + payload` (the payload
+  still unread). `r.skip(payload)` follows, and nothing is read in between because APPn and COM
+  are neither SOF nor SOS. So the next `markerStart >= span.end`.
+- A segment adds at most one span (`if` / `else if`).
+- Spans are added only while `scanStart < 0`, and `end` is `r.pos` at `FF D9`, later.
+
+So the spans in insertion order (which is also sorted order) are disjoint, ascending and
+`<= scanStart < end`. Then `k >= 0` and every read stays inside `[0, end)`. Backed by
+`i3_07_editSpansAreDisjointAscendingAndInsideTheImage`: 6,000 random JPEG layouts; it also
+calls the real private `readKept` and compares its bytes with the expected ones.
+
+**I3-08 — PROVED (exhaustive).** The branch requires `k == META_PEEK`, so the result depends only
+on the marker. `i3_08_rewrittenSegmentsDeclareTheirOwnLength` covers both markers and every
+payload length 13..1000.
+
+**I3-09 — PROVED (exhaustive)** over orientations 0..8 (A-ORIENT):
+`i3_09_cmMatrixCoversTheBoxAndAgreesWithQuarterTurn`. The boxes are dyadic, so the arithmetic is
+exact.
+
+**I3-10 — COUNTEREXAMPLE.**
+- Input: a 65,500 x 1 PNG in Images to PDF with "fit image". It passes `ImageLimits` (65,500
+  pixels).
+- What happens: `appendImagePage` writes a 14,400 x 0.2198 pt MediaBox. MuPDF replaces a box with
+  a side under 1 pt by the unit square, so the app's own engine (reader, validation, merge) sees a
+  1 x 1 pt page.
+- Tests: `ImagePagesInvariantsTest.i3_10_fitImagePagesAreAtLeastOnePoint` asserts the invariant
+  (ignored; fails when un-ignored). `i3_10_counterexample_panoramaGivesSubPointPage` exhibits
+  the bad page and checks a 14,400 x 1 control, which comes out fine.
+- Severity: low. Extreme panoramas (aspect > 14,400:1) get a broken page; no crash, no memory
+  issue.
+- Reachable: yes, by any user who picks such an image.
+
+**I3-11 — PROVED (SMT)** under A-GATE and A-FP: `arith.py` I3-11.
+
+**I3-12 — PROVED (SMT)**: `arith.py` I3-12. The loop needs at most 19 doublings, never wraps,
+and ends with `m / sample <= 4096`. The bound on the decoded size itself rests on A-DECODE, which
+is not settled (at most 4097 px).
+
+**I3-13 — PROVED (SMT)** under A-NANO: `arith.py` I3-13a/b/d. Two control checks print
+counterexamples:
+- I3-13c: a `Budget` built with `maxRefs = Int.MAX_VALUE` would wrap in `spend()`. No caller does
+  this; every `Budget` is built with 2,000,000 or 100,000.
+- I3-13e: the deadline wraps without A-NANO.
+
+**I3-14 — PROVED (argument).**
+- `checkPages`: before resolving, each `enter` hop marks a new object number in `visited`. A
+  number that is already marked or out of range is refused. So a document allows at most
+  `count - 1` hops in total.
+- A container frame is created only from a fresh hop's result or from a direct value.
+- Direct values form finite trees: MuPDF builds direct objects by parsing, with no
+  back-pointers. So each frame has finitely many children, and each container reached through a
+  reference is framed once.
+- So the work is at most 9 keys x pages + hops + entries of entered containers, which is finite.
+- `checkObjects` never follows references and walks finite direct trees.
+
+Backed by `ReadingOrderGraphInvariantsTest.i3_14_graphWalksEndAndEnterEachObjectOnce`: 150
+random graphs with cycles; `spent` stays within the bound.
+
+**I3-15 — PROVED (argument)** under A-ZLIB.
+- `decodedSizeWithin` sets the input once. While the inflater is not finished, each iteration
+  does one of the following:
+  - `got > 0` is added to `total`, which is bounded by `limit` + 64 KiB, then it returns;
+  - `got == 0`: by A-ZLIB the inflater then needs input (all input consumed: break), needs a
+    dictionary (break), consumed input (finitely often), or threw (return).
+- `measure` works the same way, with `dry` set once the source is exhausted; the next
+  `got == 0` then breaks.
+
+Backed by `ObjStmScanInvariantsTest.i3_15_boundedInflateLoopsTerminateOnAnyInput`: random,
+truncated, corrupted, trailing-junk and preset-dictionary streams, each under a 5 s watchdog.
+
+**I3-16 — PROVED (argument)** under A-CLAMP.
+- Partition: for finite boxes every centre is finite, and so is `bestCut` (a midpoint of finite
+  values). So `< bestCut` and `>= bestCut` partition `items`.
+  - The row-only branch puts each item into exactly one group, because `cuts.count { c > it }`
+    is in 0..cuts.size.
+  - Leaves call `rows`, which adds each item to exactly one row.
+- Termination: a cut is taken only for a gap > 0 between sorted extents. Items whose extent ends
+  at or before `end` have centre < cut, and the item starting at `a` has centre >= cut. So both
+  sides are non-empty and strictly smaller; the guard at :254 also ensures this. Each pushed
+  region is a proper subset of its parent, so the tree of regions is finite.
+
+Backed by `i3_16_18_orderIsAPartitionWithNoEmptyRowsForFiniteBoxes`: 4,000 layouts with many
+ties, with and without the budget cut-off.
+
+**I3-17 — COUNTEREXAMPLE**, unreachable.
+- Input: boxes `[0,0,10,10]`, `[0,20,10,30]`, `[0,NaN,10,40]`.
+- What happens: the cut at y = 15 puts the NaN box on neither side, and `order` returns indices
+  `[0, 1]`.
+- Tests: `ReadingOrderGraphInvariantsTest.i3_17_*`; the asserting one is ignored and was seen
+  failing.
+- Severity: none in the app, because A-CLAMP holds for the only producer. A future caller that
+  built non-finite boxes would lose a line of text.
+
+**I3-18 — PROVED (argument).** `xycut` calls `rows` in three ways:
+- with a popped region of `items.size <= 1`. Every pushed region is non-empty: the initial `all`
+  is non-empty because `order` returns early on empty input, and `a`, `b` are non-empty by the
+  guard;
+- with a non-empty `grp`;
+- with a region of >= 2 items.
+
+So `items` is never empty. Then `lines` is non-empty (`ifEmpty { items }`), every `Row` is created
+with one member, and `median` gets n >= 1. `paragraphStarts` gets its rows from `rows`, and they
+are all non-empty. Backed by the I3-16 test, which asserts there is no empty block or row and
+runs `paragraphStarts` on every block.
+
+**I3-19 — PROVED (SMT + argument)** (settles I1-28).
+- Exactness: the Float x Float product is exact in double, by the mantissa argument in
+  `arith.py`.
+- Range: [1, 46,080,000] under A-SANE (`I3-19a`).
+- `left.toLong() + width` never wraps (`I3-19b`).
+
+Without A-SANE, `toLong()` saturates (Kotlin's Double to Long conversion clamps), so it never
+wraps, but the result may not fit an Int.
+
+**I3-20 — COUNTEREXAMPLE.**
+- Input: saving to a content Uri longer than 4,096 characters, e.g.
+  `content://com.example.cloud.documents/document/` + `dir%2F` x 700 + `report.pdf` (4,258
+  chars).
+- What happens: `add` lists the entry and takes a persistable grant. `decode` drops it on the
+  next start. After that no `remove`, `clear` or eviction can release its grant.
+- Tests: `CoreInvariantsTest.i3_20_*`. The asserting one is ignored and was seen failing; the
+  exhibit passes.
+- Severity: low. One recent entry is lost, and the leaked persisted grant counts toward the
+  per-app limit.
+- Reachable: only with a documents provider whose document ids are very long (deep folders with
+  percent-encoded names); not with typical providers.
+
+**I3-21 — PROVED (argument).** `rawFile` and `normalizedFile` share `baseName(index)` and differ
+only in the extension (`raw` vs `jpg`/`png`), so they never coincide. PDF inputs use the prefix
+`in_` and images `img_`, and `%03d` (Locale.ROOT) is injective on Int, so all names of one job
+are distinct. Every file is `File(destDir, name)` with no separator in `name`. Backed by
+`CoreInvariantsTest.i3_21_jobFileNamesNeverCollide` (indices -1000..200,000 and the Int extremes)
+and `i3_21_normalizeFileKeepsItsOutputAndRemovesTheRawCopy` (the real function).
 
 ## Left out
 

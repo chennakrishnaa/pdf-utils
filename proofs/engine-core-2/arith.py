@@ -226,19 +226,17 @@ report("I3-13e (control, expect COUNTEREXAMPLE) the deadline wraps without A-NAN
 #   A-SANE: pt in [1, 2_880_000] (PdfReader.sanePageDims, core/PdfReader.kt:750-754).
 #   (a) the double product of two floats is exact (24 + 24 bits < 53), so ceil sees the real product;
 #   (b) the result is in [1, 46_080_000], so it fits an Int and `toLong()` is exact.
-F = Float32()
-D = Float64()
-pt, sc = FP("pt", F), FP("scale", F)
+#   (a) exactness, by argument (a bit-precise FP query did not finish in 10 minutes): a finite
+#   Float is m * 2^e with |m| < 2^24, so the product of two is m1*m2 * 2^(e1+e2) with |m1*m2| < 2^48
+#   <= 2^53 and exponent >= -298 > -1074: representable exactly as a double, so the Double
+#   multiplication does not round and ceil sees the real product.
+#   (b) range, in Z3 over the reals (the product is exact by (a)):
+pt, sc, pr = Real("pt"), Real("scale"), Real("pr")
 s = Solver()
-s.add(Not(fpIsNaN(pt)), Not(fpIsInf(pt)), Not(fpIsNaN(sc)), Not(fpIsInf(sc)))
-s.add(fpGEQ(pt, FPVal(1.0, F)), fpLEQ(pt, FPVal(2_880_000.0, F)))
-s.add(fpGT(sc, FPVal(0.0, F)), fpLEQ(sc, FPVal(16.0, F)))
-prodD = fpMul(RNE(), fpToFP(RNE(), pt, D), fpToFP(RNE(), sc, D))
-exact = fpToReal(pt) * fpToReal(sc)
-pr = fpToReal(prodD)
+s.add(pt >= 1, pt <= 2_880_000, sc > 0, sc <= 16, pr == pt * sc)
 c = -ToInt(-pr)                                       # ceil
-s.add(Or(pr != exact, c < 1, c > 46_080_000))
-report("I3-19a scaled(): exact product, ceil in [1, 46_080_000] for sane dims", s)
+s.add(Or(c < 1, c > 46_080_000))
+report("I3-19a scaled(): ceil(pt * scale) in [1, 46_080_000] for sane dims (fits an Int)", s)
 
 lf, wd = BitVec("left", I), BitVec("width", I)
 s = Solver()

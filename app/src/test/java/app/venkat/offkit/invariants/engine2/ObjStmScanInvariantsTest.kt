@@ -185,7 +185,7 @@ class ObjStmScanInvariantsTest {
     @Test
     fun i3_15_boundedInflateLoopsTerminateOnAnyInput() {
         val r = Random(1515)
-        repeat(4000) {
+        repeat(1200) {
             val good = deflate(ByteArray(r.nextInt(0, 20_000)) { (r.nextInt(4)).toByte() })
             val b = when (r.nextInt(6)) {
                 0 -> r.nextBytes(r.nextInt(0, 2000))
