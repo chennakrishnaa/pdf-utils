@@ -418,8 +418,13 @@ internal object ObjStmScan {
         /** A positional read window over the file (fixed buffer, no whole-file array). */
         private inner class Window {
             private val buf = ByteBuffer.allocate(CHUNK)
-            private var start = 0L
-            private var len = 0
+
+            /** The window's bytes: [len] bytes of the file from [start]. */
+            val bytes: ByteArray = buf.array()
+            var start = 0L
+                private set
+            var len = 0
+                private set
 
             /** Byte at [p] (0..255), or -1 outside the file. */
             fun at(p: Long): Int {
@@ -431,8 +436,11 @@ internal object ObjStmScan {
                     start = p
                     len = r
                 }
-                return buf.get((p - start).toInt()).toInt() and 0xFF
+                return bytes[(p - start).toInt()].toInt() and 0xFF
             }
+
+            /** True when the window holds the bytes [from] until [end] (exclusive). */
+            fun holds(from: Long, end: Long): Boolean = from >= start && end <= start + len
         }
 
         private val search = Window() // finds `obj` keywords
@@ -520,15 +528,27 @@ internal object ObjStmScan {
             while (true) {
                 val c = search.at(p)
                 if (c < 0) return -1
-                if (c == 'o'.code || c == '#'.code) {
-                    val e = objAt(p)
-                    if (e >= 0) {
-                        val after = search.at(e)
-                        val before = search.at(p - 1)
-                        if ((after < 0 || isWhite(after) || isDelim(after)) &&
-                            (before < 0 || isWhite(before) || isDelim(before) || before in '0'.code..'9'.code || before == '.'.code || before == '+'.code || before == '-'.code)
-                        ) { objEnd = e; return p }
+                if (c != 'o'.code && c != '#'.code) {
+                    // search.at(p) left p in the window: skip to the next `o` or `#` in its array
+                    // (the same bytes at() would give, without a call and bounds work per byte).
+                    val b = search.bytes
+                    val n = search.len
+                    var i = (p - search.start).toInt() + 1
+                    while (i < n) {
+                        val x = b[i]
+                        if (x == O || x == HASH) break
+                        i++
                     }
+                    p = search.start + i
+                    continue
+                }
+                val e = objAt(p)
+                if (e >= 0) {
+                    val after = search.at(e)
+                    val before = search.at(p - 1)
+                    if ((after < 0 || isWhite(after) || isDelim(after)) &&
+                        (before < 0 || isWhite(before) || isDelim(before) || before in '0'.code..'9'.code || before == '.'.code || before == '+'.code || before == '-'.code)
+                    ) { objEnd = e; return p }
                 }
                 p++
             }
@@ -606,11 +626,22 @@ internal object ObjStmScan {
         /** The `num gen` in front of the `obj` keyword at [o] (white space only between), or null. */
         private fun refBefore(o: Long): Ref? {
             val from = maxOf(0L, o - BACK)
-            back.clear()
-            val n = maxOf(0, ch.read(back, from))
-            val b = back.array()
-            var i = minOf(n.toLong(), o - from).toInt() - 1
-            fun c(k: Int) = if (k >= 0) b[k].toInt() and 0xFF else -1
+            val b: ByteArray
+            val base: Int // index of the byte at [from] in b
+            var i: Int
+            if (search.holds(from, o)) {
+                // The search window usually still holds these bytes: no file read per `obj`.
+                b = search.bytes
+                base = (from - search.start).toInt()
+                i = (o - from).toInt() - 1
+            } else {
+                back.clear()
+                val n = maxOf(0, ch.read(back, from))
+                b = back.array()
+                base = 0
+                i = minOf(n.toLong(), o - from).toInt() - 1
+            }
+            fun c(k: Int) = if (k >= 0) b[base + k].toInt() and 0xFF else -1
             fun digits(): Long {
                 var v = 0L
                 var count = 0
@@ -844,6 +875,8 @@ internal object ObjStmScan {
     }
 
     private const val BACK = 48
+    private const val O = 'o'.code.toByte()
+    private const val HASH = '#'.code.toByte()
     private const val ENDSTREAM = "endstream"
     private const val OBJ = "obj"
 }
