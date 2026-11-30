@@ -62,16 +62,18 @@ internal object PilResize {
         if (nw != w) {
             val c = coeffs(w, nw)
             val out = ByteArray(nw * h)
+            val bounds = c.bounds; val k = c.k; val ksize = c.ksize
             for (y in 0 until h) {
                 if (y and 63 == 0 && cancelled()) return null
                 val row = y * w
+                val orow = y * nw
                 for (xx in 0 until nw) {
-                    val xmin = c.bounds[xx * 2]
-                    val xmax = c.bounds[xx * 2 + 1]
-                    val ko = xx * c.ksize
+                    val start = row + bounds[xx * 2]
+                    val xmax = bounds[xx * 2 + 1]
+                    val ko = xx * ksize
                     var ss = 1 shl (PRECISION_BITS - 1)
-                    for (x in 0 until xmax) ss += (src[row + xmin + x].toInt() and 0xFF) * c.k[ko + x]
-                    out[y * nw + xx] = clip8(ss)
+                    for (x in 0 until xmax) ss += (src[start + x].toInt() and 0xFF) * k[ko + x]
+                    out[orow + xx] = clip8(ss)
                 }
             }
             cur = out
@@ -80,16 +82,22 @@ internal object PilResize {
         if (nh != h) {
             val c = coeffs(h, nh)
             val out = ByteArray(cw * nh)
+            // Rows outer: a whole output row accumulates in `acc`, tap by tap. Each column still
+            // adds its taps in the same order (y ascending) from the same start value.
+            val acc = IntArray(cw)
             for (yy in 0 until nh) {
                 if (yy and 63 == 0 && cancelled()) return null
                 val ymin = c.bounds[yy * 2]
                 val ymax = c.bounds[yy * 2 + 1]
                 val ko = yy * c.ksize
-                for (xx in 0 until cw) {
-                    var ss = 1 shl (PRECISION_BITS - 1)
-                    for (y in 0 until ymax) ss += (cur[(y + ymin) * cw + xx].toInt() and 0xFF) * c.k[ko + y]
-                    out[yy * cw + xx] = clip8(ss)
+                acc.fill(1 shl (PRECISION_BITS - 1))
+                for (y in 0 until ymax) {
+                    val kv = c.k[ko + y]
+                    val row = (y + ymin) * cw
+                    for (xx in 0 until cw) acc[xx] += (cur[row + xx].toInt() and 0xFF) * kv
                 }
+                val orow = yy * cw
+                for (xx in 0 until cw) out[orow + xx] = clip8(acc[xx])
             }
             cur = out
         }
