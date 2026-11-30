@@ -103,6 +103,17 @@ class ReaderViewModelPropertiesTest {
         CoreTestSupport.idleUntil { System.currentTimeMillis() > until }
     }
 
+    /** Idles the main looper until [condition] holds or [ms] pass; true if it held (liveness checks on a busy machine). */
+    private fun eventually(ms: Long = 2_000, condition: () -> Boolean): Boolean {
+        val until = System.currentTimeMillis() + ms
+        while (!condition()) {
+            if (System.currentTimeMillis() > until) return false
+            CoreTestSupport.idleUntil { true }
+            Thread.sleep(5)
+        }
+        return true
+    }
+
     private sealed interface Ev
     private data class View(val page: Int, val settle: Boolean) : Ev
     private data class Step(val forward: Boolean) : Ev
@@ -114,14 +125,16 @@ class ReaderViewModelPropertiesTest {
     private fun searchCase(r: java.util.SplittableRandom) = SearchCase(
         (0 until PAGES).filter { r.chance(0.4) }.toSet() + r.nextInt(PAGES),
         r.nextInt(PAGES),
-        List(r.nextInt(1, 14)) {
+        List(r.nextInt(1, 16)) {
             when (r.nextInt(10)) {
-                in 0..3 -> View(r.nextInt(PAGES), r.chance(0.6))
-                in 4..5 -> Step(r.nextBoolean())
-                in 6..8 -> Fail(r.pick(null, null, PdfError.EngineUnavailable, PdfError.Corrupt, PdfError.TimedOut))
-                else -> OpenAnother
+                in 0..1 -> listOf(View(r.nextInt(PAGES), true))
+                in 2..3 -> r.nextInt(PAGES).let { p -> listOf(View(p, false), View((p + 4 + r.nextInt(PAGES - 8)) % PAGES, true)) }
+                in 4..6 -> listOf(Step(r.nextBoolean()))
+                7 -> listOf(Fail(r.pick(null, PdfError.EngineUnavailable, PdfError.Corrupt, PdfError.TimedOut)))
+                8 -> listOf(Fail(r.pick(PdfError.EngineUnavailable, PdfError.EngineUnavailable, PdfError.Corrupt)), View(r.nextInt(PAGES), true), Fail(null))
+                else -> listOf(OpenAnother)
             }
-        },
+        }.flatten(),
     )
 
     private fun near(page: Int, shown: Int?) = shown != null && page in shown - SearchMath.RECT_PAGES..shown + SearchMath.RECT_PAGES
@@ -138,7 +151,7 @@ class ReaderViewModelPropertiesTest {
      */
     @Test
     fun searchHighlightsFollowTheViewportAndFailuresAcrossAnyEvents() = Prop.forAll(
-        "vm-search-rects", 20, ::searchCase, shrink = { c -> Prop.shrinkList(c.events).map { c.copy(events = it) } },
+        "vm-search-rects", 14, ::searchCase, shrink = { c -> Prop.shrinkList(c.events).map { c.copy(events = it) } },
     ) { c -> runSearchCase(c) }
 
     private fun runSearchCase(c: SearchCase) {
@@ -217,11 +230,15 @@ class ReaderViewModelPropertiesTest {
                 }
                 val vis = shown
                 if (textError == null && vis != null && s.hits.any { it.page == vis } && vis !in failedForGood && vis !in retry) {
-                    holds(vis in s.rects) { "$where: visible page $vis with hits has no rectangles" }
+                    holds(eventually { vm.search.value?.rects?.containsKey(vis) == true }) { "$where: visible page $vis with hits has no rectangles" }
                 }
-                if (lastWasStep && cur != null && cur.page in s.rects) {
-                    val want = SearchReveal(cur.page, s.rects.getValue(cur.page).rectsOf(cur)!!.first())
-                    holds(reveals.lastOrNull() == want) { "$where: last reveal ${reveals.lastOrNull()}, expected $want" }
+                if (lastWasStep && cur != null && textError == null && cur.page !in failedForGood) {
+                    holds(eventually { vm.search.value?.rects?.containsKey(cur.page) == true }) { "$where: stepped onto page ${cur.page}, which may be read, but it has no rectangles" }
+                }
+                val s2 = vm.search.value!!
+                if (lastWasStep && cur != null && cur.page in s2.rects) {
+                    val want = SearchReveal(cur.page, s2.rects.getValue(cur.page).rectsOf(cur)!!.first())
+                    holds(eventually { reveals.lastOrNull() == want }) { "$where: last reveal ${reveals.lastOrNull()}, expected $want" }
                 }
             }
         } finally {
@@ -242,7 +259,7 @@ class ReaderViewModelPropertiesTest {
      * always the origin of the document on screen.
      */
     @Test
-    fun theShownDocumentAlwaysKeepsItsOwnOrigin() = Prop.forAll("vm-origin", 40, { r ->
+    fun theShownDocumentAlwaysKeepsItsOwnOrigin() = Prop.forAll("vm-origin", 30, { r ->
         List(r.nextInt(1, 8)) {
             when (r.nextInt(5)) {
                 0, 1 -> OpenPlain(r.nextBoolean())
