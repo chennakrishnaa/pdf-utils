@@ -1,16 +1,14 @@
 package app.venkat.offkit.engine
 
 import app.venkat.offkit.Fixtures
-import org.junit.AfterClass
+import org.junit.ClassRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.file.Files
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
@@ -27,9 +25,9 @@ import javax.imageio.ImageWriteParam
 class EngineSecurityTest {
     private val engine = MuPdfEngine()
 
-    private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
+    private fun write(name: String, bytes: ByteArray) = scratch.write(name, bytes)
 
-    private fun out(name: String) = File(dir, name).also { it.delete() }
+    private fun out(name: String) = scratch.out(name)
 
     /** The four bomb shapes of the audit, as generated equivalents. */
     private fun bombs(): Map<String, File> = mapOf(
@@ -453,19 +451,10 @@ class EngineSecurityTest {
     }
 
     companion object {
-        private lateinit var dir: File
-
-        @JvmStatic
-        @BeforeClass
-        fun setUp() {
-            dir = Files.createTempDirectory("engine-security").toFile()
-        }
-
-        @JvmStatic
-        @AfterClass
-        fun tearDown() {
-            dir.deleteRecursively()
-        }
+        @ClassRule
+        @JvmField
+        val scratch = ClassScratch("engine-security")
+        private val dir: File get() = scratch.dir
 
         /**
          * A small (< 2 KB) real progressive JPEG (ImageIO, 16×16) whose SOF2 is patched to declare

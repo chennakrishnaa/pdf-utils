@@ -1,5 +1,6 @@
 package app.venkat.offkit.core
 
+import app.venkat.offkit.core.CoreTestSupport.BlockingSink
 import app.venkat.offkit.ui.components.isSaving
 import app.venkat.offkit.ui.components.hasUnsavedWork
 import java.io.File
@@ -245,18 +246,6 @@ class JobViewModelTest {
         runToReady()
         vm.clear()
         assertTrue(CoreTestSupport.jobsEmpty(app))
-    }
-
-    /** An output stream whose first write blocks until [release] is counted down. */
-    private class BlockingSink(val release: CountDownLatch) : OutputStream() {
-        val entered = CountDownLatch(1)
-        val bytes = ByteArrayOutputStream()
-        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
-            bytes.write(b, off, len)
-        }
     }
 
     @Test

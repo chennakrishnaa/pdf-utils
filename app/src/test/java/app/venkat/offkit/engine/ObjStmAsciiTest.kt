@@ -5,15 +5,13 @@ import app.venkat.offkit.engine.HostilePdf.Companion.latin1
 import app.venkat.offkit.engine.HostilePdf.Companion.repeated
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.PDFDocument
-import org.junit.AfterClass
+import org.junit.ClassRule
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.file.Files
 import kotlin.random.Random
 
 /**
@@ -557,11 +555,14 @@ class ObjStmAsciiTest {
         }
     }
 
-    private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
-    private fun out(name: String) = File(dir, name).also { it.delete() }
+    private fun write(name: String, bytes: ByteArray) = scratch.write(name, bytes)
+    private fun out(name: String) = scratch.out(name)
 
     companion object {
-        private lateinit var dir: File
+        @ClassRule
+        @JvmField
+        val scratch = ClassScratch("objstm-ascii")
+        private val dir: File get() = scratch.dir
 
         /** ASCII85 as Adobe writes it: `z` for a zero group, lines of 75, partial final group, `~>`. */
         fun a85(data: ByteArray): ByteArray {
@@ -595,18 +596,6 @@ class ObjStmAsciiTest {
             }
             sb.append('>')
             return sb.toString().latin1()
-        }
-
-        @BeforeClass
-        @JvmStatic
-        fun setUp() {
-            dir = Files.createTempDirectory("objstm-ascii").toFile()
-        }
-
-        @AfterClass
-        @JvmStatic
-        fun tearDown() {
-            dir.deleteRecursively()
         }
     }
 }

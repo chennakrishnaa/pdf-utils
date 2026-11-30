@@ -5,7 +5,9 @@ import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.PDFDocument
 import com.artifex.mupdf.fitz.PDFObject
 import org.junit.Assert.assertTrue
+import org.junit.rules.ExternalResource
 import java.io.File
+import java.nio.file.Files
 
 /** Runs [block] and asserts it took under two seconds. */
 internal inline fun <T> fast(what: String, block: () -> T): T {
@@ -46,4 +48,24 @@ internal fun basicPage(pdf: HostilePdf) {
 internal fun assertTooLarge(what: String = "", block: () -> Unit) {
     val e = runCatching(block).exceptionOrNull()
     assertTrue("$what: expected OutOfMemory, got $e", e is PdfInputException && e.error == PdfError.OutOfMemory)
+}
+
+/** A temporary directory shared by one test class (use as a `@ClassRule`), deleted after the class. */
+class ClassScratch(private val prefix: String) : ExternalResource() {
+    lateinit var dir: File
+        private set
+
+    override fun before() {
+        dir = Files.createTempDirectory(prefix).toFile()
+    }
+
+    override fun after() {
+        dir.deleteRecursively()
+    }
+
+    /** Writes [bytes] to [name] in [dir]. */
+    fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
+
+    /** [name] in [dir], deleted if it exists. */
+    fun out(name: String) = File(dir, name).also { it.delete() }
 }

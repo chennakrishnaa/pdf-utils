@@ -4,12 +4,9 @@ import app.venkat.offkit.core.isReadyToSave
 import app.venkat.offkit.core.isSaved
 import app.venkat.offkit.core.isSavingNow
 import android.app.Application
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.setContent
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -31,6 +28,8 @@ import app.venkat.offkit.OnboardingSeenRule
 import app.venkat.offkit.PdfUtilApp
 import app.venkat.offkit.R
 import app.venkat.offkit.core.CoreTestSupport
+import app.venkat.offkit.core.CoreTestSupport.BlockingSink
+import app.venkat.offkit.core.CoreTestSupport.FailingSink
 import app.venkat.offkit.core.RecentFilesStore
 import app.venkat.offkit.engine.CompressionLevel
 import app.venkat.offkit.engine.PdfError
@@ -84,7 +83,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -115,7 +113,7 @@ class CompressScreenTest {
         CoreTestSupport.clearFileProviderCache()
         fake = FakePdfEngine()
         (app as PdfUtilApp).engine = fake
-        resetRecents()
+        CoreTestSupport.resetRecents(app)
         rule.runOnUiThread { rule.activity.setContent { OffkitTheme { CompressScreen(onBack = { backCalls++ }) } } }
         rule.waitForIdle()
         vm = ViewModelProvider(rule.activity)[CompressViewModel::class.java]
@@ -124,29 +122,7 @@ class CompressScreenTest {
     @After
     fun tearDown() {
         fake.beforeStep = null
-        resetRecents()
-    }
-
-    private fun resetRecents() {
-        RecentFilesStore.resetForTesting()
-        app.getSharedPreferences("recent_files", Context.MODE_PRIVATE).edit().clear().commit()
-    }
-
-    /** An output stream whose first write blocks until [release] is counted down. */
-    private class BlockingSink(val release: CountDownLatch) : OutputStream() {
-        val entered = CountDownLatch(1)
-        val bytes = ByteArrayOutputStream()
-        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
-            bytes.write(b, off, len)
-        }
-    }
-
-    private object FailingSink : OutputStream() {
-        override fun write(b: Int) = throw IOException("disk full")
-        override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("disk full")
+        CoreTestSupport.resetRecents(app)
     }
 
     /** A save destination whose provider reports [displayName] (none if null) as its display name. */
@@ -163,21 +139,7 @@ class CompressScreenTest {
     }
 
     /** Clicks [tag], scrolling to it first when it is in the scrolling content (not the fixed bottom bar). */
-    private fun click(tag: String) {
-        val node = rule.onNodeWithTag(tag)
-        if (node.hasScrollableAncestor()) node.performScrollTo()
-        node.performClick()
-        rule.waitForIdle()
-    }
-
-    private fun SemanticsNodeInteraction.hasScrollableAncestor(): Boolean {
-        var parent = fetchSemanticsNode().parent
-        while (parent != null) {
-            if (SemanticsActions.ScrollBy in parent.config) return true
-            parent = parent.parent
-        }
-        return false
-    }
+    private fun click(tag: String) = CoreTestSupport.click(rule, tag)
 
     private fun state() = vm.jobState.value
 
@@ -208,10 +170,7 @@ class CompressScreenTest {
         rule.waitForIdle()
     }
 
-    private fun systemBack() {
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
-    }
+    private fun systemBack() = CoreTestSupport.systemBack(rule)
 
     @Test
     fun opensFromHomeThroughNavigation() {

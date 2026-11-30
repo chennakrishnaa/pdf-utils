@@ -4,12 +4,9 @@ import app.venkat.offkit.core.isReadyToSave
 import app.venkat.offkit.core.isSaved
 import app.venkat.offkit.core.isSavingNow
 import android.app.Application
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.setContent
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -125,7 +122,7 @@ class ImagesToPdfScreenTest {
         CoreTestSupport.clearFileProviderCache()
         fake = FakePdfEngine()
         (app as PdfUtilApp).engine = fake
-        resetRecents()
+        CoreTestSupport.resetRecents(app)
         fake.beforeStep = { _, step -> if (step == 1) captureInputs() }
         rule.runOnUiThread { rule.activity.setContent { OffkitTheme { ImagesToPdfScreen(onBack = { backs.incrementAndGet() }) } } }
         rule.waitForIdle()
@@ -139,12 +136,7 @@ class ImagesToPdfScreenTest {
         releaseAll.countDown()
         fake.beforeStep = null
         fake.estimate = null
-        resetRecents()
-    }
-
-    private fun resetRecents() {
-        RecentFilesStore.resetForTesting()
-        app.getSharedPreferences("recent_files", Context.MODE_PRIVATE).edit().clear().commit()
+        CoreTestSupport.resetRecents(app)
     }
 
     /** Records the markers of the images the engine received for the current job, in order. */
@@ -173,21 +165,7 @@ class ImagesToPdfScreenTest {
     private fun state() = vm.jobState.value
 
     /** Clicks [tag], scrolling to it first when it is in the scrolling content (not the fixed bottom bar). */
-    private fun click(tag: String) {
-        val node = rule.onNodeWithTag(tag)
-        if (node.hasScrollableAncestor()) node.performScrollTo()
-        node.performClick()
-        rule.waitForIdle()
-    }
-
-    private fun SemanticsNodeInteraction.hasScrollableAncestor(): Boolean {
-        var parent = fetchSemanticsNode().parent
-        while (parent != null) {
-            if (SemanticsActions.ScrollBy in parent.config) return true
-            parent = parent.parent
-        }
-        return false
-    }
+    private fun click(tag: String) = CoreTestSupport.click(rule, tag)
 
     /**
      * Clicks tile [index]. performScrollTo only scrolls the nearest scroller (the horizontal row), so
@@ -240,10 +218,7 @@ class ImagesToPdfScreenTest {
         rule.waitForIdle()
     }
 
-    private fun systemBack() {
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
-    }
+    private fun systemBack() = CoreTestSupport.systemBack(rule)
 
     // ---- Images: empty, add, select, move, remove ----
 
