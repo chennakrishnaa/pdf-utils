@@ -24,8 +24,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.engine.CompressionLevel
 import app.venkat.offkit.engine.PageSize
@@ -43,6 +41,7 @@ import app.venkat.offkit.ui.components.OffkitHeaderActionStyle
 import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.components.OffkitThumbnailRow
 import app.venkat.offkit.ui.components.TAG_JOB_RUN
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberImagePicker
 import app.venkat.offkit.ui.theme.OffkitTool
@@ -108,18 +107,11 @@ private fun estimateText(estimates: QualityEstimates, level: CompressionLevel?):
 /** "Images to PDF" tool: options, then the shared Processing / Result / Error screens. */
 @Composable
 fun ImagesToPdfScreen(onBack: () -> Unit, onOpenDocument: (Uri) -> Unit = {}) {
-    // Explicit initializer: the default AndroidViewModelFactory caches the first Application of the
-    // process, which under Robolectric binds later tests' ViewModels to a stale Application/engine.
-    val vm: ImagesToPdfViewModel = viewModel {
-        ImagesToPdfViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]))
-    }
+    val vm = appViewModel { ImagesToPdfViewModel(it) }
     val images by vm.images.collectAsState()
     val pageSize by vm.pageSize.collectAsState()
     val quality by vm.quality.collectAsState()
     val estimates by vm.estimates.collectAsState()
-    val state by vm.jobState.collectAsState()
-    val saveError by vm.saveError.collectAsState()
-    val shareRequest by vm.shareRequest.collectAsState()
     val pickImages = rememberImagePicker { uris -> vm.add(uris) }
 
     // The selected tile is screen state. Adding images clears it (wherever the add came from).
@@ -132,19 +124,11 @@ fun ImagesToPdfScreen(onBack: () -> Unit, onOpenDocument: (Uri) -> Unit = {}) {
     }
 
     OffkitJobFlow(
+        vm = vm,
         tool = OffkitTool.IMAGES,
         title = stringResource(R.string.screen_images),
-        state = state,
         inputName = null,
         inputBytes = null,
-        saveError = saveError,
-        onSaveErrorShown = vm::clearSaveError,
-        shareRequest = shareRequest,
-        onShareHandled = vm::onShareHandled,
-        onCancel = vm::cancel,
-        onSave = vm::save,
-        onShare = vm::share,
-        onReset = vm::reset,
         onLeave = onBack,
         onOpen = onOpenDocument,
         errorActionLabel = stringResource(R.string.job_try_again),

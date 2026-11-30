@@ -76,10 +76,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.core.RecentFile
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.nav.Routes
 import app.venkat.offkit.ui.support.HOUSE_PROMOS
@@ -153,9 +152,7 @@ fun HomeScreen(
     onOpenDocument: (Uri) -> Unit = {},
     promos: List<HousePromo> = HOUSE_PROMOS,
 ) {
-    val vm: HomeViewModel = viewModel {
-        HomeViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]))
-    }
+    val vm = appViewModel { HomeViewModel(it) }
     val recents by vm.recents.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()

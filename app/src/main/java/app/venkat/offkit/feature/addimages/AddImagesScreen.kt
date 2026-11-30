@@ -23,8 +23,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.core.PickedFile
 import app.venkat.offkit.ui.components.AppIcons
@@ -39,6 +37,7 @@ import app.venkat.offkit.ui.components.OffkitHeaderActionStyle
 import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.components.OffkitThumbnailRow
 import app.venkat.offkit.ui.components.TAG_JOB_RUN
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberImagePicker
 import app.venkat.offkit.ui.components.rememberPdfPicker
@@ -69,16 +68,9 @@ const val TAG_ADDIMAGES_NOTE = "addimages_note"
  */
 @Composable
 fun AddImagesScreen(onBack: () -> Unit, onOpenDocument: (Uri) -> Unit = {}) {
-    // Explicit initializer: the default factory caches the first Application process-wide
-    // (AndroidViewModelFactory.getInstance), which goes stale when tests create a fresh one.
-    val vm: AddImagesViewModel = viewModel {
-        AddImagesViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]))
-    }
+    val vm = appViewModel { AddImagesViewModel(it) }
     val pdf by vm.pdf.collectAsState()
     val images by vm.images.collectAsState()
-    val state by vm.jobState.collectAsState()
-    val saveError by vm.saveError.collectAsState()
-    val shareRequest by vm.shareRequest.collectAsState()
     // Screen state: the selected image, by index. Cleared on add and remove; follows a moved image.
     var selected by rememberSaveable { mutableStateOf<Int?>(null) }
     val pdfPicker = rememberPdfPicker(multiple = false) { uris -> vm.choosePdf(uris) }
@@ -95,19 +87,11 @@ fun AddImagesScreen(onBack: () -> Unit, onOpenDocument: (Uri) -> Unit = {}) {
     }
 
     OffkitJobFlow(
+        vm = vm,
         tool = OffkitTool.ADD_PAGES,
         title = stringResource(R.string.screen_add_pages),
-        state = state,
         inputName = pdf?.name,
         inputBytes = pdf?.sizeBytes,
-        saveError = saveError,
-        onSaveErrorShown = vm::clearSaveError,
-        shareRequest = shareRequest,
-        onShareHandled = vm::onShareHandled,
-        onCancel = vm::cancel,
-        onSave = vm::save,
-        onShare = vm::share,
-        onReset = vm::reset,
         onLeave = onBack,
         onOpen = onOpenDocument,
         errorActionLabel = stringResource(R.string.action_choose_another),
