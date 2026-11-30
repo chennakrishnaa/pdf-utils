@@ -233,9 +233,31 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   lands after cancel: `gen == generation` at OcrViewModel.kt:260) were inventoried but not
   model-checked within the turn budget.
 
-### I2-27 Reader open/lock/print/share state machine — OPEN
-- Candidates: a selection only on a loaded page; print/share never of a replaced document
-  (P1-3 already covers print). Not reached.
+### I2-27 Reader document life cycle (open / lock / unlock / cancel / close) — PROVED (model-checked)
+- Invariants (ReaderViewModel.kt:252-361, 471-482):
+  - R1: Open ⇒ a session and no waiting private copy.
+  - R2: Locked ⇔ a private copy waits for its password.
+  - R3: Idle/Failed ⇒ nothing live, nothing in flight.
+  - R4: an unlock in flight only for the waiting copy.
+  - R5: an open in flight only while Opening, and alone.
+  - R6: at most 2 live document copies, and 2 only while Locked over a shown document (by
+    design, the shown document stays open until the new one opens).
+  - The model also covers "no completion is applied for a request that is no longer current".
+    Each superseding event (open, cancelPassword, close) bumps `generation`, and a stale
+    completion only closes or discards its own result. The test checks that this leaves no copy
+    on disk.
+- Model: `proofs/ui-feature/reader_model.py`: **15 states explored**, R1-R6 hold in all. Rest
+  projections (phase, copies): Failed/0, Idle/0, Locked/1, Locked/2, Open/1.
+- Tie to the code: `ReaderLifecycleInvariantsTest`. Events are sent without waiting, so a
+  completion can land before or after the next event. The test keeps the set of model states the
+  real ViewModel may be in. At each SETTLE and at the end it checks the real (phase,
+  `reader-*` folders on disk) against the model's possible rest states.
+  - Exhaustive part: all 144 sequences of length <= 2 over 8 events, from a fresh reader and from
+    one with a document open; every one of the 5 rest projections is reached.
+  - Sampled part: 40 seeded random sequences of length 7.
+- Not covered here: print and share of the open document. "A password-opened document is never
+  printed as encrypted bytes" is the fixed bug P1-3, with its own property in
+  `properties/reader/ReaderActionsPropertiesTest`; it was not redone.
 
 ### I2-28 An OCR page's filtered text is never longer than its full text — PROVED (argument)
 - Relied on: OcrViewModel.kt:377-394 (the cap counts only the full text, I2-21).
