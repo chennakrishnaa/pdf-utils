@@ -1,16 +1,14 @@
 package app.venkat.offkit.engine
 
 import app.venkat.offkit.Fixtures
-import org.junit.AfterClass
+import org.junit.ClassRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.file.Files
 
 /**
  * SA-11 / SR2-3 / SR2-4: deep and dense object graphs. Compress and Add images save without
@@ -114,24 +112,15 @@ class DeepObjectGraphTest {
         assertTrue(e is IllegalStateException)
     }
 
-    private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
+    private fun write(name: String, bytes: ByteArray) = scratch.write(name, bytes)
 
-    private fun out(name: String) = File(dir, name).also { it.delete() }
+    private fun out(name: String) = scratch.out(name)
 
     companion object {
-        private lateinit var dir: File
-
-        @JvmStatic
-        @BeforeClass
-        fun setUp() {
-            dir = Files.createTempDirectory("deep-graph").toFile()
-        }
-
-        @JvmStatic
-        @AfterClass
-        fun tearDown() {
-            dir.deleteRecursively()
-        }
+        @ClassRule
+        @JvmField
+        val scratch = ClassScratch("deep-graph")
+        private val dir: File get() = scratch.dir
 
         /** One page whose /Resources /X hold [arrays] arrays of [refs] references each to shared leaf dictionaries. */
         fun densePdf(arrays: Int, refs: Int): ByteArray {

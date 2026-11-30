@@ -2,14 +2,12 @@ package app.venkat.offkit.engine
 
 import app.venkat.offkit.Fixtures
 import app.venkat.offkit.engine.ops.MergeOp
-import org.junit.AfterClass
+import org.junit.ClassRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 
 /**
  * SR3-3: `/Annots` is charged per page and capped at [ObjectGraph.MAX_ANNOTS_PER_PAGE] before any
@@ -125,22 +123,13 @@ class AnnotsBoundTest {
         assertFalse(o.exists())
     }
 
-    private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
-    private fun out(name: String) = File(dir, name).also { it.delete() }
+    private fun write(name: String, bytes: ByteArray) = scratch.write(name, bytes)
+    private fun out(name: String) = scratch.out(name)
 
     companion object {
-        private lateinit var dir: File
-
-        @BeforeClass
-        @JvmStatic
-        fun setUp() {
-            dir = Files.createTempDirectory("annots-bound").toFile()
-        }
-
-        @AfterClass
-        @JvmStatic
-        fun tearDown() {
-            dir.deleteRecursively()
-        }
+        @ClassRule
+        @JvmField
+        val scratch = ClassScratch("annots-bound")
+        private val dir: File get() = scratch.dir
     }
 }

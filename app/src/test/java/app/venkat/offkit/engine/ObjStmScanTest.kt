@@ -2,13 +2,11 @@ package app.venkat.offkit.engine
 
 import app.venkat.offkit.engine.HostilePdf.Companion.latin1
 import app.venkat.offkit.engine.HostilePdf.Companion.repeated
-import org.junit.AfterClass
+import org.junit.ClassRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 
 /**
  * SR3-1: the raw-file object-stream pre-scan ([ObjStmScan]) run by [PdfInputs.open]. Most cases use
@@ -285,12 +283,15 @@ class ObjStmScanTest {
         return pdf.bytes()
     }
 
-    private fun write(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }
-    private fun out(name: String) = File(dir, name).also { it.delete() }
+    private fun write(name: String, bytes: ByteArray) = scratch.write(name, bytes)
+    private fun out(name: String) = scratch.out(name)
 
     companion object {
         private const val PAD = "/Type/ObjStm/Pad(                                        )"
-        private lateinit var dir: File
+        @ClassRule
+        @JvmField
+        val scratch = ClassScratch("objstm-scan")
+        private val dir: File get() = scratch.dir
 
         private const val NOISE_HEAD = "ÿØÿà\u0000\u0010JFIF <<( endstream) % (\n/N [[ << ( (x) ) streamy\u0001 /ObjStm endstreamx "
 
@@ -304,17 +305,5 @@ class ObjStmScanTest {
             "$NOISE_HEAD\u0080þ stream\u0002 [ <\u0089PÿÙ",
             "$NOISE_HEAD( \u0080þ stream\u0002 [ <\u0089PÿÙ",
         ).map { it.toByteArray(Charsets.ISO_8859_1) }
-
-        @BeforeClass
-        @JvmStatic
-        fun setUp() {
-            dir = Files.createTempDirectory("objstm-scan").toFile()
-        }
-
-        @AfterClass
-        @JvmStatic
-        fun tearDown() {
-            dir.deleteRecursively()
-        }
     }
 }
