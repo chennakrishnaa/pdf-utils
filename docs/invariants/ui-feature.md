@@ -24,9 +24,8 @@ were not redone.
 Global assumptions the proofs rest on (each entry repeats the ones it uses):
 - **A1** `ZoomableListState` is built with finite `minScale`/`maxScale` (all call sites use the
   defaults 1f / 5f; `require` at ZoomableList.kt:62-63 admits `+Inf`, so this is not enforced).
-- **A2** No NaN zoom target reaches `ZoomMath.zoom` (targets come from `animate` between finite values,
-  `scale * zoomChange` from Compose's `calculateZoom` (1f when the previous span is 0), or the saved
-  state). Not checked in code: a NaN target would survive `clampScale` (witness I2-01b).
+- **A2** No NaN zoom target reaches `ZoomMath.zoom`. Settled as I2-29 (PROVED, argument + test),
+  given A4. The clamp itself would let a NaN through (witness I2-01b).
 - **A3** Compose reports finite, non-negative viewport sizes and finite pointer positions (A4).
 - **A5** Viewport heights are at most 65,536 px (only for I2-03's search domain).
 - **A8** (now settled as I2-28, PROVED) In OCR the full text of a page is never shorter than the
@@ -210,10 +209,24 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   strings of length <= 6 over {a, high, low} and max in -2..7 (`i2_24_…`). The reader's twin
   `capForClipboard` is covered by the existing `selection-copy-cap` property.
 
-### I2-25 ZoomableListState.isZooming is false at rest — OPEN (argument sketch only)
-- `animations` is incremented inside the launched coroutine and decremented in its `finally`
-  (ZoomableList.kt:270-277); a coroutine cancelled before it starts never runs either. Not tied to a
-  test; Compose gesture timing was not modelled.
+### I2-25 ZoomableListState.isZooming is false at rest — PROVED (argument)
+- Statement: when no gesture and no zoom animation is in progress, `pinchActive == false` and
+  `animations == 0`. Relied on: `ReaderViewport` is passed to the planner only while `!isZooming`
+  (ReaderPlanner.kt `ReaderViewport` KDoc); a stuck counter would freeze detail renders.
+- Argument. (1) `animations`: the only increment is `animationStarted()`, the first statement of
+  the coroutine launched by `animateZoomTo` (ZoomableList.kt:270-277). It is followed, with no
+  suspension point in between, by `try { animate(…) } finally { animationEnded() }`. A coroutine
+  either never starts its body (cancelled before its first dispatch: neither call runs) or runs
+  the increment and then exactly one `finally`, on normal end, on `cancelMotion()` and on scope
+  cancellation (composition left). All calls are on the UI thread, so `++`/`--` do not race. Each
+  increment therefore has exactly one matching decrement once the coroutine ends.
+  (2) `pinchActive`: it is set true only inside the gesture loop. It is set false on the first
+  one-finger event, and the `finally` of the same `awaitEachGesture` block resets it when the
+  gesture ends or the pointer-input coroutine is cancelled (`if (pinching) state.setPinching(false)`,
+  ZoomableList.kt:363-365). `pinching` mirrors the last value set.
+- Test: `ZoomGestureInvariantsTest.i2_25_i2_29_randomGesturesKeepZoomFiniteAndSettle` (real
+  ZoomableList, 60 seeded random gestures including double taps interrupted at once by a pinch):
+  `isZooming` is false after each one settles. Randomized, backing the argument.
 
 ### I2-26 OCR run state machine (Opening/Locked/Ready/Running/Done/Failed) — OPEN
 - Candidate invariants (a result never coexists with a running job; a stale run's progress never
@@ -247,6 +260,21 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
 - Tests: `OcrTextInvariantsTest.i2_28_rulesNeverMakeFilteredLongerThanFull` (20,000 random pages,
   both rules; randomized, backing step 3) and `…replyCheckRefusesFilteredLongerThanFull` (exhaustive
   over units, fullUnits in 0..6 on the real `readTexts`, step 2).
+
+### I2-29 No real pinch produces a NaN zoom target (assumption A2) — PROVED (argument)
+- Statement: the targets `ZoomMath.zoom` receives are never NaN, so I2-01's precondition holds.
+- Call sites: `animateZoomTo` (ZoomableList.kt:270) animates between `state.scale` (I2-01: finite)
+  and a target from `doubleTapTarget` or `step` (`clampScale(scale * 1.5f or / 1.5f)`, finite).
+  The pinch (ZoomableList.kt:336-341) uses `state.scale * event.calculateZoom()`.
+  Compose's `calculateZoom` (disassembled from foundation's `TransformGestureDetectorKt`)
+  returns `1f` when either centroid size is 0 (zero span, one finger, unspecified centroid)
+  and otherwise `current / previous`. Both sizes are mean distances from the finite pointer
+  positions (A4), so the ratio is positive, or +Inf in the absurd case, and +Inf clamps to max.
+  NaN would need both sizes infinite: pointer coordinates above about 1e19 px, which no
+  MotionEvent reports. The saved-state restore clamps a value that was already in range.
+- Test: the same `ZoomGestureInvariantsTest`, with zero-span pinches (two fingers on one point,
+  one moving away and back; two fingers moving together) among the gestures. Scale and offset stay
+  finite and in range.
 
 ## Left out
 I2-07 (baseRequest width/height in Int) was withdrawn: it is an explicit `coerceIn(1, Int.MAX_VALUE)`.
