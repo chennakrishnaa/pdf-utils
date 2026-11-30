@@ -43,12 +43,10 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.R
 import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Headline of the Processing screen for [tool] (`processing_*`). */
@@ -488,64 +486,4 @@ internal fun OffkitJobErrorScreen(
         onAction = onAction,
         onBack = onBack,
     )
-}
-
-// ---- Previews ----
-
-private val previewDone = JobUiState.Done(pages = 24, bytes = 579_000, originalBytes = 1_572_864, suggestedName = "airtel-Nov-Dec-compressed.pdf")
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ProcessingPreview() {
-    OffkitTheme { OffkitProcessingScreen(OffkitTool.COMPRESS, stringResource(R.string.tool_compress_title), 9, 24, "airtel-Nov-Dec.pdf", {}) }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ResultUnsavedPreview() {
-    OffkitTheme { OffkitResultScreen(stringResource(R.string.tool_compress_title), previewDone, {}, {}, {}, {}, {}) }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ResultSavedPreview() {
-    OffkitTheme {
-        OffkitResultScreen(
-            stringResource(R.string.tool_compress_title),
-            previewDone.copy(savedName = previewDone.suggestedName, savedUri = Uri.EMPTY),
-            {}, {}, {}, {}, {},
-        )
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun DiscardDialogPreview() {
-    OffkitTheme { OffkitDiscardDialog({}, {}) }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ErrorPreview() {
-    OffkitTheme {
-        OffkitJobErrorScreen(stringResource(R.string.tool_compress_title), PdfError.Encrypted, "bank-statement.pdf", 2_400_000, stringResource(R.string.action_choose_another), {}, {})
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun NoGainPreview() {
-    OffkitTheme {
-        OffkitErrorScreen(
-            title = stringResource(R.string.tool_compress_title),
-            icon = AppIcons.warning,
-            errorTitle = stringResource(R.string.error_no_gain_title),
-            errorBody = stringResource(R.string.error_no_gain_body),
-            fileName = "scan.pdf",
-            fileBytes = 320_000,
-            actionLabel = stringResource(R.string.action_choose_another),
-            onAction = {},
-            onBack = {},
-        )
-    }
 }

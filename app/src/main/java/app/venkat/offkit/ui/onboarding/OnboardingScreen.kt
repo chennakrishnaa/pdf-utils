@@ -58,7 +58,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -68,7 +67,6 @@ import app.venkat.offkit.R
 import app.venkat.offkit.ui.about.offkitCard
 import app.venkat.offkit.ui.components.AppIcons
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 import kotlinx.coroutines.launch
 
@@ -401,22 +399,4 @@ private fun ToolCard(tool: OffkitTool, name: String, benefit: String, modifier: 
         Spacer(Modifier.height(2.dp))
         Text(benefit, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
-}
-
-@Preview(widthDp = 412, heightDp = 860)
-@Composable
-private fun OnboardingPreview() {
-    OffkitTheme { OnboardingScreen(onFinished = {}) }
-}
-
-@Preview(widthDp = 860, heightDp = 412)
-@Composable
-private fun OnboardingLandscapePreview() {
-    OffkitTheme { OnboardingScreen(onFinished = {}) }
-}
-
-@Preview(widthDp = 412, heightDp = 640, fontScale = 2f)
-@Composable
-private fun OnboardingLargeFontPreview() {
-    OffkitTheme { OnboardingScreen(onFinished = {}) }
 }

@@ -75,9 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
@@ -90,7 +88,6 @@ import app.venkat.offkit.ui.support.HousePromo
 import app.venkat.offkit.ui.theme.OffkitDimens
 import app.venkat.offkit.ui.theme.OffkitLink
 import app.venkat.offkit.ui.theme.OffkitOnSuccessContainer
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -593,40 +590,4 @@ private fun RecentRow(
             )
         }
     }
-}
-
-private fun previewRecents(now: Long): List<RecentFile> = listOf(
-    RecentFile("content://preview/a".toUri(), "merged-compressed-with-images.pdf", 1_200_000, now - 60_000, "add_images"),
-    RecentFile("content://preview/b".toUri(), "airtel-Nov-Dec-compressed.pdf", 565_500, now - 120_000, "compress"),
-    RecentFile("content://preview/c".toUri(), "merged.pdf", 2_300_000, now - 120_000, "merge"),
-    RecentFile("content://preview/d".toUri(), "Photos-24-Nov.pdf", 405_200, now - 86_400_000, "images_to_pdf"),
-)
-
-@Composable
-private fun HomePreview(recents: List<RecentFile>) {
-    OffkitTheme {
-        HomeContent(
-            recents = recents,
-            snackbar = remember { SnackbarHostState() },
-            onOpenTool = {},
-            onOpenAbout = {},
-            onOpen = {},
-            onShare = {},
-            onRemove = {},
-            onClear = {},
-            bottomCards = {},
-        )
-    }
-}
-
-@Preview(name = "Home", widthDp = 412, heightDp = 915, showBackground = true)
-@Composable
-private fun HomePopulatedPreview() {
-    HomePreview(previewRecents(System.currentTimeMillis()))
-}
-
-@Preview(name = "Home, no recent files", widthDp = 412, heightDp = 915, showBackground = true)
-@Composable
-private fun HomeEmptyPreview() {
-    HomePreview(emptyList())
 }

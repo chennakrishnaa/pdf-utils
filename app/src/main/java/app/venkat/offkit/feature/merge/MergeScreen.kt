@@ -16,7 +16,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -37,7 +36,6 @@ import app.venkat.offkit.ui.components.TAG_JOB_RUN
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberPdfPicker
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Test tag of the options screen (its scaffold root). */
@@ -199,26 +197,3 @@ private fun MergeOptions(
         )
     }
 }
-
-private val previewRows = listOf(
-    FileRow(key = "1", title = "Invoice-Oct.pdf", subtitle = "180 KB"),
-    FileRow(key = "2", title = "Statement-Q3.pdf", subtitle = "1.4 MB"),
-    FileRow(key = "3", title = "Contract-signed.pdf", subtitle = "720 KB"),
-)
-
-@Composable
-private fun MergeOptionsPreview(rows: List<FileRow>, selectedIndex: Int?) {
-    OffkitTheme { MergeOptions(rows, selectedIndex, {}, {}, {}, {}, {}, {}, {}) }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun MergeEmptyPreview() = MergeOptionsPreview(emptyList(), null)
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun MergeOneFilePreview() = MergeOptionsPreview(previewRows.take(1), null)
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun MergeThreeSelectedPreview() = MergeOptionsPreview(previewRows, 1)

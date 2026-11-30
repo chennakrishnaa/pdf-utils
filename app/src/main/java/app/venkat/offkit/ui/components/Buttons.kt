@@ -1,9 +1,6 @@
 package app.venkat.offkit.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,15 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.R
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 /** Applies [tag] as a test tag when it is not null. */
 internal fun Modifier.optionalTestTag(tag: String?): Modifier = if (tag != null) this.testTag(tag) else this
@@ -169,36 +163,4 @@ fun OffkitTextButton(
     ) {
         OffkitButtonContent(text, icon, MaterialTheme.typography.labelMedium, 18.dp, 6.dp)
     }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitPrimaryButtonPreview() {
-    OffkitTheme {
-        Column(
-            Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OffkitPrimaryButton(stringResource(R.string.action_compress), {}, Modifier.fillMaxWidth(), icon = AppIcons.compress)
-            OffkitPrimaryButton(stringResource(R.string.choose_pdf_first), {}, Modifier.fillMaxWidth(), enabled = false)
-        }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitTonalButtonPreview() {
-    OffkitTheme { OffkitTonalButton(stringResource(R.string.change), {}, Modifier.padding(16.dp)) }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitOutlinedButtonPreview() {
-    OffkitTheme { OffkitOutlinedButton(stringResource(R.string.action_share), {}, Modifier.padding(16.dp), icon = AppIcons.share) }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitTextButtonPreview() {
-    OffkitTheme { OffkitTextButton(stringResource(R.string.add), {}, Modifier.padding(16.dp), icon = AppIcons.add) }
 }

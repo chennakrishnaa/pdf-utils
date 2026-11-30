@@ -26,12 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.ui.components.AppIcons
 import app.venkat.offkit.ui.theme.OffkitDimens
 import app.venkat.offkit.ui.theme.OffkitLink
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 /** A white card with a 1dp `outlineVariant` border and 20dp corners (SPEC §0 "Cards and lists"). */
 @Composable
@@ -125,17 +123,5 @@ internal fun ListRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(OffkitDimens.iconSizeSmall),
         )
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun ListRowPreview() {
-    OffkitTheme {
-        GroupCard(Modifier.padding(16.dp)) {
-            ListRow(AppIcons.info, "Licence text", "a", {}, detail = "GNU AGPL v3")
-            GroupDivider()
-            ListRow(AppIcons.open, "https://example.org", "b", {}, link = true)
-        }
     }
 }

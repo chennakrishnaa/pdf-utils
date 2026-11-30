@@ -14,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -34,7 +33,6 @@ import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.components.TAG_JOB_RUN
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberPdfPicker
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Test tag of the options screen's root. */
@@ -182,29 +180,6 @@ private fun CompressOptions(
             text = stringResource(R.string.compress_note),
             modifier = Modifier.padding(top = 16.dp),
             testTag = TAG_COMPRESS_NOTE,
-        )
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 860)
-@Composable
-private fun CompressNoFilePreview() {
-    OffkitTheme {
-        CompressOptions(file = null, level = CompressionLevel.MEDIUM, onBack = {}, onChoose = {}, onLevel = {}, onRun = {})
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 860)
-@Composable
-private fun CompressFileChosenPreview() {
-    OffkitTheme {
-        CompressOptions(
-            file = PickedFile(android.net.Uri.EMPTY, "airtel-Nov-Dec.pdf", 2_400_000),
-            level = CompressionLevel.MEDIUM,
-            onBack = {},
-            onChoose = {},
-            onLevel = {},
-            onRun = {},
         )
     }
 }

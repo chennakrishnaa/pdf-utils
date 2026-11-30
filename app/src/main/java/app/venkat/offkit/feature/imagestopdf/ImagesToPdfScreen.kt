@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -46,7 +45,6 @@ import app.venkat.offkit.ui.components.OffkitThumbnailRow
 import app.venkat.offkit.ui.components.TAG_JOB_RUN
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberImagePicker
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Test tag of the options screen's root. */
@@ -284,50 +282,4 @@ private fun PlaceholderTile() {
     Box(Modifier.fillMaxSize().background(OffkitTool.IMAGES.container), contentAlignment = Alignment.Center) {
         Icon(painterResource(OffkitTool.IMAGES.icon), contentDescription = null, tint = OffkitTool.IMAGES.onContainer)
     }
-}
-
-private val previewEstimates = QualityEstimates(
-    imageCount = 2,
-    original = 417_000,
-    byLevel = mapOf(CompressionLevel.LOW to 165_400, CompressionLevel.MEDIUM to 121_000, CompressionLevel.HIGH to 88_900),
-)
-
-@Composable
-private fun OptionsPreview(imageCount: Int, selectedIndex: Int?, estimates: QualityEstimates) {
-    OffkitTheme {
-        ImagesToPdfOptions(
-            imageCount = imageCount,
-            selectedIndex = selectedIndex,
-            pageSize = PageSize.FIT_IMAGE,
-            quality = null,
-            estimates = estimates,
-            onBack = {},
-            onAdd = {},
-            onSelect = {},
-            onMoveEarlier = {},
-            onMoveLater = {},
-            onRemove = {},
-            onPageSize = {},
-            onQuality = {},
-            onRun = {},
-        )
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ImagesToPdfEmptyPreview() {
-    OptionsPreview(imageCount = 0, selectedIndex = null, estimates = QualityEstimates())
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ImagesToPdfTwoImagesPreview() {
-    OptionsPreview(imageCount = 2, selectedIndex = null, estimates = previewEstimates)
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun ImagesToPdfSelectedPreview() {
-    OptionsPreview(imageCount = 2, selectedIndex = 1, estimates = previewEstimates)
 }

@@ -22,7 +22,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -44,7 +43,6 @@ import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberImagePicker
 import app.venkat.offkit.ui.components.rememberPdfPicker
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Test tag of the options screen (its scaffold root). */
@@ -246,24 +244,3 @@ private fun ImagePlaceholder() {
         )
     }
 }
-
-private val previewPdf = PickedFile(android.net.Uri.EMPTY, "merged-compressed.pdf", 868_966)
-
-@Composable
-private fun AddImagesOptionsPreview(pdf: PickedFile?, imageCount: Int, selectedIndex: Int?) {
-    OffkitTheme {
-        AddImagesOptions(pdf, List(imageCount) { it.toLong() }, selectedIndex, {}, {}, {}, {}, {}, {}, {}, {})
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun AddImagesEmptyPreview() = AddImagesOptionsPreview(null, 0, null)
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun AddImagesTwoImagesPreview() = AddImagesOptionsPreview(previewPdf, 2, null)
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun AddImagesSelectedPreview() = AddImagesOptionsPreview(previewPdf, 2, 1)

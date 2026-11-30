@@ -11,7 +11,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.R
 import app.venkat.offkit.ui.about.GroupCard
@@ -22,7 +21,6 @@ import app.venkat.offkit.ui.components.AppIcons
 import app.venkat.offkit.ui.components.OffkitNavIcon
 import app.venkat.offkit.ui.components.OffkitScaffold
 import app.venkat.offkit.ui.components.OffkitSectionHeader
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 const val TAG_SUPPORT_INTRO = "support_intro"
 const val TAG_SUPPORT_RATE = "support_rate"
@@ -137,16 +135,4 @@ internal fun PromotedLabel(text: String) {
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-}
-
-@Preview(widthDp = 412, heightDp = 1000)
-@Composable
-private fun SupportPreview() {
-    OffkitTheme { SupportScreen(onBack = {}, donateUrl = "https://example.org/donate") }
-}
-
-@Preview(widthDp = 412, heightDp = 800)
-@Composable
-private fun SupportNoPromosPreview() {
-    OffkitTheme { SupportScreen(onBack = {}, donateUrl = "", promos = emptyList()) }
 }

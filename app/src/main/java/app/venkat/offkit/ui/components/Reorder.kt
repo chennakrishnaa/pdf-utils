@@ -52,12 +52,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.R
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 /** Test tag of thumbnail tile [index] (0-based) of [OffkitThumbnailRow]. */
 fun thumbTag(index: Int): String = "thumb_$index"
@@ -444,46 +442,5 @@ fun OffkitSelectableFileList(
                 )
             }
         }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitThumbnailRowPreview() {
-    OffkitTheme {
-        OffkitThumbnailRow(
-            count = 5,
-            selectedIndex = 1,
-            onSelect = {},
-            onMoveEarlier = {},
-            onMoveLater = {},
-            onRemove = {},
-            horizontalPadding = 16.dp,
-            modifier = Modifier.background(MaterialTheme.colorScheme.background),
-        ) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
-                Icon(AppIcons.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitSelectableFileListPreview() {
-    OffkitTheme {
-        OffkitSelectableFileList(
-            rows = listOf(
-                FileRow("a", stringResource(R.string.screen_merge), formatBytes(1_200_000)),
-                FileRow("b", stringResource(R.string.screen_compress), formatBytes(800_000)),
-                FileRow("c", stringResource(R.string.screen_images), formatBytes(2_400_000)),
-            ),
-            selectedIndex = 1,
-            onSelect = {},
-            onMoveUp = {},
-            onMoveDown = {},
-            onRemove = {},
-            modifier = Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp),
-        )
     }
 }
