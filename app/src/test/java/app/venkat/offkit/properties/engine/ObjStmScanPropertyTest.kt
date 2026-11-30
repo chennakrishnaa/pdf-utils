@@ -52,7 +52,7 @@ class ObjStmScanPropertyTest {
     private fun gen(r: SplittableRandom, maxUnits: Int = 40_000): Case {
         val enc = r.pick("fl", "fl", "a85fl", "ahxfl", "a85", "ahx", "raw")
         val filterVal = when (enc) {
-            "fl" -> r.pick("/FlateDecode", "/Fl", "[/FlateDecode]", "[/Fl]", "[ /Fl ]", "/Fl#61teDecode")
+            "fl" -> r.pick("/FlateDecode", "/Fl", "[/FlateDecode]", "[/Fl]", "[ /Fl ]", "/Fl#61teDecode", "/Fl#00", "[/Fl#00ateDecode]")
             "a85fl" -> r.pick("[/A85/Fl]", "[/ASCII85Decode/FlateDecode]", "[/A85 /FlateDecode]")
             "ahxfl" -> r.pick("[/AHx/Fl]", "[/ASCIIHexDecode/FlateDecode]")
             "a85" -> r.pick("/A85", "[/ASCII85Decode]")
@@ -63,7 +63,7 @@ class ObjStmScanPropertyTest {
         parts += r.pick("/N 1", "/#4E 1", "/N  1")
         parts += "/First 4"
         if (r.chance(0.7)) parts += r.pick("/Type/ObjStm", "/Ty#70e/Obj#53tm", "/Type /ObjStm")
-        if (filterVal != null) parts += r.pick("/Filter", "/F", "/Fi#6cter", "/#46") + filterVal
+        if (filterVal != null) parts += r.pick("/Filter", "/F", "/Fi#6cter", "/#46", "/F#00") + filterVal
         repeat(r.nextInt(4)) {
             parts += r.pick(
                 "/X<</Filter[]>>", "/X<</F[]>>", "/X[<</Filter[]>>]", "/X[/Filter]", "/X(<<)",
@@ -190,7 +190,8 @@ class ObjStmScanPropertyTest {
     fun scanAcceptsWhatMuPdfDecodesWithinTheLimit() {
         val exact = setOf("stream\n", "stream\r\n", "stream \n", "stream  \r\n", "stream(", "stream%", "stream>", "stream <", "s#74ream\n")
         // M2-2 refuses by design a candidate with a nested /Filter or /F that MuPDF might read differently.
-        fun trusted(p: String) = !(p.startsWith("/X") && "/F" in p)
+        // An unknown filter name (such as `Fl#00ate`, which MuPDF keeps literally: Z1-3) is refused by design.
+        fun trusted(p: String) = !(p.startsWith("/X") && "/F" in p) && "#00" !in p
         fun ok(c: Case) = c.start in exact && c.parts.all(::trusted)
         Prop.forAll("scan accepts at MuPDF's decoded size", 400, { r ->
             gen(r).let { it.copy(start = if (it.start in exact) it.start else "stream\n", parts = it.parts.filter(::trusted)) }

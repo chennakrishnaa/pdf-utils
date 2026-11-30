@@ -44,6 +44,16 @@ class EngineLimitsPropertyTest {
         throw AssertionError("unexpected failure", e)
     }
 
+    /** Complete images MuPDF can decode but Offkit does not gate (BMP 1×1, 24-bit; GIF 1×1): SR-4's real-world bypass. */
+    private val bmp1x1: ByteArray = java.nio.ByteBuffer.allocate(58).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        .put('B'.code.toByte()).put('M'.code.toByte()).putInt(58).putInt(0).putInt(54)
+        .putInt(40).putInt(1).putInt(1).putShort(1).putShort(24).putInt(0).putInt(4).putInt(2835).putInt(2835).putInt(0).putInt(0)
+        .put(byteArrayOf(0, 0, 0xFF.toByte(), 0)).array()
+    private val gif1x1: ByteArray = intArrayOf(
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF,
+        0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B,
+    ).map { it.toByte() }.toByteArray()
+
     /**
      * SR-4: an image file reaches MuPDF only when it is positively a JPEG (`FF D8 FF`, segments
      * walked) or a PNG (signature, chunks walked). For any bytes behind any signature-like prefix,
@@ -54,7 +64,7 @@ class EngineLimitsPropertyTest {
         val png = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10)
         val prefixes = listOf(ByteArray(0), byteArrayOf(0xFF.toByte(), 0xD8.toByte()), byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00),
             byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()), png, png.copyOf(7), "GIF89a".latin1(), "BM".latin1(),
-            "II*\u0000".latin1(), "%PDF-1.7\n".latin1(), "RIFF\u0000\u0000\u0000\u0000WEBP".latin1())
+            "II*\u0000".latin1(), "%PDF-1.7\n".latin1(), "RIFF\u0000\u0000\u0000\u0000WEBP".latin1(), bmp1x1, gif1x1)
         val f = File(tmp.root, "i.bin")
         Prop.forAll("only sniffed images are opened", 600, { r -> r.pick(prefixes) + r.bytes(r.nextInt(300)) }, Prop::shrinkBytes, { Prop.hexDump(it) }) { b ->
             f.writeBytes(b)
