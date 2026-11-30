@@ -3,13 +3,24 @@ package app.venkat.offkit.core
 import android.content.Context
 import android.net.Uri
 import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.fail
 import org.robolectric.Shadows.shadowOf
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Shared helpers for core tests. */
 internal object CoreTestSupport {
@@ -134,5 +145,52 @@ internal object CoreTestSupport {
         } catch (e: ComposeTimeoutException) {
             fail("Timed out waiting for $message")
         }
+    }
+
+    /** Clears the recents store and its preferences (screen tests call it before and after each test). */
+    fun resetRecents(context: Context) {
+        RecentFilesStore.resetForTesting()
+        context.getSharedPreferences("recent_files", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    /** An output stream whose first write blocks until [release] is counted down. */
+    class BlockingSink(val release: CountDownLatch) : OutputStream() {
+        val entered = CountDownLatch(1)
+        val bytes = ByteArrayOutputStream()
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            bytes.write(b, off, len)
+        }
+    }
+
+    /** An output stream whose every write fails with "disk full". */
+    object FailingSink : OutputStream() {
+        override fun write(b: Int) = throw IOException("disk full")
+        override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("disk full")
+    }
+
+    /** Clicks [tag], scrolling to it first when it is in the scrolling content (not the fixed bottom bar). */
+    fun click(rule: ComposeTestRule, tag: String) {
+        val node = rule.onNodeWithTag(tag)
+        if (node.hasScrollableAncestor()) node.performScrollTo()
+        node.performClick()
+        rule.waitForIdle()
+    }
+
+    private fun SemanticsNodeInteraction.hasScrollableAncestor(): Boolean {
+        var parent = fetchSemanticsNode().parent
+        while (parent != null) {
+            if (SemanticsActions.ScrollBy in parent.config) return true
+            parent = parent.parent
+        }
+        return false
+    }
+
+    /** Presses the system back button on the UI thread. */
+    fun systemBack(rule: AndroidComposeTestRule<*, out ComponentActivity>) {
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
     }
 }

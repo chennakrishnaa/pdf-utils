@@ -94,8 +94,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.OutputStream
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -282,11 +280,7 @@ class OcrScreenTest {
     @Test
     fun saveFailureIsShown() {
         toResult(mapOf(0 to "Word text"))
-        val failing = object : OutputStream() {
-            override fun write(b: Int) = throw IOException("disk full")
-            override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("disk full")
-        }
-        rule.runOnUiThread { vm.saveDocx(CoreTestSupport.saveDestination(app, failing, "scan.docx")) }
+        rule.runOnUiThread { vm.saveDocx(CoreTestSupport.saveDestination(app, CoreTestSupport.FailingSink, "scan.docx")) }
         waitUntil("failure message") { textShown(string(R.string.ocr_save_failed)) }
         back()
         waitUntil("still unsaved: dialog") { exists(TAG_LEAVE_STAY) }

@@ -139,10 +139,7 @@ class PdfJobsTest {
         val broken = Uri.parse("content://dest.test/broken.pdf")
         shadowOf(context.contentResolver).registerOutputStream(
             broken,
-            object : OutputStream() {
-                override fun write(b: Int) = throw IOException("disk full")
-                override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("disk full")
-            },
+            CoreTestSupport.FailingSink,
         )
         assertTrue(runBlocking { jobs.save(output, broken) }.isFailure)
         assertTrue(output.file.isFile)

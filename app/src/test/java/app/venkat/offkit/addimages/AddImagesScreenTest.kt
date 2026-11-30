@@ -4,7 +4,6 @@ import app.venkat.offkit.core.isReadyToSave
 import app.venkat.offkit.core.isSaved
 import app.venkat.offkit.core.isSavingNow
 import android.app.Application
-import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
@@ -27,6 +26,8 @@ import app.venkat.offkit.OnboardingSeenRule
 import app.venkat.offkit.PdfUtilApp
 import app.venkat.offkit.R
 import app.venkat.offkit.core.CoreTestSupport
+import app.venkat.offkit.core.CoreTestSupport.BlockingSink
+import app.venkat.offkit.core.CoreTestSupport.FailingSink
 import app.venkat.offkit.core.RecentFilesStore
 import app.venkat.offkit.core.UriIoTest
 import app.venkat.offkit.engine.PdfError
@@ -77,7 +78,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -108,7 +108,7 @@ class AddImagesScreenTest {
         app = ApplicationProvider.getApplicationContext()
         fake = FakePdfEngine()
         (app as PdfUtilApp).engine = fake
-        resetRecents()
+        CoreTestSupport.resetRecents(app)
         rule.runOnUiThread { rule.activity.setContent { OffkitTheme { AddImagesScreen(onBack = { backCalls++ }) } } }
         rule.waitForIdle()
         vm = ViewModelProvider(rule.activity)[AddImagesViewModel::class.java]
@@ -117,29 +117,7 @@ class AddImagesScreenTest {
     @After
     fun tearDown() {
         fake.beforeStep = null
-        resetRecents()
-    }
-
-    private fun resetRecents() {
-        RecentFilesStore.resetForTesting()
-        app.getSharedPreferences("recent_files", Context.MODE_PRIVATE).edit().clear().commit()
-    }
-
-    /** An output stream whose first write blocks until [release] is counted down. */
-    private class BlockingSink(val release: CountDownLatch) : OutputStream() {
-        val entered = CountDownLatch(1)
-        val bytes = ByteArrayOutputStream()
-        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
-            bytes.write(b, off, len)
-        }
-    }
-
-    private object FailingSink : OutputStream() {
-        override fun write(b: Int) = throw IOException("disk full")
-        override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("disk full")
+        CoreTestSupport.resetRecents(app)
     }
 
     /** A save destination whose provider reports "report-with-images.pdf" as its display name. */
