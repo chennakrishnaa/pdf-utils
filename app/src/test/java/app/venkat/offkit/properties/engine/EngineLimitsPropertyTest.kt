@@ -175,6 +175,32 @@ class EngineLimitsPropertyTest {
         }
     }
 
+    /**
+     * SF6 / SR3-3 Merge link cap: for any inputs (one link page each, link counts small or around the
+     * cap), the merged page i carries exactly min(links of input i, MAX_LINKS_PER_PAGE) links.
+     * Cases near the cap cost about a second each, so this runs 200 cases, about 8% of them near the cap.
+     */
+    @Test
+    fun mergeCopiesLinksUpToTheCap() {
+        val cap = app.venkat.offkit.engine.ops.MergeOp.MAX_LINKS_PER_PAGE
+        val engine = MuPdfEngine()
+        Prop.forAll("merge link cap", 200, { r ->
+            List(1 + r.nextInt(2)) { if (r.chance(0.08)) cap - 3 + r.nextInt(8) else r.nextInt(25) }
+        }, { l -> Prop.shrinkList(l).filter { it.isNotEmpty() } + l.indices.filter { l[it] > 0 }.map { i -> l.toMutableList().also { it[i] = it[i] / 2 } } }) { counts ->
+            val inputs = counts.mapIndexed { i, n -> File(tmp.root, "in$i.pdf").apply { writeBytes(HostilePdf.distinctLinks(n)) } }
+            val out = File(tmp.root, "merged.pdf").apply { delete() }
+            val res = engine.merge(inputs, out)
+            assertTrue("merge failed: $res", res is app.venkat.offkit.engine.PdfResult.Ok)
+            val doc = Document.openDocument(out.path)
+            try {
+                val got = counts.indices.map { i -> doc.loadPage(i).let { p -> try { p.links?.size ?: 0 } finally { p.destroy() } } }
+                assertEquals("links per merged page", counts.map { minOf(it, cap) }, got)
+            } finally {
+                doc.destroy()
+            }
+        }
+    }
+
     /** Colour spaces outside the allowed shapes, chosen by [name]. */
     private fun r2(name: String) = when (name.length % 5) {
         0 -> "[/Indexed/DeviceRGB 1<000000FFFFFF>]"
