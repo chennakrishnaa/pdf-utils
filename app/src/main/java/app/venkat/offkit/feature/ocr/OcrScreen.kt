@@ -43,9 +43,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.core.ReaderDocument
 import app.venkat.offkit.core.textexport.DocxWriter
@@ -63,6 +61,7 @@ import app.venkat.offkit.ui.components.OffkitPrimaryButton
 import app.venkat.offkit.ui.components.OffkitRadioGroup
 import app.venkat.offkit.ui.components.OffkitScaffold
 import app.venkat.offkit.ui.components.OffkitSectionHeader
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.launchOrExplain
 import app.venkat.offkit.ui.components.pdfErrorBody
 import app.venkat.offkit.ui.components.pdfErrorTitle
@@ -107,9 +106,7 @@ fun OcrScreen(
     onBack: () -> Unit,
     takeReaderDocument: () -> ReaderDocument? = { null },
 ) {
-    val vm: OcrViewModel = viewModel {
-        OcrViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]), createSavedStateHandle())
-    }
+    val vm = appViewModel { OcrViewModel(it, createSavedStateHandle()) }
     val take by rememberUpdatedState(takeReaderDocument)
     LaunchedEffect(vm) { take()?.let(vm::useReaderDocument) }
     val state by vm.state.collectAsState()

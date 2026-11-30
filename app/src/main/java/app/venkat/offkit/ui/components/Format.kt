@@ -5,23 +5,6 @@ import app.venkat.offkit.R
 import app.venkat.offkit.engine.PdfError
 import java.util.Locale
 
-/** String resource id with a user-facing explanation of [error]. */
-@StringRes
-fun pdfErrorMessage(error: PdfError): Int = when (error) {
-    PdfError.Encrypted -> R.string.error_encrypted
-    PdfError.WrongPassword -> R.string.error_wrong_password_body
-    PdfError.Corrupt -> R.string.error_corrupt
-    PdfError.UnsupportedImage -> R.string.error_unsupported_image
-    PdfError.OutOfMemory -> R.string.error_out_of_memory
-    PdfError.ImageTooLarge -> R.string.core_error_image_too_large
-    PdfError.Cancelled -> R.string.error_cancelled
-    PdfError.NotImplemented -> R.string.error_not_implemented
-    PdfError.EngineCrashed -> R.string.error_engine_crashed
-    PdfError.EngineUnavailable -> R.string.error_engine_unavailable
-    PdfError.TimedOut -> R.string.error_timed_out
-    is PdfError.Io -> R.string.error_generic
-}
-
 /** String resource id of the short title of the Error screen for [error] (SPEC §6). */
 @StringRes
 fun pdfErrorTitle(error: PdfError): Int = when (error) {

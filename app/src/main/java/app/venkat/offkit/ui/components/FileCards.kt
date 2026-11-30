@@ -28,17 +28,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import app.venkat.offkit.R
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 /**
  * The dashed outline of the "add" affordances ([OffkitFileSlot], the Add tile of
@@ -151,27 +147,5 @@ fun OffkitFileCard(
                 OffkitTonalButton(text = actionLabel, onClick = onAction, testTag = actionTestTag)
             }
         }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitFileSlotPreview() {
-    OffkitTheme {
-        OffkitFileSlot(stringResource(R.string.choose_pdf), stringResource(R.string.choose_pdf_hint), onClick = {}, modifier = Modifier.padding(16.dp))
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitFileCardPreview() {
-    OffkitTheme {
-        OffkitFileCard(
-            name = stringResource(R.string.screen_compress),
-            detail = formatBytes(1_500_000),
-            actionLabel = stringResource(R.string.change),
-            onAction = {},
-            modifier = Modifier.padding(16.dp),
-        )
     }
 }

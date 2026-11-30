@@ -11,7 +11,6 @@ object OffkitDimens {
     val cardRadius = 20.dp
     val dialogRadius = 28.dp
     val iconContainer = 48.dp
-    val iconContainerRadius = 14.dp
     val iconSize = 24.dp
     val iconSizeSmall = 20.dp
     val buttonHeight = 56.dp

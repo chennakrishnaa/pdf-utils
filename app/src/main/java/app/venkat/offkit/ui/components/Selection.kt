@@ -30,16 +30,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import app.venkat.offkit.R
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 /**
  * One option of an [OffkitRadioGroup] or [OffkitChipRow]. [label] is the title; [description]
@@ -310,64 +305,5 @@ fun OffkitBottomSummary(
             texts(Modifier.weight(1f))
             action(Modifier)
         }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitSectionHeaderPreview() {
-    OffkitTheme {
-        Column(Modifier.background(MaterialTheme.colorScheme.background).padding(horizontal = 16.dp)) {
-            OffkitSectionHeader(stringResource(R.string.section_compression_level))
-            OffkitSectionHeader(stringResource(R.string.screen_images), actionLabel = stringResource(R.string.add), onAction = {}, actionIcon = AppIcons.add, actionStyle = OffkitHeaderActionStyle.Tonal)
-        }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitRadioGroupPreview() {
-    OffkitTheme {
-        OffkitRadioGroup(
-            options = listOf(
-                OffkitOption(stringResource(R.string.quality_original), stringResource(R.string.quality_original_desc), stringResource(R.string.size_estimate, formatBytes(4_200_000))),
-                OffkitOption(stringResource(R.string.quality_low), stringResource(R.string.quality_low_desc), stringResource(R.string.size_estimate, formatBytes(2_100_000))),
-                OffkitOption(stringResource(R.string.quality_medium), stringResource(R.string.quality_medium_desc), stringResource(R.string.size_estimate, formatBytes(1_300_000))),
-            ),
-            selectedIndex = 0,
-            onSelect = {},
-            modifier = Modifier.padding(16.dp),
-        )
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitChipRowPreview() {
-    OffkitTheme {
-        OffkitChipRow(
-            options = listOf(R.string.page_size_fit, R.string.page_size_a4, R.string.page_size_letter).map { OffkitOption(stringResource(it)) },
-            selectedIndex = 0,
-            onSelect = {},
-            modifier = Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp),
-        )
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitInfoNotePreview() {
-    OffkitTheme { OffkitInfoNote(stringResource(R.string.compress_note), Modifier.padding(16.dp)) }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitBottomSummaryPreview() {
-    OffkitTheme {
-        OffkitBottomSummary(
-            title = pluralStringResource(R.plurals.files_count, 3, 3),
-            subtitle = stringResource(R.string.merge_order_hint),
-            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(16.dp),
-        ) { m -> OffkitPrimaryButton(stringResource(R.string.action_merge), {}, m, icon = AppIcons.merge) }
     }
 }

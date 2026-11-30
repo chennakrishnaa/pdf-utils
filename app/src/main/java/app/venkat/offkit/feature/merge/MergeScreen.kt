@@ -16,10 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.ui.components.AppIcons
 import app.venkat.offkit.ui.components.FileRow
@@ -34,10 +31,10 @@ import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.components.OffkitSelectableFileList
 import app.venkat.offkit.ui.components.TAG_FILE_LIST_EMPTY
 import app.venkat.offkit.ui.components.TAG_JOB_RUN
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberPdfPicker
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Test tag of the options screen (its scaffold root). */
@@ -58,15 +55,8 @@ private const val MIN_FILES = 2
  */
 @Composable
 fun MergeScreen(onBack: () -> Unit, onOpenDocument: (Uri) -> Unit = {}) {
-    // Explicit initializer: the default factory caches the first Application process-wide
-    // (AndroidViewModelFactory.getInstance), which goes stale when tests create a fresh one.
-    val vm: MergeViewModel = viewModel {
-        MergeViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]))
-    }
+    val vm = appViewModel { MergeViewModel(it) }
     val items by vm.items.collectAsState()
-    val state by vm.jobState.collectAsState()
-    val saveError by vm.saveError.collectAsState()
-    val shareRequest by vm.shareRequest.collectAsState()
     // Screen state: the selected row, by index. Cleared on add and remove; follows a moved row.
     var selected by rememberSaveable { mutableStateOf<Int?>(null) }
     val picker = rememberPdfPicker(multiple = true) { uris ->
@@ -82,19 +72,11 @@ fun MergeScreen(onBack: () -> Unit, onOpenDocument: (Uri) -> Unit = {}) {
     }
 
     OffkitJobFlow(
+        vm = vm,
         tool = OffkitTool.MERGE,
         title = stringResource(R.string.screen_merge),
-        state = state,
         inputName = null,
         inputBytes = null,
-        saveError = saveError,
-        onSaveErrorShown = vm::clearSaveError,
-        shareRequest = shareRequest,
-        onShareHandled = vm::onShareHandled,
-        onCancel = vm::cancel,
-        onSave = vm::save,
-        onShare = vm::share,
-        onReset = vm::reset,
         onLeave = onBack,
         onOpen = onOpenDocument,
         errorActionLabel = stringResource(R.string.job_try_again),
@@ -199,26 +181,3 @@ private fun MergeOptions(
         )
     }
 }
-
-private val previewRows = listOf(
-    FileRow(key = "1", title = "Invoice-Oct.pdf", subtitle = "180 KB"),
-    FileRow(key = "2", title = "Statement-Q3.pdf", subtitle = "1.4 MB"),
-    FileRow(key = "3", title = "Contract-signed.pdf", subtitle = "720 KB"),
-)
-
-@Composable
-private fun MergeOptionsPreview(rows: List<FileRow>, selectedIndex: Int?) {
-    OffkitTheme { MergeOptions(rows, selectedIndex, {}, {}, {}, {}, {}, {}, {}) }
-}
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun MergeEmptyPreview() = MergeOptionsPreview(emptyList(), null)
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun MergeOneFilePreview() = MergeOptionsPreview(previewRows.take(1), null)
-
-@Preview(widthDp = 412, heightDp = 915)
-@Composable
-private fun MergeThreeSelectedPreview() = MergeOptionsPreview(previewRows, 1)

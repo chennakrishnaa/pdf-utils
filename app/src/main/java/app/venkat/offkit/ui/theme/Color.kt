@@ -42,10 +42,7 @@ val OffkitSurfaceContainerHigh = Color(0xFFF1ECE5)
 val OffkitSurfaceContainerHighest = Color(0xFFE9E3DB)
 
 val OffkitLink = Color(0xFFB0301F)
-val OffkitSuccessContainer = Color(0xFFE6F0E8)
 val OffkitOnSuccessContainer = Color(0xFF1E5A34)
-val OffkitDisabledContainer = Color(0xFFE9E3DB)
-val OffkitOnDisabled = Color(0xFF5E5A55)
 
 val OffkitLightColors = lightColorScheme(
     primary = OffkitPrimary,

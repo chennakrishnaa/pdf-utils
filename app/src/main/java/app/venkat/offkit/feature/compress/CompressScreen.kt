@@ -14,10 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.core.PickedFile
 import app.venkat.offkit.engine.CompressionLevel
@@ -32,9 +29,9 @@ import app.venkat.offkit.ui.components.OffkitRadioGroup
 import app.venkat.offkit.ui.components.OffkitScaffold
 import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.components.TAG_JOB_RUN
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.formatBytes
 import app.venkat.offkit.ui.components.rememberPdfPicker
-import app.venkat.offkit.ui.theme.OffkitTheme
 import app.venkat.offkit.ui.theme.OffkitTool
 
 /** Test tag of the options screen's root. */
@@ -73,36 +70,21 @@ fun CompressScreen(
     onOpenDocument: (Uri) -> Unit = {},
     takeReaderCopy: () -> ReaderCopyHandoff? = { null },
 ) {
-    // Explicit initializer: the default factory caches the first Application process-wide
-    // (AndroidViewModelFactory.getInstance), which goes stale when tests create a fresh one.
-    val vm: CompressViewModel = viewModel {
-        CompressViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]))
-    }
+    val vm = appViewModel { CompressViewModel(it) }
     // Opened from the reader's "Compress": its document, taken once (null after rotation or
     // process death, when the screen keeps what it has or shows its empty state).
     val take by rememberUpdatedState(takeReaderCopy)
     LaunchedEffect(vm) { take()?.let(vm::chooseReaderCopy) }
     val file by vm.file.collectAsState()
     val level by vm.level.collectAsState()
-    val state by vm.jobState.collectAsState()
-    val saveError by vm.saveError.collectAsState()
-    val shareRequest by vm.shareRequest.collectAsState()
     val picker = rememberPdfPicker(multiple = false) { uris -> uris.firstOrNull()?.let(vm::choose) }
 
     OffkitJobFlow(
+        vm = vm,
         tool = OffkitTool.COMPRESS,
         title = stringResource(R.string.screen_compress),
-        state = state,
         inputName = file?.name,
         inputBytes = file?.sizeBytes,
-        saveError = saveError,
-        onSaveErrorShown = vm::clearSaveError,
-        shareRequest = shareRequest,
-        onShareHandled = vm::onShareHandled,
-        onCancel = vm::cancel,
-        onSave = vm::save,
-        onShare = vm::share,
-        onReset = vm::reset,
         onLeave = onBack,
         onOpen = onOpenDocument,
         errorActionLabel = stringResource(R.string.action_choose_another),
@@ -182,29 +164,6 @@ private fun CompressOptions(
             text = stringResource(R.string.compress_note),
             modifier = Modifier.padding(top = 16.dp),
             testTag = TAG_COMPRESS_NOTE,
-        )
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 860)
-@Composable
-private fun CompressNoFilePreview() {
-    OffkitTheme {
-        CompressOptions(file = null, level = CompressionLevel.MEDIUM, onBack = {}, onChoose = {}, onLevel = {}, onRun = {})
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 860)
-@Composable
-private fun CompressFileChosenPreview() {
-    OffkitTheme {
-        CompressOptions(
-            file = PickedFile(android.net.Uri.EMPTY, "airtel-Nov-Dec.pdf", 2_400_000),
-            level = CompressionLevel.MEDIUM,
-            onBack = {},
-            onChoose = {},
-            onLevel = {},
-            onRun = {},
         )
     }
 }

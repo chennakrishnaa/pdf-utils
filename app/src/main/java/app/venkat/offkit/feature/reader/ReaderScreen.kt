@@ -93,6 +93,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
+import app.venkat.offkit.ui.components.appViewModel
 import app.venkat.offkit.ui.components.rememberPdfSaver
 import app.venkat.offkit.core.ReaderCopyHandoff
 import app.venkat.offkit.core.ReaderDocument as OpenReaderDocument
@@ -101,8 +102,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.venkat.offkit.R
 import app.venkat.offkit.engine.PageDims
 import app.venkat.offkit.engine.PdfError
@@ -235,10 +234,7 @@ fun ReaderScreen(
     onCompress: (ReaderCopyHandoff) -> Unit = {},
     onExtractText: (OpenReaderDocument) -> Unit = {},
 ) {
-    // Explicit initializer: the default factory caches the first Application process-wide.
-    val vm: ReaderViewModel = viewModel {
-        ReaderViewModel(checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]), createSavedStateHandle())
-    }
+    val vm = appViewModel { ReaderViewModel(it, createSavedStateHandle()) }
     val doc by vm.document.collectAsState()
 
     // The automatic picker ran (saved, so neither rotation nor process death launches it again).

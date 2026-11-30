@@ -133,9 +133,5 @@ class CompressViewModel(app: Application) : JobViewModel(app) {
             if (base.isEmpty() || base.all { it == '_' }) return fallback
             return base + SUFFIX + EXTENSION
         }
-
-        /** Saving in whole percent, rounded down but at least 1 when the file did get smaller. */
-        fun savingPercent(originalBytes: Long, newBytes: Long): Int =
-            app.venkat.offkit.ui.components.savingPercent(originalBytes, newBytes)
     }
 }

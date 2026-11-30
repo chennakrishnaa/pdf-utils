@@ -22,12 +22,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.ui.components.OffkitNavIcon
 import app.venkat.offkit.ui.components.OffkitLazyScaffold
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -101,25 +99,4 @@ internal fun readParagraphs(context: Context, asset: String): List<LicenceBlock>
     reflowLicenceText(context.assets.open(asset).bufferedReader(Charsets.UTF_8).use { it.readText() })
 } catch (_: IOException) {
     emptyList()
-}
-
-@Preview(widthDp = 412, heightDp = 700)
-@Composable
-private fun LicenceTextPreview() {
-    OffkitTheme {
-        LicenceTextContent(
-            title = "GNU AGPL v3",
-            paragraphs = listOf(
-                LicenceBlock("GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007", centred = true),
-                LicenceBlock("Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed."),
-            ),
-            onBack = {},
-        )
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 400)
-@Composable
-private fun LicenceTextLoadingPreview() {
-    OffkitTheme { LicenceTextContent(title = "Third-party notices", paragraphs = null, onBack = {}) }
 }

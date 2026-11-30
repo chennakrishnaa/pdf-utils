@@ -2,7 +2,6 @@ package app.venkat.offkit.ui.components
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.asPaddingValues
@@ -46,12 +45,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.R
 import app.venkat.offkit.ui.theme.OffkitDimens
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 /** Test tag of the Back navigation icon of [OffkitScaffold]. */
 const val TAG_ACTION_BACK = "action_back"
@@ -227,40 +224,6 @@ private fun OffkitBottomBar(content: @Composable () -> Unit) {
                     .navigationBarsPadding()
                     .padding(horizontal = OffkitDimens.screenPadding, vertical = OffkitDimens.bottomBarPaddingTop),
             ) { content() }
-        }
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 600)
-@Composable
-private fun OffkitScaffoldPreview() {
-    OffkitTheme {
-        OffkitScaffold(
-            title = stringResource(R.string.screen_compress),
-            navIcon = OffkitNavIcon.Back,
-            onNavigate = {},
-            bottomBar = {
-                OffkitPrimaryButton(
-                    text = stringResource(R.string.choose_pdf_first),
-                    onClick = {},
-                    enabled = false,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-        ) {
-            OffkitSectionHeader(stringResource(R.string.section_pdf))
-            OffkitFileSlot(stringResource(R.string.choose_pdf), stringResource(R.string.choose_pdf_hint), onClick = {})
-        }
-    }
-}
-
-@Preview(widthDp = 412)
-@Composable
-private fun OffkitTopBarClosePreview() {
-    OffkitTheme {
-        Column(Modifier.background(MaterialTheme.colorScheme.background), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OffkitTopBar(stringResource(R.string.screen_merge), OffkitNavIcon.Close) {}
-            OffkitTopBar(stringResource(R.string.screen_images), OffkitNavIcon.None) {}
         }
     }
 }

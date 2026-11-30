@@ -22,7 +22,6 @@ import androidx.compose.ui.platform.testTag
 import app.venkat.offkit.MainActivity
 import app.venkat.offkit.OnboardingSeenRule
 import app.venkat.offkit.R
-import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.ui.components.JobUiState
 import app.venkat.offkit.ui.components.hasUnsavedWork
 import app.venkat.offkit.ui.components.formatBytes
@@ -37,7 +36,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowToast
-import app.venkat.offkit.ui.components.pdfErrorMessage
 import app.venkat.offkit.ui.theme.OffkitTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,7 +45,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -78,25 +75,6 @@ class ComponentsTest {
     }
 
     // ---- pure helpers ----
-
-    @Test
-    fun pdfErrorMessageIsDistinctAndNonEmptyForEveryCase() {
-        val all = listOf(
-            PdfError.Encrypted,
-            PdfError.Corrupt,
-            PdfError.UnsupportedImage,
-            PdfError.OutOfMemory,
-            PdfError.Cancelled,
-            PdfError.NotImplemented,
-            PdfError.EngineCrashed,
-            PdfError.EngineUnavailable,
-            PdfError.TimedOut,
-            PdfError.Io(IOException("disk")),
-        )
-        val texts = all.map { rule.activity.getString(pdfErrorMessage(it)) }
-        texts.forEach { assertTrue(it.isNotBlank()) }
-        assertEquals(all.size, texts.toSet().size)
-    }
 
     @Test
     fun formatBytesValues() {

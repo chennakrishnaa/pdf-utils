@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.venkat.offkit.R
 import app.venkat.offkit.ui.components.AppIcons
@@ -39,7 +38,6 @@ import app.venkat.offkit.ui.components.OffkitNavIcon
 import app.venkat.offkit.ui.components.OffkitScaffold
 import app.venkat.offkit.ui.components.OffkitSectionHeader
 import app.venkat.offkit.ui.onboarding.OnboardingScreen
-import app.venkat.offkit.ui.theme.OffkitTheme
 
 const val TAG_ABOUT_VERSION = "about_version"
 const val TAG_ABOUT_LICENSE = "about_license"
@@ -246,14 +244,6 @@ private fun AppHeader(version: String?) {
                 )
             }
         }
-    }
-}
-
-@Preview(widthDp = 412, heightDp = 1400)
-@Composable
-private fun AboutPreview() {
-    OffkitTheme {
-        AboutContent(version = "1.0.0", onBack = {}, onOpenIntroduction = {}, onOpenSupport = {}, onOpenDocument = {}, onOpenLink = {})
     }
 }
 
