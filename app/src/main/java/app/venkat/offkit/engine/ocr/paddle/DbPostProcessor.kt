@@ -37,7 +37,19 @@ internal object DbPostProcessor {
      * Components of `prob > DB_THRESH` (8-connected) labelled 1..n in raster order of their first
      * pixel; 0 is background. Returns the component count, or -1 when [cancelled].
      */
-    fun label(prob: FloatArray, w: Int, h: Int, labels: IntArray, cancelled: () -> Boolean = { false }): Int {
+    fun label(prob: FloatArray, w: Int, h: Int, labels: IntArray, cancelled: () -> Boolean = { false }): Int =
+        label(prob, w, h, labels, cancelled, null)
+
+    /** Per-component pixel count, probability sum and coordinate sums, filled by [label]. */
+    private class Sums {
+        var count = IntArray(0); var sumP = DoubleArray(0); var mx = DoubleArray(0); var my = DoubleArray(0)
+    }
+
+    /**
+     * [label]; with [sums], the second pass also accumulates each component's [Sums] in raster
+     * order (the order [boxes] summed them in a separate pass, so the sums are the same).
+     */
+    private fun label(prob: FloatArray, w: Int, h: Int, labels: IntArray, cancelled: () -> Boolean, sums: Sums?): Int {
         var parent = IntArray(1024)
         var next = 1
         fun find(a: Int): Int {
@@ -77,6 +89,24 @@ internal object DbPostProcessor {
         // Second pass: roots to compact ids in raster order of first appearance.
         val compact = IntArray(next)
         var n = 0
+        if (sums != null) {
+            val count = IntArray(next); val sumP = DoubleArray(next); val mx = DoubleArray(next); val my = DoubleArray(next)
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    val i = row + x
+                    val l = labels[i]
+                    if (l == 0) continue
+                    val r = find(l)
+                    if (compact[r] == 0) compact[r] = ++n
+                    val c = compact[r]
+                    labels[i] = c
+                    count[c]++; sumP[c] += prob[i].toDouble(); mx[c] += x + 0.5; my[c] += y + 0.5
+                }
+            }
+            sums.count = count; sums.sumP = sumP; sums.mx = mx; sums.my = my
+            return n
+        }
         for (i in 0 until w * h) {
             val l = labels[i]
             if (l == 0) continue
@@ -97,18 +127,12 @@ internal object DbPostProcessor {
         maxBoxes: Int, cancelled: () -> Boolean = { false },
     ): List<TextBox>? {
         val labels = IntArray(w * h)
-        val n = label(prob, w, h, labels, cancelled)
+        // Labelling also sums count, probability and coordinates per component (one pass less).
+        val sums = Sums()
+        val n = label(prob, w, h, labels, cancelled, sums)
         if (n < 0) return null
         if (n == 0) return emptyList()
-        val count = IntArray(n + 1)
-        val sumP = DoubleArray(n + 1)
-        val mx = DoubleArray(n + 1)
-        val my = DoubleArray(n + 1)
-        for (y in 0 until h) for (x in 0 until w) {
-            val l = labels[y * w + x]
-            if (l == 0) continue
-            count[l]++; sumP[l] += prob[y * w + x].toDouble(); mx[l] += x + 0.5; my[l] += y + 0.5
-        }
+        val count = sums.count; val sumP = sums.sumP; val mx = sums.mx; val my = sums.my
         if (cancelled()) return null
         for (l in 1..n) if (count[l] > 0) { mx[l] /= count[l]; my[l] /= count[l] }
         val sxx = DoubleArray(n + 1); val syy = DoubleArray(n + 1); val sxy = DoubleArray(n + 1)
