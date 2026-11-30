@@ -1,0 +1,164 @@
+package app.venkat.offkit.properties.engine
+
+import app.venkat.offkit.engine.EngineSecurityTest
+import app.venkat.offkit.engine.HostilePdf
+import app.venkat.offkit.engine.HostilePdf.Companion.deflate
+import app.venkat.offkit.engine.HostilePdf.Companion.latin1
+import app.venkat.offkit.engine.MuPdfEngine
+import app.venkat.offkit.engine.ObjStmAsciiTest
+import app.venkat.offkit.engine.PdfError
+import app.venkat.offkit.engine.PdfInputException
+import app.venkat.offkit.engine.ops.RenderImageGate
+import app.venkat.offkit.properties.engine.Prop.chance
+import app.venkat.offkit.properties.engine.Prop.pick
+import com.artifex.mupdf.fitz.Document
+import com.artifex.mupdf.fitz.PDFDocument
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.SplittableRandom
+
+/**
+ * Properties of the reader's image gate ([RenderImageGate.checkPage]) over generated pages: RDR-3,
+ * RF-2, the over-refusal fix, H5-1, K7-1, M2-1, RF-7, W2. The oracle follows MuPDF's resource
+ * lookup (`pdf_lookup_resource` walks the whole resource stack; a form without `/Resources` runs
+ * on its parent's): an image drawn by a name that resolves to an oversized image must be refused,
+ * and the same page with that image made small must pass.
+ */
+class RenderImageGatePropertyTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    init { MuPdfEngine() }
+
+    /**
+     * A chain page → F0 → … → F(k-1) → `/Big Do`. [own] says which levels (0 = page, i+1 = form i)
+     * have their own resource dictionary; [home] maps each drawn name (`F0`…, `Big`) to the level
+     * whose dictionary holds it; [pad] adds that many benign entries per level (over 32 narrows);
+     * [shared] makes all own-resource forms share one dictionary object with the page;
+     * [maskForm] also references that form as a soft-mask group drawn before the chain (K7-1, M2-1);
+     * [subtype] is the forms' /Subtype (M2-1: MuPDF runs a drawn form whatever its subtype).
+     */
+    data class Page(
+        val k: Int, val own: List<Boolean>, val home: Map<String, Int>, val pad: List<Int>,
+        val shared: Boolean, val maskForm: Int?, val subtype: String,
+    )
+
+    private fun gen(r: SplittableRandom): Page {
+        val k = r.nextInt(5)
+        val own = List(k + 1) { it == 0 || r.chance(0.5) }
+        val shared = r.chance(0.2)
+        fun homeFor(level: Int): Int { // any level <= [level] with its own dictionary
+            val cands = (0..level).filter { own[it] }
+            return r.pick(cands)
+        }
+        val home = HashMap<String, Int>()
+        for (i in 0 until k) home["F$i"] = homeFor(i) // F$i is drawn at level i
+        home["Big"] = homeFor(k)
+        return Page(k, own, home, List(k + 1) { if (r.chance(0.5)) 33 + r.nextInt(10) else r.nextInt(5) }, shared,
+            if (k > 0 && r.chance(0.4)) r.nextInt(k) else null, "/Form")
+    }
+
+    private fun build(p: Page, bigIsBomb: Boolean): ByteArray {
+        val pdf = HostilePdf()
+        fun dict(level: Int): String {
+            if (p.shared) {
+                // One dictionary for every level that has its own: all names and the union of padding.
+                return "<</XObject<<" + (0 until p.pad.max()).joinToString("") { "/P$it 13 0 R" } +
+                    p.home.keys.joinToString("") { name -> "/$name ${target(name)}" } + ">>/ExtGState<</GS0 15 0 R>>>>"
+            }
+            val names = p.home.filter { it.value == level }.keys
+            val gs = if (level == 0) "/ExtGState<</GS0 15 0 R>>" else ""
+            return "<</XObject<<" + (0 until p.pad[level]).joinToString("") { "/P${level}_$it 13 0 R" } +
+                names.joinToString("") { "/$it ${target(it)}" } + ">>$gs>>"
+        }
+        pdf.add(1, "<</Type/Catalog/Pages 2 0 R>>")
+        pdf.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
+        pdf.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources 40 0 R/Contents 4 0 R>>")
+        pdf.add(40, dict(0))
+        val mask = if (p.maskForm != null) "/GS0 gs " else ""
+        pdf.stream(4, "", "q $mask${if (p.k > 0) "/F0 Do" else "200 0 0 200 0 0 cm /Big Do"} Q".latin1())
+        for (i in 0 until p.k) {
+            val res = if (p.own[i + 1]) "/Resources 4${i + 1} 0 R" else ""
+            if (p.own[i + 1]) pdf.add(41 + i, dict(i + 1))
+            val content = if (i + 1 < p.k) "/F${i + 1} Do" else "q 200 0 0 200 0 0 cm /Big Do Q"
+            pdf.stream(20 + i, "/Type/XObject/Subtype${p.subtype}/BBox[0 0 200 200]$res", ("/P0_0 Do " + content).latin1())
+        }
+        pdf.add(15, "<</Type/ExtGState" + (p.maskForm?.let { "/SMask<</S/Luminosity/G ${20 + it} 0 R>>" } ?: "") + ">>")
+        pdf.stream(13, "/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8", ByteArray(4))
+        // Declared size only: never decoded by the test; MuPDF would allocate about 4 GB for it.
+        val side = if (bigIsBomb) 65000 else 4
+        pdf.stream(10, "/Subtype/Image/Width $side/Height $side/ColorSpace/DeviceGray/BitsPerComponent 8", ByteArray(64))
+        return pdf.bytes()
+    }
+
+    private fun target(name: String) = if (name == "Big") "10 0 R" else "${20 + name.drop(1).toInt()} 0 R"
+
+    private fun refused(bytes: ByteArray): Boolean {
+        val f = File(tmp.root, "g.pdf").apply { writeBytes(bytes) }
+        val doc = Document.openDocument(f.path) as PDFDocument
+        try {
+            RenderImageGate.checkPage(doc, 0)
+            return false
+        } catch (e: PdfInputException) {
+            if (e.error == PdfError.OutOfMemory) return true
+            throw e
+        } finally {
+            doc.destroy()
+        }
+    }
+
+    private fun shrink(p: Page): Sequence<Page> = sequence {
+        if (p.shared) yield(p.copy(shared = false))
+        if (p.maskForm != null) yield(p.copy(maskForm = null))
+        if (p.subtype != "/Form") yield(p.copy(subtype = "/Form"))
+        for (l in p.pad.indices) if (p.pad[l] > 0) yield(p.copy(pad = p.pad.toMutableList().also { it[l] = if (it[l] > 33) 33 else 0 }))
+    }
+
+    @Test
+    fun anImageDrawnThroughTheResourceStackIsAlwaysChecked() {
+        Prop.forAll("a drawn oversized image is refused", 300, ::gen, ::shrink) { p ->
+            assertTrue("oversized image drawn by name /Big was not refused", refused(build(p, bigIsBomb = true)))
+        }
+    }
+
+    @Test
+    fun theSamePageWithASmallImagePasses() {
+        Prop.forAll("a page of small images passes", 300, ::gen, ::shrink) { p ->
+            assertTrue("page with only small images was refused", !refused(build(p, bigIsBomb = false)))
+        }
+    }
+
+    /**
+     * RF-7, W2, SR-1: an oversized DCT image behind any chain of prefix filters (spelled in full or
+     * abbreviated, with or without predictor parameters) is never accepted.
+     */
+    @Test
+    fun aDctBombBehindAnyFilterChainIsNeverAccepted() {
+        val bomb = EngineSecurityTest.progressiveJpegDeclaring(65500, 65500)
+        data class Chain(val filters: List<String>, val predictor: Boolean, val dctName: String)
+        Prop.forAll("DCT bomb behind a filter chain is refused", 300, { r ->
+            Chain(List(r.nextInt(4)) { r.pick("Fl", "FlateDecode", "AHx", "ASCIIHexDecode", "A85", "ASCII85Decode", "LZW", "RL") },
+                r.chance(0.3), r.pick("DCTDecode", "DCT"))
+        }, { c -> Prop.shrinkList(c.filters).map { c.copy(filters = it) } + sequenceOf(c.copy(predictor = false)) }) { c ->
+            var data = bomb
+            for (f in c.filters.reversed()) data = when (f) {
+                "Fl", "FlateDecode" -> deflate(data)
+                "AHx", "ASCIIHexDecode" -> ObjStmAsciiTest.ahx(data)
+                "A85", "ASCII85Decode" -> ObjStmAsciiTest.a85(data)
+                else -> data // LZW / RunLength: labelled only; the gate must not read past them
+            }
+            val names = (c.filters + c.dctName).joinToString("") { "/$it" }
+            val parms = if (c.predictor && c.filters.isNotEmpty()) "/DecodeParms[<</Predictor 12/Columns 8>>${" null".repeat(c.filters.size)}]" else ""
+            val pdf = HostilePdf()
+            pdf.add(1, "<</Type/Catalog/Pages 2 0 R>>")
+            pdf.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
+            pdf.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject<</Im0 10 0 R>>>>/Contents 4 0 R>>")
+            pdf.stream(4, "", "q 200 0 0 200 0 0 cm /Im0 Do Q".latin1())
+            pdf.stream(10, "/Type/XObject/Subtype/Image/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter[$names]$parms", data, flate = false)
+            assertTrue("DCT bomb behind [$names]$parms was accepted", refused(pdf.bytes()))
+        }
+    }
+}
