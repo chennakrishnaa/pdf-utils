@@ -1,6 +1,6 @@
 # Proofs
 
-Z3 scripts that check arithmetic invariants of the Kotlin code. Each script models a few
+Z3 scripts that check arithmetic invariants of the Kotlin code, and plain-Python explicit-state models (`remote_ordering.py`) of the engine process protocol. Each script models a few
 Kotlin lines (quoted with file:line in the script), asserts the negation of an invariant
 under the preconditions the code establishes, and prints `PROVED` (unsat) or a model
 (sat, a counterexample). A proof holds only if the quoted lines were transcribed correctly,

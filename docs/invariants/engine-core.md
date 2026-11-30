@@ -14,12 +14,19 @@ abstracted to Reals with a stated error allowance, noted in the entry.
 | Status | Count | Entries |
 |---|---|---|
 | PROVED (SMT) | 12 | 01, 03, 04, 05, 06, 07, 09, 12, 14, 15, 22, 23 |
-| PROVED (exhaustive) | 3 | 02, 13, 20 |
-| PROVED (argument) | 4 | 11, 16, 17, 18 |
+| PROVED (exhaustive) | 7 | 02, 13, 20, 27 (real code over the whole domain); 33, 34, 35 (explicit-state model explored exhaustively, tied to the real code by tests) |
+| PROVED (argument) | 12 | 11, 16, 17, 18, 19, 24, 25, 26, 28, 30, 31, 32 (each with a test of the real code) |
 | COUNTEREXAMPLE | 4 | 08, 10, 21, 29 |
-| TESTED ONLY | 1 | 24 |
-| OPEN | 5 | 19, 25, 26, 27, 28 |
-| **Total** | **29** | |
+| TESTED ONLY | 0 | |
+| OPEN | 0 | |
+| **Total** | **35** | |
+
+Also a path-level counterexample to the assumption A-INPUT: the UI-side output watch
+(remote/RemoteEngine.kt:363) does not pass through the 1 GiB cap. It is harmless; see A-INPUT
+below.
+
+To run everything: `proofs/README.md` (Z3 scripts and the Python models) and
+`./gradlew testDebugUnitTest --tests 'app.venkat.offkit.invariants.engine.*'`.
 
 ## Assumptions the proofs rest on
 
@@ -28,15 +35,34 @@ abstracted to Reals with a stated error allowance, noted in the entry.
   TESTED (I1-24); `PaddlePipeline.recognize` checks only `gray.size >= width * height`
   (ocr/paddle/PaddlePipeline.kt:47). Load-bearing for I1-12, I1-14 (the script shows I1-14 fails
   without it) and I1-13.
-- **A-INPUT**: the PDF lengths passed to `DecryptCopyOp.maxOutputBytes` (ops/DecryptCopyOp.kt:93,
-  remote/RemoteEngine.kt:363) and scanned by `ObjStmScan` (ObjStmScan.kt:424) are <= 1 GiB
-  (`ImageLimits.MAX_INPUT_PDF_BYTES`, the input cap of `PdfInputs`). Not checked at the point of
-  use. Load-bearing for I1-22 (the script shows overflow without it) and I1-23.
+- **A-INPUT**: the PDF lengths used by `DecryptCopyOp.maxOutputBytes` and the `ObjStmScan`
+  budget are <= 1 GiB (`ImageLimits.MAX_INPUT_PDF_BYTES`). Where the cap is enforced, path by path:
+  - `ObjStmScan.check` (the budget's `size`, ObjStmScan.kt:424/456) is called only from
+    `PdfInputs.openImpl` (engine/PdfInputs.kt:185), right after the cap at :179
+    (`file.length() > MAX_INPUT_PDF_BYTES` -> OutOfMemory). Every engine open goes through
+    `openImpl` (`open`, `openForReader`, :153/:171). The other entry, `lexToken` (:110-111), is a
+    test hook with no caller in app/src/main. **Holds** (I1-23).
+  - Engine side `DecryptCopyOp.kt:93`: the document was opened by `PdfInputs.openForReader`
+    (DecryptCopyOp.kt:75), so the cap was checked on the same file. **Holds** (I1-22).
+  - UI side `RemoteEngine.kt:363` (`outputWatch`, called at :339 before the request is sent):
+    **does not pass through the cap**; the engine checks it only later. As a "every path passes
+    the cap" claim this is a counterexample. It is harmless for the arithmetic: `I1-22b` proves
+    no overflow for any length < 2^62 - 160 MiB, and no Android file system allows such a file
+    (ext4: 16 TiB). An over-cap file is then refused by the engine (OutOfMemory) before any
+    output is written. Severity: none.
+  - Both checks read `length()` again later (ObjStmScan via `ch.size()`, DecryptCopyOp via
+    `pdf.length()`): a file that grows between the check and the use would escape the cap. The
+    inputs are app-private copies in `cache/jobs` that only the app writes, so this is not
+    reachable from a file's content.
 - **A-CLAMP**: every `TextBox` that reaches `BoxSampler.sample` has its corners in
   `[0, pageW] x [0, pageH]`: true for the only producer, `DbPostProcessor.boxes`
   (ocr/paddle/DbPostProcessor.kt:159-160, `coerceIn`; the corners are finite because
   `rx, ry > 0` and the moments are finite). `TextBox` is `internal`, so nothing else in the app
   builds one. I1-29 shows the sampler is unsafe without it.
+- **A-KILL** (I1-34): `connector.kill(pid)` (Process.killProcess, same UID) really ends the
+  engine process, so a call that gave up never shares a process with the next call. The model
+  shows that without it a cancelled request can stop seeing its cancel (the next call's cancel
+  overwrites `cancelledId`) and run on.
 - **A-FP** (I1-12, I1-14): IEEE double rounding in a few sums and divisions is covered by a
   stated relative allowance (1e-9 and 1e-12) far above the real error bound.
 
@@ -180,10 +206,17 @@ matter if another caller ever built `TextBox`es.
 ### OCR file, wire and process limits
 
 **I1-19 — the reply's evidence pool never exceeds `2 * OcrLimits.MAX_MARKS` entries (the
-decoder drops the whole pool above that, EngineWire.kt:691).** OPEN. Requires the engine side to
-cap marks per text at MAX_MARKS before `encodeOcr`; I did not trace where `marks`/`fullMarks`
-are capped in `PaddleConfidenceFilter`/`OcrPageOp`. If false: evidence silently lost (no
-safety impact).
+decoder drops the whole pool above that, EngineWire.kt:691).** PROVED (argument + test).
+*Proof.* The only `PdfOcrText.Ok` the engine builds is at ops/OcrPageOp.kt:112 (grep of
+app/src/main: the other construction is the decoder, EngineWire.kt:765). Its `marks` and
+`fullMarks` are the third components of `OcrLimits.cleanMarked` (OcrPageOp.kt:108-109), which
+stops adding at `out.size >= MAX_MARKS` (PdfPageRenderer.kt:420). The pool built by
+`ocrBundle`/`encodeMarks` (EngineWire.kt:650-680) gets at most one new entry per mark
+(`pool.getOrPut`), over the two lists, so it has at most 2 x MAX_MARKS = 4000 entries, which is
+exactly what `decodePool` accepts. ∎ Tests (`WireBudgetTest.i1_19_*`, Robolectric Parcel):
+cleanMarked caps 5000 marks to 2000; a reply with 2000 + 2000 distinct entries decodes with every
+mark's evidence; one more entry (possible only by building `Ok` by hand) loses the whole pool, so
+the cap is load-bearing.
 
 **I1-20 — the OCR output file is at most `OcrLimits.MAX_FILE_BYTES`.** PROVED (exhaustive) +
 argument: `ExhaustiveInvariantsTest.i1_20` runs the real UTF-8 encoder over all 0x110000 code
@@ -207,36 +240,149 @@ remote/RemoteEngine.kt:363 (output watch cap).
 Relied on: ObjStmScan.kt:456.
 
 **I1-24 — `OcrPageOp.scaleFor` returns a positive scale whose render is within MAX_PIXELS (12 M)
-and MAX_SIDE (30000).** TESTED ONLY (`RandomizedInvariantsTest.i1_24`: 200,000 random sizes over
-1e-6..1e38 pt and a 14 x 14 grid of edge sizes including Float.MIN_VALUE and Float.MAX_VALUE;
-all pass). Relied on: A-SIDE (every OCR entry above) and OcrPageOp.kt:139. Not proved: after 64
-shrink steps (OcrPageOp.kt:258-263) the function returns `s` without checking the caps. A
-proof needs the Float rounding of `ceil(pt * s)` against the 0.999 steps. I did not attempt
-that in Z3's FP theory (sqrt and the 64-step loop make it a large query).
+and MAX_SIDE (30000); in particular its unchecked exit after 64 shrink steps
+(ops/OcrPageOp.kt:258-263) is never reached.** PROVED (argument), backed by
+`ScaleForBoundaryTest` (deliberate boundary search: every Float exponent including subnormals
+x 5 mantissas, paired with each other and with page sizes; sides within ulps of 7200 pt where
+`w * 300/72` meets 30000; sizes within ulps of the 12 M pixel bound at 41 aspect ratios
+2^-20..2^20; extreme ratios down to Float.MIN_VALUE x Float.MAX_VALUE; 200k random Float bit
+patterns. It checks the caps AND that at most 2 shrink steps were used), and
+`RandomizedInvariantsTest.i1_24`.
+Relied on: A-SIDE (I1-12/13/14), OcrPageOp.kt:139-141 (`.toInt()` of the sizes).
+Input bound: w, h are finite positive Floats, enforced by `pageDimsOf` (ops/RenderPageOp.kt:34),
+the only source of `dims` at OcrPageOp.kt:137.
+*Proof.* Let d0 = min(300/72, sqrt(12e6/(wh)), 30000/w, 30000/h) (exact reals). (1) Every term
+is positive and >= 3.2e-35 because w, h <= 3.41e38 (so wh <= 1.17e77 in double, no overflow,
+and wh >= 2e-90, no underflow to 0), hence above the smallest normal Float (1.18e-38): s0 and
+every shrink step stay normal Floats, so each Float rounding has relative error <= 2^-24. (2) The
+double evaluation of the terms (one division, one division + sqrt) and `toFloat` give
+s0 <= d0 (1 + 6e-8). The step `s *= 0.999f` multiplies by 0.999f = 0.99900001287 and rounds, so
+after k steps s_k <= d0 (1 + 6e-8) c^k with c = 0.99900001287 (1 + 2^-24) < 0.9990000725.
+(3) `scaled` = ceil(pt.toDouble() * s.toDouble()): a product of two 24-bit significands is exact
+in a double, so x = w s_k and y = h s_k are exact and pw = ceil(x), ph = ceil(y).
+(4) Sides: x <= 30000 (1 + 6e-8) c^k; for k >= 1 this is <= 29970.003 < 30000, so pw, ph <= 30000;
+for all k, x, y <= X = 30000.002. (5) Pixels: xy <= 12e6 (1 + 6e-8)^2 c^(2k) = P_k, and
+pw ph < (x + 1)(y + 1) = xy + x + y + 1 with x + y <= X + P_k / X <= 30400.01 (for a fixed
+product the sum is largest at the extreme side). For k = 2: P_2 <= 12e6 * 0.9960063 = 11,952,076,
+so pw ph < 11,952,076 + 30,401.01 < 12,000,000. (6) pw, ph >= 1 because x, y > 0. So the loop
+returns at the latest at its 3rd iteration (k = 2); the 64-iteration exit is unreachable. ∎
 
 **I1-25 — `EngineWire.fitOcr`'s final fallback (EngineWire.kt:614, returned without measuring)
-is within `MAX_REPLY_BYTES`.** OPEN. True by inspection, since it holds 3 ints and a short
-string, but no test here measures it with a Parcel (needs Robolectric).
+is within `MAX_REPLY_BYTES`.** PROVED (argument + test). `ocrBundle(r, [], {}, false, false)`
+puts exactly the keys `kind` (the constant "ocrOk"), `units`, `fullUnits`, `truncated` (three
+Ints): its parcel size does not depend on `r`. `WireBudgetTest.i1_25_fallbackIsSmall` measures
+it with a real Parcel (<= 1024 bytes, key set exactly those four).
 
-**I1-26 — `ImagePages.readKept`: after sorting, edit spans are disjoint and within [0, end], so
-`k = span.start - pos >= 0` (ImagePages.kt:154).** OPEN. The spans come from one forward pass of
-`jpegScan` (each segment is either metadata or a rewrite, never both), which suggests
-disjointness, but I did not write the argument or a test.
+**I1-30 — every `encodeOcr` of an `Ok` reply is at most `MAX_REPLY_BYTES` when written to a
+Parcel.** PROVED (argument + test). *Proof by the return paths of `fitOcr`
+(EngineWire.kt:581-615):* `whole` is returned only if measured <= budget; in step 1 `bare` was
+measured <= budget before the branch that can return it, and each prefix bundle is returned only
+if measured <= budget; in step 2 a bundle is returned only if measured <= budget; step 3 is
+measured; the only unmeasured return is the step-4 fallback, I1-25. ∎ Tests
+(`WireBudgetTest.i1_30_*`): the worst case the engine can produce (2000 + 2000 marks each with a
+distinct 512-step evidence entry, 3000 anchors of 64 units: about 20 MB of advisory data) and 60
+random replies, all measured <= 256 KiB.
 
-**I1-27 — ObjStmScan's ASCII decoder writes at most 4 bytes per loop iteration, so
-`o <= out.size - 4` (ObjStmScan.kt:347) keeps every write in range.** OPEN. By inspection every
-branch writes at most 4 bytes (`z`: 4, group end: 4, `~`: <= 3, hex: 1), but this has no
-randomized test of the real code here.
+**I1-31 — what the encoder keeps is decoded as sent: units, fullUnits and truncated always; the
+marks of each text either all (positions and kinds) or none, the full text's dropped before the
+filtered text's; the anchors as a prefix; each surviving evidence entry equal.** PROVED (argument
++ test). The engine's marks satisfy every decoder condition (EngineWire.kt:722-748): cleanMarked
+keeps them in order, non-overlapping, non-empty and within the cleaned text (PdfPageRenderer.kt:
+418-426), the engine never sets `original` (only the UI makes CORRECTED marks), and its kinds are
+known names. Its anchors satisfy `decodeAnchors`: `anchorWords` keeps only letters-only words
+of MIN_ANCHOR_LENGTH..MAX_ANCHOR_UNITS units, at most MAX_ANCHORS (ocr/PaddleConfidenceFilter.kt:
+84-100). Tested by `checkReply` in the I1-30 tests.
 
-**I1-28 — `RenderLimits.check` / `scaledWidth`: `left.toLong() + width` and
-`ceil(pt * scale).toLong()` cannot wrap for checked requests.** OPEN (not reached; low risk: all
-operands are Int or Float widened to Long/Double).
+**I1-32 — `fitOcr` terminates.** PROVED (argument). Step 1: `n = n * 3 / 4` < n for n >= 1. Step
+2: the outer loop is entered only with size > budget (else it has returned), so the inner loop
+drops at least one entry per outer iteration, and `dropped` is bounded by `order.size`.
+
+**I1-26 — `ImagePages.readKept`: the edit spans (metadata spans and rewrite spans, merged and sorted
+at ImagePages.kt:106-107) are disjoint and within [2, end], so `k = span.start - pos >= 0`
+(ImagePages.kt:154) and the final `end - pos >= 0`.** PROVED (argument + test).
+*Proof.* `jpegScan` (ImagePages.kt:307-375) reads forward only. A span is recorded only for the
+segment being read, as `[markerStart, r.pos + payload)`, where markerStart is the position of
+that segment's first `FF`, and at most one span per segment (`if` / `else if`); the segment is
+then skipped to exactly that span end (`r.skip(payload)`, or the scan returns null). So the next
+markerStart is >= the previous span's end: spans are produced in strictly increasing,
+non-overlapping order, the first at >= 2 (after SOI), and `end` = r.pos after the EOI marker,
+which is past every span. Sorting the union of two sub-sequences of one ascending disjoint
+sequence keeps it ascending and disjoint. ∎ Test: `ScannerInvariantsTest.i1_26` (20,000 random
+JPEGs with JFIF/Exif/ICC/Adobe/Photoshop/COM/APPn/DQT/DHT segments, fill bytes, garbage between
+segments, stuffed entropy data; over 10,000 of them with edits).
+
+**I1-27 — ObjStmScan's ASCII decoder (`ObjStmScan.AsciiDecoder.decode`, ObjStmScan.kt:344-407)
+writes at most 4 bytes per loop iteration, so the loop guard `o <= out.size - 4` (:347) keeps
+every write inside `out`.** PROVED (exhaustive + argument).
+*Argument.* One iteration consumes one input byte c and, by branch: a85 digit: 4 bytes when it
+completes a group (count == 4), else 0; `z` at count 0: 4; `~`: 1, 2 or 3 bytes for count 2, 3,
+4, else 0; other: 0 (white space, or `ended`). Hex: a second digit 1 byte, `>` with an odd digit
+pending 1 byte, else 0. The count of bytes depends only on (mode, count, c), never on `word`, and
+count is in 0..4 (a85) or 0..1 (hex) because each branch that increments it resets it at the
+bound. With o <= out.size - 4 at the start of the iteration, at most 4 writes end at
+o + 4 <= out.size. ∎ Exhaustive test (`ScannerInvariantsTest.i1_27_asciiDecoderWritesAtMostFourPerStep`)
+over all (mode, reachable count, byte 0..255), with and without white space in the prefix, into
+a 4-byte buffer: no out-of-range write, `produced` <= 4. Plus 20,000 random streams with random
+chunking and buffer room.
+
+**I1-28 — `RenderLimits.check`: `left.toLong() + width` and `ceil(pt * scale).toLong()` cannot
+wrap; the comparison is right for every request and page.** PROVED (argument + test).
+`left`, `top`, `width`, `height` are Ints, so the Long sums are < 2^32 (no wrap). `scaled`
+(PdfPageRenderer.kt:213) multiplies two Floats as doubles (exact) and takes `ceil`; for finite
+positive pt and scale in (0, 16] the product is <= 5.5e39, and Kotlin's `Double.toLong()`
+saturates at Long.MAX_VALUE instead of wrapping, so a huge page compares as larger than any
+request: the check never refuses wrongly nor accepts past a real edge. The pixel product is a
+Long product of two Ints (< 2^62). Test: `ScannerInvariantsTest.i1_28` at the Int and Float
+extremes (Float.MAX_VALUE and Float.MIN_VALUE pages, Int.MAX_VALUE offsets).
+
+### Engine process ordering (RemoteEngine / EngineServer)
+
+Model: `proofs/engine-core/remote_ordering.py` (plain Python, explicit states, breadth-first over
+every interleaving). Each model also runs a broken variant of the mechanism, which must and does
+give a counterexample; this shows the mechanism is load-bearing and the checker can find
+violations. Tie to the real code: `RemoteOrderingTest` (Robolectric, real RemoteEngine and
+EngineServer).
+
+**I1-33 — a call accepts only the result of its own request, and request ids strictly increase
+for the life of a RemoteEngine (across rebinds and kills).** PROVED (exhaustive model, 3 calls,
+2946 states). Relied on: the caller of every `call()` decodes the bundle as the reply to its
+request. Established: `nextId` is a RemoteEngine field incremented under `lock`
+(remote/RemoteEngine.kt:168, :464), each attempt has its own queue and callback object
+(:465-478), and the callback keeps an event only `if (requestId == id)`. The adversary in the
+model delivers late results to old callbacks and invokes any callback with any issued id.
+Variants: a session-wide queue with the filter, or a per-call queue without it, each fails under
+that adversary (with the real server, which always answers on the request's own callback with
+its own id, EngineServer.kt `handle`, either alone would do: the two are a double defence).
+Test: `i1_33_eachCallGetsItsOwnResult_idsIncrease` (a service that sends a stale id on the new
+callback and late results on every old callback before the right one; ids increase across
+`release()`).
+
+**I1-34 — on the server a request observes cancellation only through a cancel of its own id, and
+while it runs a cancel it received is never overwritten.** PROVED (exhaustive model, 126 states)
+under A-KILL. Relied on: ops return `Cancelled` and stop at the first `isCancelled()`
+(EngineServer.kt `isCancelled() = clientGone || cancelledId.get() == id`). Established: run and
+cancel are `oneway` on one binder (IEngineService.aidl), so they arrive in the order sent. One
+worker thread runs requests in order (EngineServer.kt:64). The client cancels only its current
+request (RemoteEngine.kt:596-603) and then either receives the result or kills the process.
+Variant "kill fails": request 0 is cancelled, the next call sends run(1), cancel(1) to the same
+process, and request 0 runs on with `cancelledId = 1`. Test: `i1_34_onlyOwnCancelStopsARequest`
+(cancels of ids 4, 6 and Long.MIN_VALUE + 1 during request 5 do not stop it; cancel(7) stops 7).
+
+**I1-35 — a death of the engine during a call is never missed: the call either sees `lost` when
+it starts (and retries on a new binding) or finds `Event.Lost` in its own queue.** PROVED
+(exhaustive model of the four @Volatile accesses under sequential consistency, JLS 17.4.4).
+Relied on: the wait loop ends on Lost instead of running to its time limit. Established: the
+attempt publishes its queue BEFORE reading `lost` (RemoteEngine.kt:465-470); `markLost` writes
+`lost` BEFORE reading `events` (:143-146). Variant (read `lost` first): the death is missed (trace
+in the script output). Test: `i1_35_deathAroundCallStartIsNeverMissed` (150 calls, each racing a
+death 0-2 ms after the bind; every call ends EngineCrashed/EngineUnavailable in < 5 s against a
+60 s limit).
 
 ## Left out
 
-Not inventoried: `core/` beyond what the engine uses (`RecentFiles`, `DisplayNames`, `UriIo`,
-`JobViewModel`, `PdfJobs`, `TextExport`/`DocxWriter`), `PdfReader`, `ReadingOrder`, the
-`ObjStmScan` tokenizer state machine, `ObjectGraph` budgets, `EngineServer`/`RemoteEngine`
-concurrency (request ids, watchdog ordering), `ColorSpaceGate`, `CompressOp`'s resample sizes
-and `ImagePages` page geometry (Float layout). Concurrency ordering and the wire budget for the
-anchor and mark arrays are the most important of these to look at next.
+Assigned to another worker: the rest of `core/` (`RecentFiles`, `DisplayNames`, `UriIo`,
+`JobViewModel`, `PdfJobs`, `TextExport`/`DocxWriter`, `PdfReader`). Not inventoried here: the
+`ObjStmScan` tokenizer state machine, `ObjectGraph` budgets, `ColorSpaceGate`, `ReadingOrder`,
+`CompressOp` resample sizes, `ImagePages` page geometry (Float layout), and the wait loop's time
+accounting in RemoteEngine (freeze discounts, `FROZEN_DEATH_GAP_MS` classification), which
+would need a timed model.
