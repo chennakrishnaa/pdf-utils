@@ -161,4 +161,49 @@ class RenderImageGatePropertyTest {
             assertTrue("DCT bomb behind [$names]$parms was accepted", refused(pdf.bytes()))
         }
     }
+
+    /**
+     * K7-1: an object reached first in other roles (an image's /SMask, an ICC profile, an /Annots
+     * entry, an ExtGState soft-mask group) and then drawn by `Do` is checked in its drawn role. T is
+     * either an oversized image or a form that draws one; the decoys come first in every order.
+     */
+    @Test
+    fun anObjectFirstReachedInAnotherRoleIsCheckedWhenDrawn() {
+        data class K(val tIsForm: Boolean, val decoys: List<String>, val drawDecoyFirst: Boolean, val bigBomb: Boolean)
+        val huge = "/Subtype/Image/Width 60000/Height 60000/ColorSpace/DeviceRGB/BitsPerComponent 8"
+        val small = "/Subtype/Image/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8"
+        fun build(k: K): ByteArray {
+            val pdf = HostilePdf()
+            val xo = StringBuilder()
+            var annots = ""
+            var gs = ""
+            var pre = ""
+            k.decoys.forEachIndexed { i, d ->
+                when (d) {
+                    "smask" -> { pdf.stream(30 + i, "$small/SMask 11 0 R", ByteArray(192)); xo.append("/B$i ${30 + i} 0 R"); if (k.drawDecoyFirst) pre += "q 10 0 0 10 0 0 cm /B$i Do Q " }
+                    "icc" -> { pdf.stream(30 + i, "/Subtype/Image/Width 8/Height 8/ColorSpace[/ICCBased 11 0 R]/BitsPerComponent 8", ByteArray(192)); xo.append("/B$i ${30 + i} 0 R"); if (k.drawDecoyFirst) pre += "q 10 0 0 10 0 0 cm /B$i Do Q " }
+                    "annots" -> annots = "/Annots[11 0 R]"
+                    else -> { gs = "/ExtGState<</G0<</SMask<</S/Luminosity/G 11 0 R>>>>>>"; if (k.drawDecoyFirst) pre += "/G0 gs " }
+                }
+            }
+            xo.append("/T 11 0 R")
+            pdf.add(1, "<</Type/Catalog/Pages 2 0 R>>")
+            pdf.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
+            pdf.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject<<$xo>>$gs>>/Contents 4 0 R$annots>>")
+            pdf.stream(4, "", "q $pre Q q 200 0 0 200 0 0 cm /T Do Q".latin1())
+            val bomb = if (k.bigBomb) huge else small
+            if (k.tIsForm) {
+                pdf.stream(11, "/N 3/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</C 12 0 R>>>>", "/C Do".latin1())
+                pdf.stream(12, bomb, ByteArray(64))
+            } else {
+                pdf.stream(11, "$bomb/N 3", ByteArray(64))
+            }
+            return pdf.bytes()
+        }
+        Prop.forAll("an object drawn after another role is checked", 400, { r ->
+            K(r.chance(0.5), List(1 + r.nextInt(3)) { r.pick("smask", "icc", "annots", "gsmask") }.distinct(), r.chance(0.5), true)
+        }, { k -> Prop.shrinkList(k.decoys).filter { it.isNotEmpty() }.map { k.copy(decoys = it) } + (if (k.drawDecoyFirst) sequenceOf(k.copy(drawDecoyFirst = false)) else emptySequence()) }) { k ->
+            assertTrue("drawn oversized image (via ${if (k.tIsForm) "form" else "image"} T) after roles ${k.decoys} was not refused", refused(build(k)))
+        }
+    }
 }
