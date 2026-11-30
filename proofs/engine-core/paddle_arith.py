@@ -48,7 +48,7 @@ report("I1-12 PilResize accumulator fits in Int", s)
 #   engine/ocr/paddle/BoxSampler.kt:39   val bh = hypot(dx - ax, dy - ay)
 #   :44-46  regW = max(1, rx1 - rx0); regH = max(1, ry1 - ry0)
 #           val f = max(1, min((bh / HEIGHT / 1.5).toInt(), min(regW, regH)))     (HEIGHT = 48)
-#   :53     for (yy in by0 until by0 + f) { ... for (xx in bx0 until bx0 + f) s += gray[..] and 0xFF }
+#   :59     for (yy in by0 until by0 + f) { ... for (xx in bx0 until bx0 + f) s += gray[..] and 0xFF }
 #   The quad corners are clamped to [0, pageW] x [0, pageH] (DbPostProcessor.kt:159-160), so
 #   bh <= sqrt(pw^2 + ph^2); regW <= pw, regH <= ph (rx0 >= 0, rx1 <= pw).
 # Abstraction: bh / 48 / 1.5 computed in doubles; f <= bh/72 * (1 + 1e-12) (truncation rounds down).
@@ -74,9 +74,10 @@ report("I1-14' without the side cap (expect COUNTEREXAMPLE: assumption A is load
 #   :41-46  rx0 = floor(..).toInt().coerceIn(0, pw - 1); rx1 = min(pw, ceil(..).toInt() + 1)
 #           regW = max(1, rx1 - rx0); f = max(1, min(t, min(regW, regH)))   (t = any Int >= 0)
 #           rw = regW / f; rh = regH / f
-#   :50     if (f == 1) gray[(ry0 + yi) * pw + rx0 + xi]
-#   :52-53  bx0 = rx0 + xi * f;  xx in bx0 until bx0 + f
-#   :57-69  maxX = rw - 1.001; x = min(x, maxX); if (x < 0) x = 0.0; xi = x.toInt()
+#   :54     if (f == 1) gray[(ry0 + yi) * pw + rx0 + xi]   (in reg; the f == 1 loop reads
+#   :115-119        gray[r0 + xi], gray[r0 + xj], gray[r1 + ..] with r0 = (ry0 + yi) * pw + rx0)
+#   :58-59  bx0 = rx0 + xi * f;  xx in bx0 until bx0 + f
+#   :65, :76-85, :95, :107  maxX = rw - 1.001; x = min(x, maxX); if (x < 0) x = 0.0; xi = x.toInt()
 #           xj = min(xi + 1, rw - 1)            (and the same for y)
 # From the clamp, x is in [0, max(0, rw - 1.001)] or NaN (NaN.toInt() = 0), so xi is in
 # [0, rw - 1]: modelled as an Int xi with 0 <= xi <= rw - 1 (and xi = 0 when rw = 1).

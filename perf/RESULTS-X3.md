@@ -1,7 +1,12 @@
 # X3: Enhanced OCR Kotlin pre/post-processing, bit-identical speed-ups
 
-Branch commits: 67991a1 (BoxSampler), c42a7cd (PilResize), 3ea5981 (CtcDecoder), 05a648c
-(DbPostProcessor). Each function's outputs are the same as before, bit for bit.
+Kept: 67991a1 (BoxSampler, 1.37x) and 3ea5981 (CtcDecoder, 1.34x). Their outputs are the same as
+before, bit for bit.
+
+**Not kept: PilResize (c42a7cd) and DbPostProcessor (05a648c).** Both changes were bit-identical
+too. Measured on twocol they gave 1.02x (PilResize) and 0.99x (DbPostProcessor), which is within
+noise, so they were reverted (5a39e39) rather than merged as added complexity. Their measurements
+stay below as the record.
 
 ## Method
 
@@ -35,9 +40,11 @@ Branch commits: 67991a1 (BoxSampler), c42a7cd (PilResize), 3ea5981 (CtcDecoder),
 
 ## Whole OCR page
 
-On twocol, the medians save about 19 ms (BoxSampler), 1 ms (PilResize), 5.5 ms (CtcDecoder) and
-0-1 ms (DbPostProcessor): about 26 ms in all. The page takes 5.26 s end to end (BASELINE), so the
-saving is about **0.5% of the page**. On paras (1.72 s) it is about 7 ms, or 0.4%. ONNX Runtime
+On twocol, the kept changes save about 19 ms (BoxSampler) and 5.5 ms (CtcDecoder) by their
+medians: about 24.5 ms in all. The page takes 5.26 s end to end (BASELINE), so the saving is
+about **0.5% of the page**. On paras (1.72 s) the saving is about 6 ms, or 0.35%. The reverted
+PilResize and DbPostProcessor changes would have added about 1-2 ms on twocol, which is within
+noise. ONNX Runtime
 inference is the rest, as expected. The estimates in BASELINE.md (#4: 3-6x, #5: 2-4x, #6: 2-3x,
 #8: about 2x) assumed changes to the arithmetic, which the bit-identical bar rules out.
 
@@ -54,7 +61,7 @@ inference is the rest, as expected. The estimates in BASELINE.md (#4: 3-6x, #5: 
   - When vx (or uy) is exactly ±0, a column's x (or a row's y) is computed once, because
     `gv * vx` is then the same signed zero in every row. In practice DB boxes are rarely exactly
     axis-aligned, so this path seldom applies.
-- **PilResize**: the vertical pass now runs rows outer, with an `IntArray` row accumulator. Each
+- **PilResize (reverted, within noise)**: the vertical pass ran rows outer, with an `IntArray` row accumulator. Each
   column still adds its taps in the same order, and the sums are Int sums, which cannot wrap
   (I1-12).
 - **CtcDecoder**
@@ -63,7 +70,8 @@ inference is the rest, as expected. The estimates in BASELINE.md (#4: 3-6x, #5: 
   - The alternatives are read off the step's top K, before quantisation, when two conditions
     hold: no NaN was seen, and at least 3 eligible entries are present. Both rankings are by
     value, ties to the lower index (I1-18). Otherwise the old full scan runs.
-- **DbPostProcessor.boxes**: count, probability sum and the x/y sums are accumulated in the
+- **DbPostProcessor.boxes (reverted, within noise)**: count, probability sum and the x/y sums
+  were accumulated in the
   labelling's second pass. It visits the pixels in the same raster order. The public `label` is
   unchanged.
 
