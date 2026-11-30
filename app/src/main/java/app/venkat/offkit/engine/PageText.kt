@@ -1,9 +1,5 @@
 package app.venkat.offkit.engine
 
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
@@ -44,7 +40,7 @@ data class TextRect(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
  */
 class PageText internal constructor(
     val text: String,
-    private val boxes: FloatArray,
+    internal val boxes: FloatArray,
     private val lineStarts: IntArray,
     private val lineBlocks: IntArray,
     val truncated: Boolean,
@@ -248,22 +244,109 @@ object PageTextFormat {
     /** Exact byte length of a file with these counts (Long, never overflows for Int inputs). */
     fun fileBytes(units: Int, lines: Int): Long = HEADER_BYTES + units.toLong() * (2 + 16) + lines.toLong() * 8
 
+    /** Buffer of [write] and [read] (the size of the `Buffered*Stream`s they replaced). */
+    private const val IO_BUFFER = 64 * 1024
+
     /** Largest valid file: [MAX_UNITS] units, as many lines. */
     val MAX_FILE_BYTES: Long = fileBytes(MAX_UNITS, MAX_UNITS)
 
-    /** Writes [t] to [out] (engine side; [t] must satisfy the invariants [read] checks). */
+    /**
+     * Writes [t] to [out] (engine side; [t] must satisfy the invariants [read] checks). The bytes
+     * are exactly those of `DataOutputStream` (big-endian, `writeChar`, `writeFloat` through
+     * `floatToIntBits`), packed into a 64 KiB buffer instead of one stream call per value.
+     */
     fun write(out: File, t: PageText) {
-        DataOutputStream(BufferedOutputStream(FileOutputStream(out), 64 * 1024)).use { o ->
+        FileOutputStream(out).use { f ->
+            val o = PackedOut(f)
             val n = t.length
             val blocks = if (t.lineCount == 0) 0 else t.blockOf(t.lineCount - 1) + 1
-            o.writeInt(MAGIC); o.writeInt(VERSION); o.writeInt(if (t.truncated) FLAG_TRUNCATED else 0)
-            o.writeInt(n); o.writeInt(t.lineCount); o.writeInt(blocks)
-            for (i in 0 until n) o.writeChar(t.text[i].code)
-            for (i in 0 until n) {
-                val b = t.box(i)
-                o.writeFloat(b.x0); o.writeFloat(b.y0); o.writeFloat(b.x1); o.writeFloat(b.y1)
+            o.int(MAGIC); o.int(VERSION); o.int(if (t.truncated) FLAG_TRUNCATED else 0)
+            o.int(n); o.int(t.lineCount); o.int(blocks)
+            val text = t.text
+            for (i in 0 until n) o.char(text[i])
+            val boxes = t.boxes
+            for (k in 0 until n * 4) o.int(java.lang.Float.floatToIntBits(boxes[k]))
+            for (l in 0 until t.lineCount) { o.int(t.lineRange(l).first); o.int(t.blockOf(l)) }
+            o.flush()
+        }
+    }
+
+    /** Big-endian packing into a fixed buffer, flushed to [f] when full. */
+    private class PackedOut(private val f: FileOutputStream) {
+        private val buf = ByteArray(IO_BUFFER)
+        private var pos = 0
+
+        fun int(v: Int) {
+            if (pos + 4 > buf.size) flush()
+            buf[pos] = (v ushr 24).toByte(); buf[pos + 1] = (v ushr 16).toByte()
+            buf[pos + 2] = (v ushr 8).toByte(); buf[pos + 3] = v.toByte()
+            pos += 4
+        }
+
+        fun char(c: Char) {
+            if (pos + 2 > buf.size) flush()
+            val v = c.code
+            buf[pos] = (v ushr 8).toByte(); buf[pos + 1] = v.toByte()
+            pos += 2
+        }
+
+        fun flush() {
+            if (pos > 0) f.write(buf, 0, pos)
+            pos = 0
+        }
+    }
+
+    /**
+     * Big-endian reads from [f] through a fixed buffer, with the semantics of `DataInputStream`
+     * over the same bytes: a value the file ends inside of is an [EOFException].
+     */
+    private class PackedIn(private val f: FileInputStream) {
+        private val buf = ByteArray(IO_BUFFER)
+        private var pos = 0
+        private var end = 0
+
+        /** Makes [k] (at most the buffer size) bytes available from [pos], or throws [EOFException]. */
+        fun need(k: Int) {
+            if (end - pos >= k) return
+            System.arraycopy(buf, pos, buf, 0, end - pos)
+            end -= pos
+            pos = 0
+            while (end < k) {
+                val r = f.read(buf, end, buf.size - end)
+                if (r < 0) throw EOFException()
+                end += r
             }
-            for (l in 0 until t.lineCount) { o.writeInt(t.lineRange(l).first); o.writeInt(t.blockOf(l)) }
+        }
+
+        /** Bytes buffered and not yet consumed. */
+        fun buffered(): Int = end - pos
+
+        fun int(): Int {
+            need(4)
+            val b = buf; val p = pos
+            pos = p + 4
+            return (b[p].toInt() shl 24) or ((b[p + 1].toInt() and 0xFF) shl 16) or
+                ((b[p + 2].toInt() and 0xFF) shl 8) or (b[p + 3].toInt() and 0xFF)
+        }
+
+        fun char(): Char {
+            need(2)
+            val p = pos
+            pos = p + 2
+            return (((buf[p].toInt() and 0xFF) shl 8) or (buf[p + 1].toInt() and 0xFF)).toChar()
+        }
+
+        fun float(): Float = java.lang.Float.intBitsToFloat(int())
+
+        /** True at end of file (as `read() == -1`). */
+        fun atEnd(): Boolean {
+            if (end > pos) return false
+            pos = 0; end = 0
+            while (true) {
+                val r = f.read(buf, 0, buf.size)
+                if (r < 0) return true
+                if (r > 0) { end = r; return false }
+            }
         }
     }
 
@@ -279,7 +362,7 @@ object PageTextFormat {
         } else if (length > MAX_FILE_BYTES) {
             PageTextParse.Err("file too long ($length bytes)")
         } else {
-            DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { parse(it, length) }
+            FileInputStream(file).use { parse(PackedIn(it), length) }
         }
     } catch (e: EOFException) {
         PageTextParse.Err("file ends early")
@@ -287,32 +370,32 @@ object PageTextFormat {
         PageTextParse.Err("cannot read: ${e.message}")
     }
 
-    private fun parse(i: DataInputStream, length: Long): PageTextParse {
+    private fun parse(i: PackedIn, length: Long): PageTextParse {
         fun err(s: String) = PageTextParse.Err(s)
-        if (i.readInt() != MAGIC) return err("bad magic")
-        val version = i.readInt()
+        if (i.int() != MAGIC) return err("bad magic")
+        val version = i.int()
         if (version != VERSION) return err("unsupported version $version")
-        val flags = i.readInt()
+        val flags = i.int()
         if (flags and FLAG_TRUNCATED.inv() != 0) return err("unknown flags $flags")
-        val n = i.readInt()
-        val lines = i.readInt()
-        val blocks = i.readInt()
+        val n = i.int()
+        val lines = i.int()
+        val blocks = i.int()
         if (n < 0 || n > MAX_UNITS) return err("unit count $n")
         if (lines < 0 || lines > n || blocks < 0 || blocks > lines) return err("counts $n/$lines/$blocks")
         if ((n == 0) != (lines == 0)) return err("lines without text")
         if (fileBytes(n, lines) != length) return err("length $length does not match counts $n/$lines")
-        val chars = CharArray(n) { i.readChar() }
+        val chars = CharArray(n) { i.char() }
         val boxes = FloatArray(n * 4)
         for (k in 0 until n) {
-            val x0 = i.readFloat(); val y0 = i.readFloat(); val x1 = i.readFloat(); val y1 = i.readFloat()
+            val x0 = i.float(); val y0 = i.float(); val x1 = i.float(); val y1 = i.float()
             if (!sane(x0) || !sane(y0) || !sane(x1) || !sane(y1) || x0 > x1 || y0 > y1) return err("bad box at $k")
             boxes[4 * k] = x0; boxes[4 * k + 1] = y0; boxes[4 * k + 2] = x1; boxes[4 * k + 3] = y1
         }
         val starts = IntArray(lines)
         val lineBlocks = IntArray(lines)
         for (l in 0 until lines) {
-            val s = i.readInt()
-            val b = i.readInt()
+            val s = i.int()
+            val b = i.int()
             val prevStart = if (l == 0) -1 else starts[l - 1]
             val prevBlock = if (l == 0) -1 else lineBlocks[l - 1]
             if (l == 0 && s != 0) return err("first line does not start at 0")
@@ -323,7 +406,7 @@ object PageTextFormat {
             starts[l] = s; lineBlocks[l] = b
         }
         if (lines > 0 && lineBlocks[lines - 1] != blocks - 1) return err("block count mismatch")
-        if (i.read() != -1) return err("trailing bytes")
+        if (!i.atEnd()) return err("trailing bytes")
         return PageTextParse.Ok(PageText(String(chars), boxes, starts, lineBlocks, flags and FLAG_TRUNCATED != 0))
     }
 
