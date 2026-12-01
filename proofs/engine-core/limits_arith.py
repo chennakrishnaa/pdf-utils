@@ -96,7 +96,7 @@ report("I1-04 png width*height*bytesPerPixel no overflow", s)
 # ---------------------------------------------------------------------------------------------
 # I1-05  RenderImageGate.charge: `pageCost += cost` never wraps and pageCost stays in
 #   [0, MAX_PAGE_DECODED_BYTES] between calls (induction: base pageCost = 0).
-#   engine/ops/RenderImageGate.kt:518-522
+#   engine/ops/RenderImageGate.kt:520-524
 #     private fun charge(cost: Long) {
 #         if (cost > MAX_IMAGE_DECODED_BYTES) refuse()      // 256L shl 20
 #         pageCost += cost
@@ -113,12 +113,12 @@ report("I1-05 charge pageCost no overflow, inductive bound", s)
 # ---------------------------------------------------------------------------------------------
 # I1-06  RenderImageGate.checkImage: `w.toLong() * h * n * (if (bpc > 8) 2 else 1)` is > 0 and
 #   never wraps.
-#   engine/ops/RenderImageGate.kt:509-512
+#   engine/ops/RenderImageGate.kt:511-514
 #     if (w <= 0 || h <= 0 || bpc !in 1..16) return
 #     if (w > ImageLimits.MAX_EDGE || h > ImageLimits.MAX_EDGE) refuse()
 #     val n = if (imageMask) 1 else components(t, geta(t, img, "ColorSpace", "CS"))
 #     charge(w.toLong() * h * n * (if (bpc > 8) 2 else 1))
-#   w, h: Int; n: Long in 1..32 (case analysis of components(), RenderImageGate.kt:599-626:
+#   w, h: Int; n: Long in 1..32 (case analysis of components(), RenderImageGate.kt:605-630:
 #   every branch returns 1, 3, 4, n in 1..32, coerceIn(1, 32) or maxOf(1, <recursive value>)).
 cw, ch_, n, f = BitVec("w", I), BitVec("h", I), BitVec("n", L), BitVec("f", I)
 s = Solver()
@@ -130,7 +130,7 @@ report("I1-06 checkImage cost positive, no overflow", s)
 
 # ---------------------------------------------------------------------------------------------
 # I1-07  RenderImageGate.jpx: `w * h * c` and `w * h * minOf(c, 4L)` never wrap, cost > 0.
-#   engine/ops/RenderImageGate.kt:559-567 and sizAt (852-861):
+#   engine/ops/RenderImageGate.kt:561-569 and sizAt (842-852):
 #     val xsiz = u32(raw, l + 4); val xo = u32(raw, l + 12)      (0 .. 2^32-1 each)
 #     val csiz = ((raw[l+36].toLong() and 0xFF) shl 8) or (raw[l+37].toLong() and 0xFF)
 #     return Triple(xsiz - xo, ysiz - yo, csiz)
@@ -226,7 +226,7 @@ report("I1-22' maxOutputBytes without the input cap (expect COUNTEREXAMPLE, show
 
 # ---------------------------------------------------------------------------------------------
 # I1-23  ObjStmScan: `budget = 2 * size + MAX_TOTAL_BYTES` never wraps.
-#   engine/ObjStmScan.kt:424 `private val size = ch.size()`, :456
+#   engine/ObjStmScan.kt:417 `private val size = ch.size()`, :456
 #     private var budget = 2 * size + MAX_TOTAL_BYTES      (MAX_TOTAL_BYTES = 64L shl 20, :99)
 #   ASSUMPTION: size <= MAX_INPUT_PDF_BYTES (1 GiB) as for I1-22.
 sz = BitVec("size", L)

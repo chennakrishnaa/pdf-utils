@@ -52,7 +52,7 @@ def IV(v):
 
 
 # ---------------------------------------------------------------------------------------------
-# I3-05  ObjStmScan.refBefore / digits / pow10   (engine/ObjStmScan.kt:607-632)
+# I3-05  ObjStmScan.refBefore / digits / pow10   (engine/ObjStmScan.kt:666-702)
 #   val from = maxOf(0L, o - BACK)                          // BACK = 48
 #   val n = maxOf(0, ch.read(back, from))                   // 0..48 (buffer of 48)
 #   var i = minOf(n.toLong(), o - from).toInt() - 1
@@ -93,7 +93,7 @@ s.add(Or(Or(ovf), v > LV(9_999_999_999), v < 0))
 report("I3-05b digits()/pow10: no Long wrap, v in [0, 10^10)", s)
 
 # ---------------------------------------------------------------------------------------------
-# I3-06  ObjStmScan byte counters (engine/ObjStmScan.kt:793-801 countRaw, :825-830 decode)
+# I3-06  ObjStmScan byte counters (engine/ObjStmScan.kt:863-871 countRaw, :883-900 decode)
 #   countRaw: val limit = minOf(size, d + maxStream + 1); var p = d; while (p < limit && ...) p++
 #             val n = p - d; if (n > maxStream || totalOut + n > maxTotal) tooLarge()
 #             totalOut += n; rawTotal += n
@@ -130,7 +130,7 @@ s.add(Or(add_ovf(tO, out), add_ovf(tI, rdRet),
 report("I3-06b decode keeps the counters in range, no wrap", s)
 
 # ---------------------------------------------------------------------------------------------
-# I3-11  resample size (engine/ImagePages.kt:475-477 encodeJpeg; engine/ops/CompressOp.kt:139-141)
+# I3-11  resample size (engine/ImagePages.kt:481-501 encodeJpeg; engine/ops/CompressOp.kt:139-141)
 #   val scale = minOf(1.0, level.maxLongEdgePx.toDouble() / max(img.width, img.height))
 #   val nw = max(1, (img.width * scale).roundToInt())
 #   val nh = max(1, (img.height * scale).roundToInt())

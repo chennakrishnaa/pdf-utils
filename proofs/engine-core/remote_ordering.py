@@ -46,7 +46,7 @@ def explore(init, succ, bad, name):
 #   :472-478  callback: progress/result offer to `events` only `if (requestId == id)`
 #   :574-576  is Event.Result -> return Reply.Done(event.bundle)
 #   a call gives up by cancel + kill (:596-608, killAndWait :668-681) and the next call binds again.
-# remote/EngineServer.kt:94-109, :188-193  handle(id, ..., callback) ends with callback.result(id, reply)
+# remote/EngineServer.kt:94-109, :144-197  handle(id, ..., callback) ends with callback.result(id, reply)
 #   (always the request's own id and own callback). Results travel as oneway calls on DIFFERENT
 #   callback binders, so they may arrive in any order and arbitrarily late (after the call gave up).
 # Adversary: besides the server's own results, any callback may be invoked with ANY issued id
@@ -160,7 +160,7 @@ def model_b(kill_works=True):
         return None
 
     # B1 (only its own cancel stops a request) holds by construction: isCancelled compares with
-    # the request's own id (EngineServer.kt:167), as the model does; B2 (stickiness) is `bad`.
+    # the request's own id (EngineServer.kt:164), as the model does; B2 (stickiness) is `bad`.
     return init, succ, bad
 
 
