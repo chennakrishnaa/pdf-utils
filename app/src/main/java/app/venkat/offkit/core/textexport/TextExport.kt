@@ -50,7 +50,14 @@ fun writeTxt(pages: List<String>, out: OutputStream) {
     val writer = out.writer(Charsets.UTF_8).buffered(64 * 1024)
     pages.forEachIndexed { index, page ->
         if (index > 0) writer.write(PAGE_SEPARATOR)
-        writer.write(page)
+        if (index == pages.lastIndex && page.isNotEmpty() && Character.isHighSurrogate(page.last())) {
+            // The encoder holds a high surrogate back for its pair, and flush() does not release it
+            // (only close() would, and [out] must stay open): write the lone last one as its '?'.
+            writer.write(page, 0, page.length - 1)
+            writer.write('?'.code)
+        } else {
+            writer.write(page)
+        }
     }
     writer.flush()
 }
