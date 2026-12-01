@@ -935,6 +935,55 @@ class ReaderViewModelTest {
         CoreTestSupport.idleUntil(message = "copy deleted") { readerDirs().isEmpty() }
     }
 
+    /**
+     * Regression (bug R-RECTJOB): `fetchRects` stored its Job after `launch` returned; with
+     * `Main.immediate` and work that does not suspend, the body ran to its end inside `launch`, so
+     * its `rectJobs.remove(page)` ran first and a completed Job stayed in the map for good: the
+     * page's rectangles were never fetched again and a step onto its hit was never revealed. Here
+     * the engine, IO and compute dispatchers run each task in place, so every fetch completes
+     * inside `launch`, deterministically.
+     */
+    @Test
+    fun aRectanglesFetchThatCompletesInPlaceLeavesNoStaleJobAndThePageIsFetchedAgain() {
+        val engine = SwitchableDispatcher(engineDispatcher)
+        val io = SwitchableDispatcher(Dispatchers.IO)
+        val compute = SwitchableDispatcher(Dispatchers.Default)
+        reader = PdfReader(app, PdfJobs(app, engine, io, Dispatchers.Main))
+        val vm = newVm(compute = compute)
+        fake.readerPages = List(12) { PageDims(595f, 842f) }
+        for (p in listOf(1, 10)) fake.readerTexts[p] = TestPageTexts.grid("a Cat and", "another cat")
+        openVm(vm)
+        val reveals = CopyOnWriteArrayList<SearchReveal>()
+        val scope = MainScope()
+        vm.searchReveals.onEach { reveals += it }.launchIn(scope)
+        vm.onViewport(WIDTH, 1f, listOf(band(10)))
+        vm.search("cat", 10)
+        searchDone(vm)
+        assertEquals(SearchHit(10, 2, 5), vm.search.value!!.current)
+        assertEquals(setOf(10), vm.search.value!!.rects.keys)
+        engine.inPlace = true
+        io.inPlace = true
+        compute.inPlace = true
+        vm.searchStep(forward = true) // (10, 17): known
+        vm.searchStep(forward = true) // wraps to (1, 2): fetched, completing inside launch
+        assertEquals(SearchHit(1, 2, 5), vm.search.value!!.current)
+        assertTrue("page 1 has rectangles", vm.search.value!!.rects.containsKey(1))
+        CoreTestSupport.idleUntil(message = "revealed (1, 2)") { reveals.lastOrNull()?.let { it.page == 1 && it.rect != null } == true }
+        // Page 1 leaves the neighbourhood: its rectangles are dropped.
+        vm.onViewport(WIDTH, 1f, listOf(band(10)))
+        assertFalse(vm.search.value!!.rects.containsKey(1))
+        val reads = engineLog.count { it == "text:1" }
+        val before = reveals.size
+        vm.searchStep(forward = true) // (1, 17): page 1 must be fetched again
+        assertEquals(SearchHit(1, 17, 20), vm.search.value!!.current)
+        assertEquals("page 1 read again", reads + 1, engineLog.count { it == "text:1" })
+        assertTrue("page 1 has rectangles again", vm.search.value!!.rects.containsKey(1))
+        CoreTestSupport.idleUntil(message = "revealed (1, 17) with its rectangle") {
+            reveals.drop(before).any { it.page == 1 && it.rect != null }
+        }
+        scope.cancel()
+    }
+
     private companion object {
         const val WIDTH = 1080
         const val ENGINE_THREAD = "test-engine"
@@ -977,5 +1026,14 @@ private class HoldableDispatcher : CoroutineDispatcher() {
     fun close() {
         release()
         executor.shutdownNow()
+    }
+}
+
+/** Delegates to [delegate] until [inPlace] is set; then runs each task in place, so `withContext` on it never suspends. */
+private class SwitchableDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
+    @Volatile var inPlace = false
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        if (inPlace) block.run() else delegate.dispatch(context, block)
     }
 }
