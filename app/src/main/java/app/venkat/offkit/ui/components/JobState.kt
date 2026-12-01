@@ -35,7 +35,7 @@ sealed interface JobUiState {
         val savedUri: Uri? = null,
     ) : JobUiState
 
-    /** Job failed with [error]; map it to text with [pdfErrorMessage]. */
+    /** Job failed with [error]; map it to text with [pdfErrorTitle] and [pdfErrorBody] (string resource ids). */
     data class Failed(val error: PdfError) : JobUiState
 }
 

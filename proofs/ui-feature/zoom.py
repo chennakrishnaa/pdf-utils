@@ -11,10 +11,11 @@ good as this transcription:
   ZoomMath.kt:56  val contentX = (from.x + offsetX) / scale
   ZoomMath.kt:57  val newOffsetX = clampOffsetX(contentX * newScale - to.x, newScale, minScale, viewportWidth)
   ZoomMath.kt:58  val scrollDelta = from.y / scale - to.y / newScale
-  ZoomMath.kt:85  fun listHeight(viewportHeight: Int, scale: Float): Int =
-                      kotlin.math.ceil(viewportHeight / scale).toInt().coerceAtLeast(1)
+  ZoomMath.kt:91  val n = kotlin.math.ceil(viewportHeight / scale).toInt().coerceAtLeast(1)
+  ZoomMath.kt:92  return if (n.toDouble() * scale < viewportHeight) n + 1 else n
+                  (not modelled as one query; see the I2-03 section below)
   ZoomableList.kt:62-63  require(minScale >= 1f); require(maxScale >= minScale)
-  ZoomableList.kt:229    Constraints.fixed(width, ZoomMath.listHeight(height, state.scale)) drawn with scaleY = state.scale
+  ZoomableList.kt:230    Constraints.fixed(width, ZoomMath.listHeight(height, state.scale)) drawn with scaleY = state.scale
 
 coerceAtLeast(0f) on Float: `if (this < 0f) 0f else this` (NaN passes through).
 Float.toInt() on a finite in-range value truncates toward zero (fpToSBV RTZ).
@@ -74,9 +75,19 @@ s.add(fpIsNaN(fpSub(RNE(), fpDiv(RNE(), fy, sc), fpDiv(RNE(), ty, ns))))
 check("I2-02e scrollDelta not NaN", s)
 
 # ---------- I2-03: listHeight ----------
+# n = the uncorrected height (ZoomMath.kt:91); the fix (ZoomMath.kt:92) returns n + 1 when the
+# Double product n * scale < viewportHeight. One query over the FP64 product did not finish in
+# 36 min, so the proof is split: SMT lemmas on n below, the rest by the argument in
+# docs/invariants/ui-feature.md I2-03:
+#   (1) n <= 2^17 (I2-03n), so n.toDouble() * scale (17 + 24 significant bits) is exact and the
+#       Double comparison is the exact real one;
+#   (2) fl(h / s) >= h/s - 2^-8 (RNE error <= 2^-24 relative, h/s <= 2^16), so n >= h/s - 2^-8 and
+#       n + 1 > h/s: the corrected height always covers h (exact); h <= 2^24 is a Float, so by
+#       monotonicity of rounding the Float product covers it too;
+#   (3) n + 1 is taken only when n * s < h with s >= 1, so n < h and n + 1 <= h: I2-03a carries over.
 h = BitVec("viewportHeight", 32)
 sc = fp("scale")
-def list_height(h, sc):
+def list_height(h, sc):     # uncorrected n
     q = fpDiv(RNE(), fpSignedToFP(RNE(), h, F32), sc)
     c = fpRoundToIntegral(RTP(), q)
     i = fpToSBV(RTZ(), c, BitVecSort(32))
@@ -86,16 +97,18 @@ base = [h >= 0, h <= LH_MAX, fpGEQ(sc, one), fpLEQ(sc, FPVal(5.0, F32))]   # def
 s = Solver(); s.add(*base)
 lh = list_height(h, sc)
 s.add(Or(lh < 1, And(h >= 1, lh > h)))
-check("I2-03a listHeight in [1, max(1,h)] (no overflow, no 0 height)", s)
+check("I2-03a n in [1, max(1,h)] (no overflow, no 0 height; the fix keeps it, argument (3))", s)
+
+s = Solver(); s.add(*base); s.add(list_height(h, sc) > (1 << 17))
+check("I2-03n n <= 2^17 (so the fix's Double product is exact, argument (1))", s)
 
 s = Solver(); s.add(*base, h >= 1)
 lh = list_height(h, sc)
 drawn = fpMul(RNE(), fpSignedToFP(RNE(), lh, F32), sc)      # height after the layer's scaleY
 s.add(fpLT(drawn, fpSignedToFP(RNE(), h, F32)))
-check("I2-03b listHeight * scale >= viewportHeight (scaled list fills the viewport, float)", s)
+check("I2-03b witness: uncorrected n * scale < viewportHeight (float; why the fix adds a row)", s, expect="sat")
 
 s = Solver(); s.add(*base, h >= 1)
 lh = list_height(h, sc)
-# exact real product: lh * scale < h
 s.add(BV2Int(lh, is_signed=True) * fpToReal(sc) < BV2Int(h, is_signed=True))
-check("I2-03c listHeight * scale >= viewportHeight (exact real arithmetic)", s)
+check("I2-03c witness: uncorrected n * scale < viewportHeight (exact real)", s, expect="sat")

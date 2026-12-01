@@ -9,7 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
-import org.junit.Ignore
 import org.junit.Test
 
 /**
@@ -123,10 +122,9 @@ class PureInvariantsTest {
     }
 
     /**
-     * I2-03 counterexample: the list measured at listHeight(h, s) and drawn s times larger does
-     * not reach the bottom of the viewport: 17 * 3.5882351f = 60.99999... < 61.
+     * I2-03: the list measured at listHeight(h, s) and drawn s times larger reaches the bottom of
+     * the viewport. The two cases were counterexamples before the fix (17 * 3.5882351f < 61).
      */
-    @Ignore("counterexample: I2-03")
     @Test
     fun i2_03_scaledListFillsViewport() {
         val cases = listOf(61 to 3.5882351398468017578125f, 32800 to 2.0017087459564208984375f)
@@ -134,6 +132,8 @@ class PureInvariantsTest {
             val lh = ZoomMath.listHeight(h, s)
             assertTrue("h=$h s=$s listHeight=$lh drawn=${lh * s} (exact ${lh.toBigDecimal() * s.toBigDecimal()})", lh * s >= h)
             assertTrue("exact: h=$h s=$s", lh.toBigDecimal() * s.toBigDecimal() >= h.toBigDecimal())
+            // least such height: one row less would fall short (not over-measured)
+            assertTrue("minimal: h=$h s=$s", lh == 1 || (lh - 1).toBigDecimal() * s.toBigDecimal() < h.toBigDecimal())
         }
     }
 }

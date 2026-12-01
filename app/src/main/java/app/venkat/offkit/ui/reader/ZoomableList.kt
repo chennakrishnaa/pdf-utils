@@ -154,7 +154,8 @@ fun rememberZoomableListState(minScale: Float = 1f, maxScale: Float = 5f): Zooma
  * --------
  * A plain LazyColumn is placed with a layer (scale s, top-left transform origin,
  * translationX = -offsetX) inside an unscaled, clipped Box. The list is *measured* at the
- * viewport width and at height ceil(H / s), so once scaled it exactly fills the viewport:
+ * viewport width and at the least height n with n * s >= H (ZoomMath.listHeight), so once
+ * scaled it fills the viewport:
  * the region LazyColumn composes is exactly the visible region at every scale (laziness is
  * preserved, nothing visible is missing, and the end of the list is reachable when zoomed).
  * Vertical position is the list's own scroll; horizontal position is offsetX.
