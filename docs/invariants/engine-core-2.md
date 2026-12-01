@@ -104,9 +104,13 @@ Relied on: the class comment's "Each one starts a fresh parse ... nothing before
 leaving an earlier parse in a nested or filter-reading state. If false: a bomb behind a crafted
 prefix is mis-measured.
 
-**I3-05 — `refBefore`: every index into the 48-byte `back` buffer is in range and `digits()`
-cannot overflow; `num.toInt()` is exact.**
-Relied on: ObjStmScan.kt:666-700 (`refBefore`, `digits`). Established: `i` starts at
+**I3-05 — `refBefore`: every index into the 48-byte `back` buffer (or the search window) is in
+range and `digits()` cannot overflow; `num.toInt()` is exact. The windowed search (`nextObj`'s
+8-bytes-at-a-time `skipInWindow`, and `refBefore` served from the search window when
+`search.holds(from, o)`) returns exactly what the plain byte-by-byte search returned: the same
+`obj` starts and the same `refBefore` result.**
+Relied on: ObjStmScan.kt:527-549 (`nextObj`), :557-590 (`skipInWindow`, `mayStartObj`), :594
+(`zeroBytes`), :666-700 (`refBefore`, `digits`). Established: `i` starts at
 `min(n, o - from) - 1 <= 47` and only decreases, `c(k)` returns -1 for `k < 0`; at most 10 digits
 (`count < 10`). If false: an exception on a crafted header, or a wrong `Ref` recorded for pass 2
 (`checkDecrypted` would measure a different object).
@@ -271,7 +275,17 @@ on the target object always equals its verdict alone.
 
 **I3-05 — PROVED (SMT).** `arith.py` I3-05a: the first index is in [-1, 47]. I3-05b: 10 unrolled
 digit steps never wrap a Long and give v < 10^10, so `num in 1..Int.MAX_VALUE` makes `toInt()`
-exact.
+exact. I3-05c (window path of `refBefore`): under `search.holds(from, o)` both paths start
+at the same `i`, every `c(k)` for 0 <= k <= i reads `file[from + k]` in range of its array, so the
+rest of `refBefore` (which uses only `i`, `c(k)` and `from`) returns the same `Ref`; this assumes
+the plain path's positional read fills `back` to the end of the file (A-READ, as FileChannel does
+on a regular file). I3-05d: `zeroBytes(v xor ALL_O) or zeroBytes(v xor ALL_HASH)` has 0x80 in
+exactly the bytes of the word that are `o` or `#` (all 2^64 words). I3-05e: a byte for which
+`mayStartObj` is false makes `objAt` return -1 (its first two letter tests cannot both pass), so
+skipping it changes no result of `nextObj`; the window's last byte is never skipped
+(`j + 1 >= n`), and `nextObj` re-reads across window ends through `search.at`. The transcribed
+`skipInWindow` loop structure (lowest set bit first, `m and (m - 1)`, tail loop) is checked by
+review, not by the script.
 
 **I3-06 — PROVED (SMT)** under A-INPUT, A-SKEW and the default limits: `arith.py` I3-06a/b. The
 inductive invariant: totalOut <= maxTotal, rawTotal <= totalOut, totalIn <= maxTotal + 128 KiB,

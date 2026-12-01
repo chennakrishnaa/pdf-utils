@@ -226,7 +226,7 @@ report("I1-22' maxOutputBytes without the input cap (expect COUNTEREXAMPLE, show
 
 # ---------------------------------------------------------------------------------------------
 # I1-23  ObjStmScan: `budget = 2 * size + MAX_TOTAL_BYTES` never wraps.
-#   engine/ObjStmScan.kt:417 `private val size = ch.size()`, :456
+#   engine/ObjStmScan.kt:417 `private val size = ch.size()`, :457
 #     private var budget = 2 * size + MAX_TOTAL_BYTES      (MAX_TOTAL_BYTES = 64L shl 20, :99)
 #   ASSUMPTION: size <= MAX_INPUT_PDF_BYTES (1 GiB) as for I1-22.
 sz = BitVec("size", L)

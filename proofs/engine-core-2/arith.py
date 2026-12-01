@@ -15,7 +15,7 @@ from z3 import (BitVec, BitVecVal, BVAddNoOverflow, BVAddNoUnderflow, BVMulNoOve
                 BVMulNoUnderflow, If, Not, Or, And, Solver, sat, unsat, SignExt, ULE,
                 FP, FPSort, Float64, Float32, RNE, fpToFP, fpSignedToFP, fpMul, fpDiv, fpToReal,
                 fpIsNaN, fpIsInf, fpLEQ, fpGT, fpLT, fpMin, FPVal, ToInt, ToReal, Real, Int,
-                IntVal, RealVal, fpGEQ, BoolVal, BV2Int)
+                IntVal, RealVal, fpGEQ, BoolVal, BV2Int, Extract, ZeroExt)
 
 L, I = 64, 32
 
@@ -91,6 +91,74 @@ for k in range(10):
     v = v + prod
 s.add(Or(Or(ovf), v > LV(9_999_999_999), v < 0))
 report("I3-05b digits()/pow10: no Long wrap, v in [0, 10^10)", s)
+
+# (c) refBefore's window path (ObjStmScan.kt:671-675) reads the same bytes as the plain path:
+#   if (search.holds(from, o)) { b = search.bytes; base = (from - search.start).toInt(); i = (o - from).toInt() - 1 }
+#   else { n = maxOf(0, ch.read(back, from)); b = back.array(); base = 0; i = minOf(n.toLong(), o - from).toInt() - 1 }
+#   fun c(k: Int) = if (k >= 0) b[base + k].toInt() and 0xFF else -1
+#   fun holds(from: Long, end: Long): Boolean = from >= start && end <= start + len   (:444)
+#   The window holds file[start + j] at bytes[j] for j < len, len in 0..CHUNK (one positional read,
+#   Window.at, :431-442). The rest of refBefore uses only i, c(k) for k <= i (i only decreases) and `from`.
+#   So both paths give the same Ref if they start at the same i and c(k) reads the same file byte
+#   for every 0 <= k <= i0, in range of its array. ASSUMPTION A-READ: the plain path's positional read
+#   fills `back` up to the end of the file (n = min(48, size - from)), as FileChannel does on a
+#   regular file; `o` (an `obj` start) is < size.
+CH = 64 * 1024
+o, start, ln, size, k = (BitVec(x, L) for x in ("o", "start", "len", "size", "k"))
+s = Solver()
+frm = If(o - LV(48) > LV(0), o - LV(48), LV(0))
+s.add(o >= 0, o < size, size <= LV(1 << 62), start >= 0, ln >= 0, ln <= LV(CH), start + ln <= size)
+s.add(frm >= start, o <= start + ln)                       # search.holds(from, o)
+n_plain = If(size - frm < LV(48), size - frm, LV(48))      # A-READ
+iw = o - frm - 1                                           # window path's i
+ip = If(n_plain < o - frm, n_plain, o - frm) - 1           # plain path's i
+base = frm - start
+bad = Or(
+    iw != ip,                                              # same start index
+    base < 0, base > LV(CH),                               # base fits the window (and an Int)
+    And(k >= 0, k <= iw, Or(base + k < 0, base + k >= ln,  # window read in range ...
+                            start + base + k != frm + k,   # ... and is file[from + k]
+                            k >= n_plain)),                # plain read in range (back[k] = file[from + k])
+)
+s.add(bad)
+report("I3-05c refBefore window path: same i, same file bytes, indices in range", s)
+
+# (d) nextObj's window skip (:532-536, skipInWindow :557-579) finds the same `obj` starts as stepping p one
+# byte at a time: zeroBytes (:594) marks exactly the bytes of the little-endian word that are `o`
+# or `#`, and every skipped byte makes objAt (:597-612) return -1 (mayStartObj, :583-590, false).
+#   private inline fun zeroBytes(x: Long): Long = (((x and ALL_7F) + ALL_7F) or x or ALL_7F).inv()
+#   var m = zeroBytes(v xor ALL_O) or zeroBytes(v xor ALL_HASH)
+v = BitVec("v", 64)
+ALL7F, ALLO, ALLH = (BitVecVal(x, 64) for x in (0x7f7f7f7f7f7f7f7f, 0x6f6f6f6f6f6f6f6f, 0x2323232323232323))
+def zb(x):
+    return ~(((x & ALL7F) + ALL7F) | x | ALL7F)
+m = zb(v ^ ALLO) | zb(v ^ ALLH)
+s = Solver()
+conds = []
+for j in range(8):
+    byte = Extract(8 * j + 7, 8 * j, v)
+    hit = Or(byte == 0x6f, byte == 0x23)
+    conds.append(Extract(8 * j + 7, 8 * j, m) != If(hit, BitVecVal(0x80, 8), BitVecVal(0, 8)))
+s.add(Or(conds))
+report("I3-05d skipInWindow mask: 0x80 exactly in the bytes that are 'o' or '#'", s)
+
+# (e) a byte where mayStartObj is false (inside the window, next byte known) cannot start objAt's
+# match: objAt's first letter needs x == 'o' then (second letter) next == 'b' or '#';
+# or x == '#' then hexDigit(next) * 16 + l == 'o' (0x6f), so hexDigit(next) == 6, so next == '6'.
+x, nx, lo = BitVec("x", 8), BitVec("next", 8), BitVec("l", 32)
+def hexd(c):
+    c32 = ZeroExt(24, c)
+    return If(And(c >= 0x30, c <= 0x39), c32 - 0x30,
+              If(And(c >= 0x61, c <= 0x66), c32 - 0x61 + 10,
+                 If(And(c >= 0x41, c <= 0x46), c32 - 0x41 + 10, BitVecVal(-1, 32))))
+may = If(x == 0x6f, Or(nx == 0x62, nx == 0x23), And(x == 0x23, nx == 0x36))
+first_ok_then_second = Or(
+    And(x == 0x6f, Or(nx == 0x62, nx == 0x23)),            # 'o' literal, then 'b' literal or '#'
+    And(x == 0x23, hexd(nx) >= 0, lo >= 0, lo <= 15, hexd(nx) * 16 + lo == 0x6f),  # '#6f' / '#6F'
+)
+s = Solver()
+s.add(Not(may), first_ok_then_second)
+report("I3-05e bytes skipInWindow skips cannot start an `obj` (objAt would return -1)", s)
 
 # ---------------------------------------------------------------------------------------------
 # I3-06  ObjStmScan byte counters (engine/ObjStmScan.kt:863-871 countRaw, :883-900 decode)
