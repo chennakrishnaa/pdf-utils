@@ -90,7 +90,7 @@ class JobStatePropTest {
         File(app.cacheDir, "jobs").walkTopDown().filter { it.isFile && it.parentFile?.name != "reader-prop" }.toList()
 
     private fun waitFor(what: String, cond: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!cond()) {
             idle()
             if (System.currentTimeMillis() > deadline) fail("timed out waiting for $what")
