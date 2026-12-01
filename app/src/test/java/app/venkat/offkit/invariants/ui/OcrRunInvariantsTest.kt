@@ -1,6 +1,8 @@
 package app.venkat.offkit.invariants.ui
 
 import android.app.Application
+import kotlinx.coroutines.job
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -171,8 +173,11 @@ open class OcrRunInvariantsTest {
         }
         // O4: a cancelled run never lands later.
         CoreTestSupport.idleUntil(message = "end") { vm.state.value !is OcrState.Running }
-        Thread.sleep(5)
-        CoreTestSupport.idleUntil { true }
+        // Wait until every coroutine of the ViewModel (a cancelled run still unwinding included) has
+        // completed: after that nothing can land, so the snapshot below is final.
+        CoreTestSupport.idleUntil(message = "$sc $events all runs completed") {
+            vm.viewModelScope.coroutineContext.job.children.all { it.isCompleted }
+        }
         if (m.phase != "Running") assertEquals("$sc $events late result", m.observed(), observed(vm))
         vm.reset()
     }

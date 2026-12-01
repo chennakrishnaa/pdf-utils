@@ -127,7 +127,9 @@ class ReaderActionsPropertiesTest {
     }
 
     private suspend fun settle(actions: ReaderActions) {
-        repeat(400) {
+        // Waits for the real condition; the deadline only bounds a hang (was 400 polls, about 1 s).
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline) {
             withContext(engine) {}
             withContext(Dispatchers.IO) { Thread.sleep(2) }
             if (!actions.printPreparing.value && !actions.sharing) return

@@ -149,7 +149,8 @@ class RemoteOrderingTest {
             val r = engine.estimateImage(File(tmp.root, "d$k.jpg"))
             val ms = (System.nanoTime() - t0) / 1_000_000
             assertTrue("call $k: $r", r == PdfEstimate.Err(PdfError.EngineCrashed) || r == PdfEstimate.Err(PdfError.EngineUnavailable))
-            assertTrue("call $k took $ms ms", ms < 5_000)
+            // Far below the 60 s limit a missed death would wait for; generous so load cannot reach it.
+            assertTrue("call $k took $ms ms", ms < 20_000)
         }
     }
 }
