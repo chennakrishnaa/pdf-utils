@@ -190,7 +190,7 @@ class RemoteEnginePropTest {
                     override fun isCancelled() = holderCancelled.get()
                 }))
             }.apply { start() }
-            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertTrue(started.await(30, TimeUnit.SECONDS))
             val cancelled = AtomicBoolean(false)
             val (_, in2, out2) = jobDir()
             val waiterResult = AtomicReference<PdfResult>()
@@ -203,10 +203,11 @@ class RemoteEnginePropTest {
             Thread.sleep(delayMs)
             val t0 = System.nanoTime()
             cancelled.set(true)
-            waiter.join(2_000)
+            // The join deadline only bounds a hang; tookMs is what the test checks.
+            waiter.join(30_000)
             val tookMs = (System.nanoTime() - t0) / 1_000_000
             holderCancelled.set(true)
-            holder.join(5_000)
+            holder.join(30_000)
             assertEquals(PdfResult.Err(PdfError.Cancelled), waiterResult.get())
             assertTrue("waiter took $tookMs ms after its cancel", tookMs < 500)
             assertEquals(PdfResult.Err(PdfError.Cancelled), holderResult.get())

@@ -14,6 +14,7 @@ import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfResult
 import app.venkat.offkit.ui.components.JobUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
@@ -40,7 +41,7 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [36])
 class JobViewModelTest {
     /** Minimal feature ViewModel: merges the given PDFs. */
-    class TestVm(app: Application, jobs: PdfJobs) : JobViewModel(app, jobs) {
+    class TestVm(app: Application, val testJobs: PdfJobs) : JobViewModel(app, testJobs) {
         fun merge(uris: List<Uri>) = startJob(
             inputs = uris.map { JobInput.Pdf(it) },
         ) { engine, files, out, job -> engine.merge(files, out, job) }
@@ -104,7 +105,7 @@ class JobViewModelTest {
         fake.beforeStep = { _, step ->
             if (step == 2) {
                 atStep2.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(30, TimeUnit.SECONDS)
             }
         }
         try {
@@ -159,7 +160,7 @@ class JobViewModelTest {
         fake.beforeStep = { _, step ->
             if (step == 2) {
                 atStep2.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(30, TimeUnit.SECONDS)
             }
         }
         try {
@@ -275,8 +276,14 @@ class JobViewModelTest {
         assertFalse(CoreTestSupport.jobsEmpty(app))
     }
 
-    /** Lets the main looper and the IO dispatcher run a few times (for best-effort background work). */
-    private fun settle() = repeat(20) { shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(5) }
+    /**
+     * Waits until the best-effort background work (deleting an unused destination, launched in
+     * [PdfJobs.processScope]) has completed: at most [stillRunning] of its coroutines (the save
+     * held by the test) may still be running.
+     */
+    private fun settle(stillRunning: Int = 1) = CoreTestSupport.idleUntil(timeoutMs = 30_000, message = "background work done") {
+        vm.testJobs.processScope.coroutineContext.job.children.count { !it.isCompleted } <= stillRunning
+    }
 
     @Test
     fun destinationArrivingWhileSavingIsDeletedOnlyIfEmpty() {
@@ -366,7 +373,7 @@ class JobViewModelTest {
                 override fun write(b: Int) = throw IOException("disk full")
                 override fun write(b: ByteArray, off: Int, len: Int) {
                     entered.countDown()
-                    release.await(5, TimeUnit.SECONDS)
+                    release.await(30, TimeUnit.SECONDS)
                     throw IOException("disk full")
                 }
             }))
@@ -438,7 +445,7 @@ class JobViewModelTest {
         fake.beforeStep = { _, step ->
             if (step == 2) {
                 atStep2.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(30, TimeUnit.SECONDS)
             }
         }
         try {
@@ -537,7 +544,7 @@ class JobViewModelTest {
         val existing = java.io.File(app.filesDir, "existing.pdf").apply { writeBytes(ByteArray(9)) }
         vm.save(Uri.fromFile(existing))
         assertEquals(app.getString(R.string.core_result_unavailable), vm.saveError.value)
-        repeat(20) { shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        settle(stillRunning = 0)
         assertEquals(9L, existing.length())
     }
 

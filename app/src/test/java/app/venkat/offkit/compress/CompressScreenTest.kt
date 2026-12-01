@@ -1,6 +1,8 @@
 package app.venkat.offkit.compress
 
 import app.venkat.offkit.core.isReadyToSave
+import kotlinx.coroutines.job
+import androidx.lifecycle.viewModelScope
 import app.venkat.offkit.core.isSaved
 import app.venkat.offkit.core.isSavingNow
 import android.app.Application
@@ -265,7 +267,7 @@ class CompressScreenTest {
         val release = CountDownLatch(1)
         fake.beforeStep = { op, step ->
             if (op == FakePdfEngine.Op.COMPRESS && step == 1) inputSize = fake.callsFor(op).last().pdf!!.length()
-            if (step == 2) release.await(10, TimeUnit.SECONDS)
+            if (step == 2) release.await(30, TimeUnit.SECONDS)
         }
 
         click(TAG_JOB_RUN)
@@ -378,7 +380,7 @@ class CompressScreenTest {
     fun cancelReturnsToOptionsWithFileKept() {
         choose(pdf("a.pdf"))
         val release = CountDownLatch(1)
-        fake.beforeStep = { _, step -> if (step == 2) release.await(10, TimeUnit.SECONDS) }
+        fake.beforeStep = { _, step -> if (step == 2) release.await(30, TimeUnit.SECONDS) }
 
         click(TAG_JOB_RUN)
         CoreTestSupport.idleUntil(message = "Running(1, 3)") { state() == JobUiState.Running(1, 3) }
@@ -580,8 +582,10 @@ class CompressScreenTest {
             vm.share()
             vm.onShareHandled()
         }
-        val settle = System.currentTimeMillis() + 300
-        CoreTestSupport.idleUntil(rule) { System.currentTimeMillis() > settle }
+        // Wait until the dropped share's coroutine has completed: after that no request can appear.
+        CoreTestSupport.idleUntil(rule, message = "dropped share finished") {
+            vm.viewModelScope.coroutineContext.job.children.all { it.isCompleted }
+        }
         rule.waitForIdle()
         assertNull("no share request after it was dropped", vm.shareRequest.value)
         assertNull("no share sheet", shadowOf(rule.activity).nextStartedActivity)

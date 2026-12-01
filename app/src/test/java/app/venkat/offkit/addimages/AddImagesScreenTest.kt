@@ -388,7 +388,7 @@ class AddImagesScreenTest {
         fake.setResult(FakePdfEngine.Op.APPEND_IMAGES, PdfResult.Ok(pages = 5, bytes = 1_258_291L))
         fake.outputContent = "%PDF-1.7\nwith images\n".toByteArray()
         val release = CountDownLatch(1)
-        recordInputs { step -> if (step == 2) release.await(10, TimeUnit.SECONDS) }
+        recordInputs { step -> if (step == 2) release.await(30, TimeUnit.SECONDS) }
 
         tap(TAG_JOB_RUN)
         CoreTestSupport.idleUntil(message = "Running(1, 3)") { state() == JobUiState.Running(1, 3) }
@@ -463,7 +463,7 @@ class AddImagesScreenTest {
         choosePdf(pdf("doc.pdf"), "doc.pdf")
         addImages(image("a.jpg"), image("b.jpg"))
         val release = CountDownLatch(1)
-        recordInputs { step -> if (step == 2) release.await(10, TimeUnit.SECONDS) }
+        recordInputs { step -> if (step == 2) release.await(30, TimeUnit.SECONDS) }
 
         tap(TAG_JOB_RUN)
         CoreTestSupport.idleUntil(message = "Running(1, 3)") { state() == JobUiState.Running(1, 3) }

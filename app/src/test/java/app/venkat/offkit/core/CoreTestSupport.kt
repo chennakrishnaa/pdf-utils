@@ -115,7 +115,7 @@ internal object CoreTestSupport {
      * after an off-main hop (`withContext(Dispatchers.IO)`) stays parked forever. In screen tests
      * use the overload that takes the rule.
      */
-    fun idleUntil(timeoutMs: Long = 5_000, message: String = "condition", condition: () -> Boolean) {
+    fun idleUntil(timeoutMs: Long = 30_000, message: String = "condition", condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -133,7 +133,7 @@ internal object CoreTestSupport {
      */
     fun idleUntil(
         rule: ComposeTestRule,
-        timeoutMs: Long = 5_000,
+        timeoutMs: Long = 30_000,
         message: String = "condition",
         condition: () -> Boolean,
     ) {
@@ -160,7 +160,7 @@ internal object CoreTestSupport {
         override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
         override fun write(b: ByteArray, off: Int, len: Int) {
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(30, TimeUnit.SECONDS)
             bytes.write(b, off, len)
         }
     }

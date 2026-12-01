@@ -330,7 +330,7 @@ class MergeScreenTest {
         fake.setResult(FakePdfEngine.Op.MERGE, PdfResult.Ok(pages = 5, bytes = 340L * 1024))
         fake.outputContent = "%PDF-1.7\nmerged output\n".toByteArray()
         val release = CountDownLatch(1)
-        recordInputs { step -> if (step == 2) release.await(10, TimeUnit.SECONDS) }
+        recordInputs { step -> if (step == 2) release.await(30, TimeUnit.SECONDS) }
 
         tap(TAG_JOB_RUN)
         CoreTestSupport.idleUntil(message = "Running(1, 3)") { state() == JobUiState.Running(1, 3) }
@@ -388,7 +388,7 @@ class MergeScreenTest {
     fun cancelReturnsToOptionsWithFilesKept() {
         addAll(pdf("a.pdf"), pdf("b.pdf"))
         val release = CountDownLatch(1)
-        recordInputs { step -> if (step == 2) release.await(10, TimeUnit.SECONDS) }
+        recordInputs { step -> if (step == 2) release.await(30, TimeUnit.SECONDS) }
 
         tap(TAG_JOB_RUN)
         CoreTestSupport.idleUntil(message = "Running(1, 3)") { state() == JobUiState.Running(1, 3) }

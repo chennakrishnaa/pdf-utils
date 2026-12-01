@@ -274,7 +274,7 @@ class PdfJobsTest {
         fake.beforeStep = { _, step ->
             if (step == 2) {
                 reached.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(30, TimeUnit.SECONDS)
             }
         }
         val input = JobInput.Pdf(CoreTestSupport.contentUri(context, "a.pdf", ByteArray(3)))
@@ -283,7 +283,7 @@ class PdfJobsTest {
                 jobs.run(listOf(input), { _, _ -> }) { engine, files, out, job -> engine.merge(files, out, job) }
             }
             try {
-                assertTrue(reached.await(5, TimeUnit.SECONDS))
+                assertTrue(reached.await(30, TimeUnit.SECONDS))
                 assertFalse(CoreTestSupport.jobsEmpty(context))
                 deferred.cancel()
             } finally {
@@ -420,7 +420,7 @@ class PdfJobsTest {
         val release = CountDownLatch(1)
         fake.estimate = {
             reached.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(30, TimeUnit.SECONDS)
             PdfEstimate.Ok(1, emptyMap())
         }
         runBlocking {
@@ -428,7 +428,7 @@ class PdfJobsTest {
                 jobs.estimateImage(CoreTestSupport.contentUri(context, "p.jpg", jpeg))
             }
             try {
-                assertTrue(reached.await(5, TimeUnit.SECONDS))
+                assertTrue(reached.await(30, TimeUnit.SECONDS))
                 assertFalse(CoreTestSupport.jobsEmpty(context))
                 deferred.cancel()
             } finally {
@@ -451,10 +451,10 @@ class PdfJobsTest {
         // Occupy the engine thread so the estimate has to wait for it.
         val blocker = CoroutineScope(Dispatchers.Default).async(engineDispatcher) {
             busy.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(30, TimeUnit.SECONDS)
         }
         runBlocking {
-            assertTrue(busy.await(5, TimeUnit.SECONDS))
+            assertTrue(busy.await(30, TimeUnit.SECONDS))
             val deferred = CoroutineScope(Dispatchers.Default).async {
                 jobs.estimateImage(CoreTestSupport.contentUri(context, "p.jpg", jpeg))
             }

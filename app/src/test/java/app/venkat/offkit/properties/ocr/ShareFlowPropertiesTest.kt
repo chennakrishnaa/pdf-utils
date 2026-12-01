@@ -11,7 +11,9 @@ import app.venkat.offkit.core.JobViewModel
 import app.venkat.offkit.core.PdfJobs
 import app.venkat.offkit.core.RecentFilesStore
 import app.venkat.offkit.core.isReadyToSave
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
@@ -30,7 +32,14 @@ class ShareFlowPropertiesTest {
     class Vm(app: Application, jobs: PdfJobs) : JobViewModel(app, jobs) {
         fun merge(uris: List<Uri>) = startJob(inputs = uris.map { JobInput.Pdf(it) }) { engine, files, out, job -> engine.merge(files, out, job) }
         override fun suggestedFileName() = "merged.pdf"
+        fun leave() = onCleared()
+
+        /** True once every coroutine this ViewModel launched (jobs, shares, cancelled or not) has completed. */
+        fun allCoroutinesDone() = viewModelScope.coroutineContext.job.children.all { it.isCompleted }
     }
+
+    /** Generous deadline: these waits are for real conditions, so only a hang should reach it. */
+    private fun waitFor(what: String, cond: () -> Boolean) = CoreTestSupport.idleUntil(timeoutMs = 30_000, message = what, condition = cond)
 
     private lateinit var app: Application
     private lateinit var engineDispatcher: ExecutorCoroutineDispatcher
@@ -66,7 +75,7 @@ class ShareFlowPropertiesTest {
         File(app.cacheDir, "shared").deleteRecursively()
         val vm = Vm(app, PdfJobs(app, engineDispatcher, Dispatchers.IO, Dispatchers.Main))
         vm.merge(listOf(CoreTestSupport.contentUri(app, "a.pdf", "%PDF".toByteArray())))
-        CoreTestSupport.idleUntil(message = "ready") { vm.jobState.value.isReadyToSave }
+        waitFor("ready") { vm.jobState.value.isReadyToSave }
         var lastUri: Uri? = null
         var copyDeleted = false
         for ((n, ev) in script.withIndex()) {
@@ -74,7 +83,7 @@ class ShareFlowPropertiesTest {
                 Ev.SHARE -> {
                     vm.onShareHandled()
                     vm.share()
-                    CoreTestSupport.idleUntil(message = "share request at step $n") { vm.shareRequest.value != null }
+                    waitFor("share request at step $n") { vm.shareRequest.value != null }
                     val uri = vm.shareRequest.value!!.uri
                     if (lastUri != null && !copyDeleted) ensure(uri == lastUri) { "step $n: a new copy $uri although $lastUri still exists" }
                     if (lastUri != null && copyDeleted) ensure(uri != lastUri) { "step $n: the deleted copy's Uri came back" }
@@ -91,9 +100,9 @@ class ShareFlowPropertiesTest {
                 Ev.SHARE_THEN_OPEN -> {
                     vm.share()
                     vm.onShareHandled()
-                    // Let any copy in flight finish: no request may appear for the dropped share.
-                    Thread.sleep(30)
-                    CoreTestSupport.idleUntil(message = "idle") { true }
+                    // Let the dropped share's coroutine finish (copy, cancellation, finally on Main):
+                    // after that no request can appear for it any more.
+                    waitFor("dropped share finished at step $n") { vm.allCoroutinesDone() }
                     ensure(vm.shareRequest.value == null) { "step $n: the dropped share still opened a share sheet" }
                 }
                 Ev.DELETE_COPY -> {
@@ -104,5 +113,10 @@ class ShareFlowPropertiesTest {
             ensure(sharedDirs().size <= 1) { "step $n: shared folders ${sharedDirs().map { it.name }}" }
         }
         vm.onShareHandled()
+        vm.leave()
+        // leave() and onShareHandled() only cancel: a cancelled share may still be deleting its shared/
+        // copy on IO. Wait for every ViewModel coroutine to finish, so none outlives this sequence and
+        // races the next sequence's (or the next test class's) deletion of cacheDir/shared.
+        waitFor("ViewModel coroutines finished after leaving") { vm.allCoroutinesDone() }
     }
 }
