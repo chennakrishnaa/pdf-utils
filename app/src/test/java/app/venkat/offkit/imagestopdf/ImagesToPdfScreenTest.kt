@@ -735,15 +735,15 @@ class ImagesToPdfScreenTest {
         fake.beforeStep = { _, step ->
             if (step == 1) {
                 reached.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(LOADED_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             }
         }
         click(TAG_JOB_RUN)
-        CoreTestSupport.idleUntil(message = "running") { reached.count == 0L }
+        CoreTestSupport.idleUntil(timeoutMs = LOADED_TIMEOUT_MS, message = "running") { reached.count == 0L }
         rule.waitForIdle()
         click(TAG_JOB_CANCEL)
         release.countDown()
-        CoreTestSupport.idleUntil(message = "idle") { state() == JobUiState.Idle && !vm.isRunning }
+        CoreTestSupport.idleUntil(timeoutMs = LOADED_TIMEOUT_MS, message = "idle") { state() == JobUiState.Idle && !vm.isRunning }
         rule.waitForIdle()
         rule.onNodeWithTag(TAG_JOB_CANCEL).assertDoesNotExist()
         rule.onNodeWithTag(TAG_JOB_RUN).assertIsEnabled()
@@ -753,7 +753,12 @@ class ImagesToPdfScreenTest {
         rule.onNodeWithText(str(R.string.imagestopdf_section_count, 2)).assertExists()
         assertEquals(listOf("a.jpg", "b.jpg"), names())
         assertEquals(0, backs.get())
-        assertTrue(CoreTestSupport.jobsEmpty(app))
+        // The cancelled job deletes its own directory before isRunning turns false, but Idle restarts
+        // the paused estimator, whose per-image directories also live in cacheDir/jobs (and an
+        // estimate cancelled by run() may still be deleting its own). Wait for the estimates to
+        // finish, then for the cache to actually be empty.
+        awaitEstimates()
+        CoreTestSupport.idleUntil(timeoutMs = LOADED_TIMEOUT_MS, message = "cache empty") { CoreTestSupport.jobsEmpty(app) }
     }
 
     // ---- Invalidation, locking, leaving ----
@@ -935,5 +940,10 @@ class ImagesToPdfScreenTest {
         rule.waitForIdle()
         rule.onNodeWithTag(TAG_LEAVE_CONFIRM).assertDoesNotExist()
         assertEquals(1, backs.get())
+    }
+
+    private companion object {
+        /** Deadline for waits on a real condition that a loaded machine may take seconds to reach. */
+        const val LOADED_TIMEOUT_MS = 20_000L
     }
 }
