@@ -94,6 +94,100 @@ class PaddleGeometryPropertiesTest {
         ensure(flat == want) { "order $flat" }
     }
 
+    internal data class Dated(val kinds: String, val gaps: List<Double>, val boxes: List<TextBox>)
+
+    /**
+     * Oracle: rows top to bottom, boxes left to right within a row (the indices in generation
+     * order). The layouts are those on which ef8e433 (before the NC-2 fix) gives exactly that: one
+     * column at x0 = 50, rows 30 px high, of three kinds: long ('L', x1 1000..1150), short ('s',
+     * x1 100..800) and dated ('d', a short line plus one date box at x0 880..980, x1 <= 1100). A
+     * long row overlaps every date in x, so a region holding a long row has no vertical gap; the
+     * first and last rows are long; short and dated rows are never neighbours except a dated row
+     * with a short row under it, and the gap between those two is wider than one of the gaps
+     * around them (ef8e433 cuts that gap before the pair can become a region of its own; an
+     * isolated pair is cut at the date's gutter and reads the date last). Under those conditions
+     * the only regions without a long row are one row or one row and its date, so every cut keeps
+     * the plain order. The fix must not change it: a lone date is never a second column.
+     */
+    @Test
+    fun aLoneRightAlignedBoxNeverMovesItsRowInASingleColumn() = Prop.forAll(
+        "single column, any row may carry one right-aligned short box: rows top-down, left to right (F1 review of NC-2)",
+        cases = 300,
+        gen = { r ->
+            val n = r.between(3, 40)
+            val kinds = CharArray(n) { 'L' }
+            for (k in 1 until n - 1) {
+                val prev = kinds[k - 1]
+                kinds[k] = when {
+                    prev == 'd' -> if (r.chance(0.6)) 's' else 'L'
+                    prev == 's' -> 'L'
+                    r.chance(0.35) -> 'd'
+                    r.chance(0.3) -> 's'
+                    else -> 'L'
+                }
+            }
+            if (kinds[n - 2] == 'd') kinds[n - 2] = 'L' // a dated row's short follower is never the last row
+            val gaps = DoubleArray(n - 1) { r.between(5.0, 35.0) }
+            for (k in 1 until n - 2) if (kinds[k] == 'd' && kinds[k + 1] == 's') {
+                val lo = minOf(gaps[k - 1], gaps[k + 1])
+                if (gaps[k] <= lo + 1) gaps[k] = lo + r.between(2.0, 30.0)
+            }
+            val boxes = ArrayList<TextBox>()
+            var y = 50.0
+            for (k in 0 until n) {
+                when (kinds[k]) {
+                    'L' -> boxes += rect(50.0, y, r.between(1000.0, 1150.0), y + 30)
+                    's' -> boxes += rect(50.0, y, r.between(100.0, 800.0), y + 30)
+                    else -> {
+                        boxes += rect(50.0, y, r.between(100.0, 800.0), y + 30)
+                        val x0 = r.between(880.0, 980.0)
+                        boxes += rect(x0, y, x0 + r.between(40.0, 1100.0 - x0), y + 30)
+                    }
+                }
+                if (k < n - 1) y += 30 + gaps[k]
+            }
+            Dated(String(kinds), gaps.toList(), boxes)
+        },
+        show = { "kinds=${it.kinds} gaps=${it.gaps.map { g -> "%.1f".format(g) }} boxes=${show(it.boxes)}" },
+    ) { d ->
+        val flat = ReadingOrder.order(d.boxes).flatten().flatten()
+        ensure(flat == d.boxes.indices.toList()) { "order $flat" }
+    }
+
+    /**
+     * The NC-2 search stays inside [ReadingOrder.MAX_CUT_WORK]: MAX_BOXES boxes in layouts that
+     * make it work on every cut (many short runs of columns between full-width rows, with the
+     * widest gaps inside the runs; one long column with a lone box beside each row; one-box rows
+     * alternating between a left and a right column). Every box once, deterministic, well inside
+     * the time limit of the staircase test.
+     */
+    @Test
+    fun columnRunSearchOnMaxBoxesStaysWithinTheBudget() {
+        val n = PaddlePipeline.MAX_BOXES
+        val units = ArrayList<TextBox>()
+        var y = 0.0
+        while (units.size + 5 <= n) {
+            units += rect(50.0, y, 1100.0, y + 20); y += 30
+            repeat(2) { units += rect(50.0, y, 500.0, y + 20); units += rect(620.0, y, 1050.0, y + 20); y += 45 }
+        }
+        val lone = ArrayList<TextBox>()
+        y = 0.0
+        while (lone.size + 2 <= n) { lone += rect(50.0, y, 500.0, y + 20); lone += rect(900.0, y, 960.0, y + 20); y += 21.0 + (lone.size % 7) }
+        val mixed = (0 until n).map { i ->
+            val yy = i * 4.0
+            if (i % 3 == 0) rect(50.0, yy, 400.0, yy + 3) else rect(600.0 + (i % 50), yy, 900.0, yy + 3)
+        }
+        for ((name, boxes) in listOf("runs" to units, "lone" to lone, "mixed" to mixed)) {
+            val t0 = System.nanoTime()
+            val got = ReadingOrder.order(boxes).flatten().flatten()
+            val ms = (System.nanoTime() - t0) / 1e6
+            println("PaddleGeometryPropertiesTest column-run search, $name of ${boxes.size} boxes: %.0f ms".format(ms))
+            check(got.sorted() == boxes.indices.toList()) { "$name: not a permutation" }
+            check(got == ReadingOrder.order(boxes).flatten().flatten()) { "$name: not deterministic" }
+            check(ms < 10_000) { "$name took $ms ms" }
+        }
+    }
+
     internal data class FillIn(val leadH: Double, val lines: List<Pair<Double, Double>>, val boxes: List<TextBox>)
 
     @Test
