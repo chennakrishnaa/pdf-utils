@@ -38,7 +38,8 @@ import kotlin.coroutines.cancellation.CancellationException
  *   (recorded in [RecentFilesStore] with [toolId] first). The output is kept, so saving again
  *   ("save another copy") is allowed and updates `savedName`/`savedUri` to the latest;
  *   --failure--> `Done` as before with [saveError] set. While saving, [save], [share], [reset],
- *   [cancel], [invalidateResult] and [startJob] are ignored (an ignored save destination is
+ *   [cancel], [invalidateResult] and [startJob] are ignored, and starting a save drops a share
+ *   still being prepared or not yet shown (an ignored save destination is
  *   deleted if it is empty). The copy runs in
  *   [PdfJobs.processScope], so it completes (and cleans up) even if this ViewModel is cleared.
  * - `Done` --[share]--> copy to `cacheDir/shared/` (one copy per output, reused by later shares
@@ -155,7 +156,8 @@ open class JobViewModel(
      * dismissed) changes nothing. From `Done` (saved before or not): `saving = true`, then on
      * success `savedName` (the display name the provider reports for [dest]) and `savedUri` are
      * set; on failure `Done` is restored with [saveError] set (the destination document is
-     * deleted). The output is kept either way.
+     * deleted). The output is kept either way. Starting a save drops a share still being
+     * prepared and a [shareRequest] not yet handled, so save and share never overlap (I2-23).
      *
      * While saving, a new [dest] is ignored and, like below, deleted if it is empty (it was just
      * created by a second dialog); a non-empty document and the destination being written are
@@ -181,6 +183,11 @@ open class JobViewModel(
             return
         }
         val before = _jobState.value as? JobUiState.Done ?: return
+        // I2-23: save and share never overlap. A share still being prepared (or not yet shown) is
+        // dropped, as on Open; the user can share again once the save ends.
+        shareJob?.cancel()
+        shareJob = null
+        _shareRequest.value = null
         _saveError.value = null
         _jobState.value = before.copy(saving = true)
         savingDest = dest
