@@ -18,7 +18,7 @@ Classes: `ObjStmScanPropertyTest` (OSP), `RenderImageGatePropertyTest` (RGP), `G
 | K7-2 | The scan read only `/Filter`; MuPDF also accepts `/F`, so `/F /FlateDecode` bombs passed | ea6e81f | Same differential, over `/Filter`, `/F`, `/Fi#6cter`, `/#46` key spellings and name/array values | OSP#scanNeverMeasuresLessThanMuPdfDecodes |
 | M2-2 | A nested `/Filter` or `/F` replaced the top-level filter, so a bomb was counted as raw | f2ce79c, 0c6b17a | Same differential, with random nested dictionaries, arrays, strings and comments in the dictionary | OSP#scanNeverMeasuresLessThanMuPdfDecodes. Accept side: OSP#scanAcceptsWhatMuPdfDecodesWithinTheLimit, which leaves out nested `/Filter` keys because M2-2 refuses them by design |
 | Q1 | Pass 1 read binary stream data as syntax: false refusals, and a bomb could be hidden | 50afc84 | Adding an image stream of arbitrary bytes (with `(`, `<`, `[`, `%` and similar mixed in) before an object stream never changes the scan's verdict; no false refusal at MuPDF's own decoded size | OSP#binaryStreamDataNeverChangesTheVerdict, OSP#scanAcceptsWhatMuPdfDecodesWithinTheLimit |
-| W1 | ASCII85/ASCIIHex object streams were not measured | 7cdfca5 | Differential over A85, AHx, A85+Fl and AHx+Fl encodings | OSP#scanNeverMeasuresLessThanMuPdfDecodes |
+| W1 | ASCII85/ASCIIHex object streams were not measured | 7cdfca5 | Differential over A85, AHx, A85+Fl and AHx+Fl encodings; in half the cases the payload ends with 8 to 127 NUL bytes, so A85 data holds `z` groups | OSP#scanNeverMeasuresLessThanMuPdfDecodes. Mutation-checked (G2): `z` branch of the A85 decoder disabled (`ObjStmScan.kt:365`, `false && c == 'z'.code ...`) fails on the default seed and seeds 1, 2, 3 (seed 3: minimal `enc=a85, units=1, zeros=8`, "MuPDF decoded 20 bytes but a limit of 19 passed") |
 | W4 | Stream data start did not follow MuPDF (`stream(`, `stream%`, `stream \n`...), so a bomb was measured as about 0 bytes | 4321cae | Differential over 11 start spellings | OSP#scanNeverMeasuresLessThanMuPdfDecodes |
 | W5 | `5 0 o#62j` is an object header to MuPDF; the scan looked only for a literal `obj` | cc51bf5 | Differential over random `#xx` spellings of `obj`, with classic, stream and repaired xref | OSP#scanNeverMeasuresLessThanMuPdfDecodes |
 | Z1-3 | `lexName` decoded `#00` to NUL; MuPDF keeps it literal | 56882f1 | Same differential, with `#00` in filter keys (`/F#00`) and filter names (`/Fl#00`, `/Fl#00ateDecode`) | OSP#scanNeverMeasuresLessThanMuPdfDecodes. Not mutation-checked. Example `ObjStmAsciiTest.nulEscapes_inKeywordsAndFilters` |
@@ -126,7 +126,7 @@ SR2-2/3/4 (walk budget only); SR3-5 (open-failure mapping only); RF-6 (the fixed
 mutation-checked).
 Not property-testable, with a reason: 7 rows (RF-5, SR3-4, SA-5, K7-3, Z3-1/Z3-2/Z4-4, M2-1, SA-11).
 UNCOVERED: 0.
-Mutation-checked: 16 bugs (K7-2, W4, H5-6, H5-7, RF-1, RF-3, K7-1, SR2-1, SR3-3, SR2-3, SA-7, SR3-5,
-W3, SR-4, RF-6, SF6 link cap). All 16 caught in the end. Two needed a second attempt: K7-1 needed a new
+Mutation-checked: 17 bugs (W1, K7-2, W4, H5-6, H5-7, RF-1, RF-3, K7-1, SR2-1, SR3-3, SR2-3, SA-7, SR3-5,
+W3, SR-4, RF-6, SF6 link cap). All 17 caught in the end. Two needed a second attempt: K7-1 needed a new
 generator, and SR-4 needed the full revert of its fixing diff.
 New counterexamples: 1 (NC-1).

@@ -44,9 +44,10 @@ class ObjStmScanPropertyTest {
         val enc: String, // fl | a85fl | ahxfl | a85 | ahx | raw (W1)
         val start: String, // bytes after the `stream` keyword (W4)
         val units: Int, // payload size in "1 0 R " units
+        val zeros: Int = 0, // NUL bytes (PDF white space) after the payload: `z` groups in ASCII85 (W1)
     ) {
         override fun toString() =
-            "Case(kw=$kw, xref=$xref, enc=$enc, start=${start.esc()}, units=$units, parts=${parts.map { it.esc() }}, noise=${Prop.hexDump(noise, 120)})"
+            "Case(kw=$kw, xref=$xref, enc=$enc, start=${start.esc()}, units=$units, zeros=$zeros, parts=${parts.map { it.esc() }}, noise=${Prop.hexDump(noise, 120)})"
     }
 
     private fun gen(r: SplittableRandom, maxUnits: Int = 40_000): Case {
@@ -86,6 +87,8 @@ class ObjStmScanPropertyTest {
             enc = enc,
             start = r.pick("stream\n", "stream\r\n", "stream\r", "stream \n", "stream  \r\n", "stream(", "stream%", "stream>", "stream\t\n", "stream <", "s#74ream\n"),
             units = 1 + r.nextInt(maxUnits),
+            // W1: 8 or more NULs always hold an aligned 4-byte zero group, which ASCII85 writes as `z`.
+            zeros = if (r.chance(0.5)) 8 + r.nextInt(120) else 0,
         )
     }
 
@@ -111,7 +114,7 @@ class ObjStmScanPropertyTest {
         obj(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>".latin1())
         obj(4, "<</Length 5>>stream\nBT ET\nendstream".latin1())
         obj(8, "<</Type/XObject/Subtype/Image/Width 4/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/Length ${c.noise.size}>>stream\n".latin1() + c.noise + "\nendstream".latin1())
-        val data = encode(c.enc, "6 0\n".latin1() + repeated("1 0 R ", c.units))
+        val data = encode(c.enc, "6 0\n".latin1() + repeated("1 0 R ", c.units) + ByteArray(c.zeros))
         obj(5, ("<<" + c.parts.joinToString("") + "/Length ${data.size}>>" + c.start).latin1() + data + "\nendstream".latin1(), c.kw)
         val nums = listOf(1, 2, 3, 4, 5, 8)
         when (c.xref) {
@@ -160,6 +163,7 @@ class ObjStmScanPropertyTest {
 
     private fun shrinkCase(c: Case): Sequence<Case> = sequence {
         if (c.units > 1) yield(c.copy(units = c.units / 2))
+        if (c.zeros > 8) yield(c.copy(zeros = 8))
         for (n in Prop.shrinkBytes(c.noise)) yield(c.copy(noise = n))
         for (p in Prop.shrinkList(c.parts)) if (p.any { it.startsWith("/N") || it.startsWith("/#4E") }) yield(c.copy(parts = p))
         if (c.kw != "obj") yield(c.copy(kw = "obj"))
