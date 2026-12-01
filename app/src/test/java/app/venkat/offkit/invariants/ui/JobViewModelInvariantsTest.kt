@@ -22,7 +22,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -59,7 +58,6 @@ class JobViewModelInvariantsTest {
         listOf("Done", false, true, false, false),
         listOf("Done", false, true, false, true),
         listOf("Done", true, true, false, false),
-        listOf("Done", true, true, false, true),
         listOf("Failed", false, false, false, false),
         listOf("Idle", false, false, false, false),
         listOf("Running", false, false, true, false),
@@ -162,12 +160,11 @@ class JobViewModelInvariantsTest {
     }
 
     /**
-     * I2-23 counterexample (model trace run -> jobDone -> share -> save): share() refuses while
-     * saving, but save() does not refuse while a share is being prepared, so the share copy and
-     * the save run together and the share request (the chooser) arrives while the result is
-     * still being saved.
+     * I2-23 (was a counterexample, model trace run -> jobDone -> share -> save): share() refuses
+     * while saving, and save() now drops a share still being prepared, so the share request (the
+     * chooser) never arrives while the result is being saved. The save is held on a latch; the
+     * 3 s window only gives a regressed share the time to deliver its request.
      */
-    @Ignore("counterexample: I2-23")
     @Test
     fun i2_23_noShareWhileSaving() {
         val (vm, input) = newVm()

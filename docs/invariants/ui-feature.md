@@ -15,10 +15,10 @@ were not redone.
 | Status | Count | Entries |
 |---|---|---|
 | PROVED (SMT) | 12 | I2-01, 02, 04, 06, 08, 09, 10, 11, 12, 13, 20, 21 |
-| PROVED (model-checked) | 3 | I2-22 (14 states), I2-26 (48 states), I2-27 (15 states) |
+| PROVED (model-checked) | 4 | I2-22 (11 states), I2-23 (same model), I2-26 (48 states), I2-27 (15 states) |
 | PROVED (exhaustive) | 5 | I2-15, 16, 17, 19, 24 |
 | PROVED (argument) | 6 | I2-05, 14, 18, 25, 28, 29 |
-| COUNTEREXAMPLE | 2 | I2-03, I2-23 |
+| COUNTEREXAMPLE | 1 | I2-03 |
 | TESTED ONLY / OPEN | 0 | |
 
 28 entries (I2-07 was withdrawn). Each argument entry is backed by a test of the real code named
@@ -190,21 +190,28 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   isRunning; J4 saving ⇒ Done ∧ pending ∧ ¬running; J5 a share in flight ⇒ Done.
 - Relied on: `save()` reads `pending` after checking Done; screens show the result only in Done; Back
   asks only when Done (`hasUnsavedWork`).
-- Model: `jobvm_model.py`, 14 reachable states, all checked. Tie to the code:
+- Model: `jobvm_model.py`, 11 reachable states (14 before the I2-23 fix), all checked. Tie to the code:
   `JobViewModelInvariantsTest.i2_22_…` drives the real ViewModel (fake engine) through all 110
   sequences (every single event, every RUN, a, b) with checks after each event, after idling and
   after settling; every observed (phase, saving, lastResult != null, isRunning, shareRequest != null)
   must be in the model's projection. Rests on A9.
 
-### I2-23 No share is prepared while a save runs — COUNTEREXAMPLE
+### I2-23 No share is prepared while a save runs — PROVED (model-checked; fixed)
 - Statement (implied by `share()` refusing when `done.saving`, JobViewModel.kt share): save and
-  share never overlap. `save()` does not look at `shareJob`, so run → done → share → save (before the
-  copy is ready) has both running; the share request (chooser) then arrives while saving.
-- Confirmed: `JobViewModelInvariantsTest.i2_23_noShareWhileSaving` (ignored) fails with
-  "share request … delivered while saving=true".
-- Severity: low. Both only read the result file; the chooser opens over a "Saving…" screen.
-  Reachable by a user who taps Share and then Save quickly (the share copy of a large result takes
-  time).
+  share never overlap: while `Done.saving`, no share is being prepared (`shareJob == null`) and no
+  share request is pending (`shareRequest == null`).
+- Was a COUNTEREXAMPLE: `save()` did not look at `shareJob`, so run → done → share → save (before
+  the copy was ready) had both running, and the chooser arrived over the "Saving…" screen.
+- Fix: `save()` (JobViewModel.kt, after the `Done` check) cancels a share still being prepared and
+  clears a `shareRequest` not yet handled before it sets `saving = true`, as Open already does
+  (`onShareHandled`). `prepareShare` deletes its partial copy on cancellation. The user sees the
+  save run; the share sheet does not open; Share works again once the save ends. Share during a
+  save stays ignored as before. Share alone, save alone, or share (handled) then save: unchanged.
+- Model: `jobvm_model.py` (save transition clears share_job and share_req); the invariant holds
+  in all 11 reachable states, and the state (Done, saving, shareRequest != null) is no longer
+  reachable, so it was removed from the projection `JobViewModelInvariantsTest` checks.
+- Test: `JobViewModelInvariantsTest.i2_23_noShareWhileSaving` (share, then save held on a latch:
+  no share request while saving). Rests on A9.
 
 ### I2-24 capText keeps a prefix, never splits a pair it cut — PROVED (exhaustive)
 - `capText(s, max)` (OcrModel.kt:230-235, used at OcrViewModel.kt:379-380): prefix of s, length in

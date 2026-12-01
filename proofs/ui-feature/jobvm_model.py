@@ -10,6 +10,7 @@ JobViewModel runs on the main thread, so the code between two suspension points 
   cancel()        if (isSaving) return; runningJob?.cancel()
   job cancelled   catch: if (state is Running) state = Idle; finally runningJob = null
   save(dest)      if (isSaving) return; if (pending == null) {error; return}; Done? else return;
+                  shareJob cancel+null; shareRequest = null;   (I2-23 fix)
                   state = Done(saving = true)          -> save completes: Done(saving = false)
   share()         Done && !saving && shareJob == null && pending != null -> shareJob = launch
   share completes if (pending !== output) return; shareRequest = request (or an error); shareJob = null
@@ -24,7 +25,8 @@ Invariants checked in every reachable state:
   J3 state is Running <=> runningJob != null (isRunning)
   J4 saving => Done, pending != null, !isRunning
   J5 shareJob != null => Done
-and separately I2-23: !(saving && (shareJob != null || shareRequest != null)) -- expected to fail.
+and I2-23: !(saving && (shareJob != null || shareRequest != null)) -- save() drops a share in flight
+or not yet shown, and share() refuses while saving.
 Then the reachable states projected on what a test can observe of the real ViewModel
 (phase, saving, lastResult != null, isRunning, shareRequest != null) are printed; the JUnit test
 InvariantsJobViewModelTest asserts each state the real ViewModel reaches is in this set.
@@ -49,7 +51,7 @@ def succ(s):
     if not s.saving and s.running:                    # cancel(): cancellation is delivered later
         out.append(("cancel", s._replace(cancelled=True)))
     if not s.saving and s.pending and s.phase == "Done":
-        out.append(("save", s._replace(saving=True)))
+        out.append(("save", s._replace(saving=True, share_job=False, share_req=False)))
     if s.phase == "Done" and not s.saving and not s.share_job and s.pending:
         out.append(("share", s._replace(share_job=True)))
     out.append(("shareHandled", s._replace(share_job=False, share_req=False)))
@@ -89,7 +91,7 @@ def inv(s):
 
 def no_share_while_saving(s):
     """I2-23 (the assumption behind share()'s `done.saving` guard): no share is prepared or shown
-    while a save runs. Expected to FAIL: save() does not look at shareJob."""
+    while a save runs. Holds since save() cancels shareJob and clears shareRequest."""
     return not (s.saving and (s.share_job or s.share_req))
 
 
@@ -117,12 +119,15 @@ def main():
             print(f"COUNTEREXAMPLE {name}: {s}")
         raise SystemExit(1)
     print("I2-22 J1-J5 hold in every reachable state: PROVED (model-checked)")
-    trace, cur = [], overlap
-    while parent[cur] is not None:
-        cur, ev = parent[cur]
-        trace.append(ev)
-    print("I2-23 no share in flight/shown while saving: COUNTEREXAMPLE (shortest trace): " + " -> ".join(reversed(trace)))
-    print("    reaches", overlap)
+    if overlap is not None:
+        trace, cur = [], overlap
+        while parent[cur] is not None:
+            cur, ev = parent[cur]
+            trace.append(ev)
+        print("I2-23 no share in flight/shown while saving: COUNTEREXAMPLE (shortest trace): " + " -> ".join(reversed(trace)))
+        print("    reaches", overlap)
+        raise SystemExit(1)
+    print("I2-23 no share in flight/shown while saving holds in every reachable state: PROVED (model-checked)")
     proj = sorted({(s.phase, s.saving, s.pending, s.running, s.share_req) for s in seen})
     print("observable projection (phase, saving, lastResult!=null, isRunning, shareRequest!=null):")
     for p in proj:
