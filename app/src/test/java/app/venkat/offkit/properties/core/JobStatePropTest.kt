@@ -1,5 +1,7 @@
 package app.venkat.offkit.properties.core
 
+import kotlinx.coroutines.job
+import androidx.lifecycle.viewModelScope
 import android.app.Application
 import android.net.Uri
 import android.os.Looper
@@ -218,6 +220,12 @@ class JobStatePropTest {
             waitFor("no job files at rest in $end") { jobFiles().isEmpty() }
         }
         vm.leave()
+        // leave() only cancels: a cancelled job or share may still be deleting its directory on IO.
+        // Wait for every coroutine of the ViewModel to finish, so none outlives this sequence and
+        // races the next sequence's (or the next test class's) deletion of cacheDir/jobs or shared/.
+        waitFor("ViewModel coroutines finished after leaving") {
+            vm.viewModelScope.coroutineContext.job.children.all { it.isCompleted }
+        }
         waitFor("no job files after leaving (left ${jobFiles()})") { jobFiles().isEmpty() }
     }
 }
