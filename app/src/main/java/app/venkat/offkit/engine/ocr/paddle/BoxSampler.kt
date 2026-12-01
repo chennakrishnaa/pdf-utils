@@ -40,8 +40,11 @@ internal object BoxSampler {
         val nw = width(b)
         val rx0 = floor(min(min(ax, bx), min(dx, q[4]))).toInt().coerceIn(0, pw - 1)
         val ry0 = floor(min(min(ay, by), min(dy, q[5]))).toInt().coerceIn(0, ph - 1)
-        val rx1 = min(pw, ceil(max(max(ax, bx), max(dx, q[4]))).toInt() + 1)
-        val ry1 = min(ph, ceil(max(max(ay, by), max(dy, q[5]))).toInt() + 1)
+        // The end is clamped to the page in Double before `toInt`, so a corner at +Inf or
+        // >= 2^31 cannot wrap `+ 1` to Int.MIN_VALUE (NaN gives 0). Same value as
+        // `min(pw, ceil(..).toInt() + 1)` for every corner in Int range.
+        val rx1 = min(pw.toDouble(), ceil(max(max(ax, bx), max(dx, q[4]))) + 1).toInt()
+        val ry1 = min(ph.toDouble(), ceil(max(max(ay, by), max(dy, q[5]))) + 1).toInt()
         val regW = max(1, rx1 - rx0); val regH = max(1, ry1 - ry0)
         val f = max(1, min((bh / HEIGHT / 1.5).toInt(), min(regW, regH)))
         val rw = regW / f; val rh = regH / f
@@ -50,8 +53,8 @@ internal object BoxSampler {
         // neighbouring outputs share them. Same value as recomputing (`s * inv`). The cache is
         // used only when it has no more cells than the samples read.
         val cache = if (f > 1 && rw.toLong() * rh <= 4L * HEIGHT * nw) FloatArray(rw * rh).also { it.fill(-1f) } else null
+        // Box average of region cell (xi, yi); called only when f >= 2 (f == 1 reads gray directly below).
         fun reg(xi: Int, yi: Int): Float {
-            if (f == 1) return (gray[(ry0 + yi) * pw + rx0 + xi].toInt() and 0xFF).toFloat()
             val ci = yi * rw + xi
             if (cache != null) { val c = cache[ci]; if (c >= 0f) return c }
             var s = 0
@@ -71,8 +74,10 @@ internal object BoxSampler {
             colX[i] = ax + gu * ux; colY[i] = ay + gu * uy
         }
         val fd = f.toDouble()
-        // Region coordinate of a sample, clamped (NaN gives 0). `v / 1.0 == v` exactly (NaN
-        // included), so f == 1 skips the division.
+        // Region coordinate of a sample, clamped to [0, max]. A NaN coordinate (non-finite box
+        // corners) passes through both comparisons and comes back NaN; its `toInt()` is 0, so the
+        // cell index is 0 (inside the page) and the weight `x - xi` is NaN (a NaN sample).
+        // `v / 1.0 == v` exactly (NaN included), so f == 1 skips the division.
         fun regX(i: Int, gvx: Double): Double {
             val x = if (f == 1) (colX[i] + gvx) - rx0 - 0.5 else ((colX[i] + gvx) - rx0) / fd - 0.5
             val c = if (x > maxX) maxX else x

@@ -190,19 +190,20 @@ report("I1-08 predictor row check faithful", s)
 # ---------------------------------------------------------------------------------------------
 # I1-21  EngineLimits.memoryLimitFor: for a positive RAM size the limit is positive (a limit of 0
 #   kills the engine on the first RSS sample) and never wraps.
-#   engine/remote/EngineLimits.kt:161-163
+#   engine/remote/EngineLimits.kt:164-166 (the coerceAtLeast(1) was added in G3)
 #     fun memoryLimitFor(totalRamBytes: Long): Long =
 #         if (totalRamBytes <= 0) MEMORY_CEILING_BYTES
-#         else minOf(MEMORY_CEILING_BYTES, totalRamBytes / 100 * MEMORY_RAM_PERCENT)
+#         else minOf(MEMORY_CEILING_BYTES, totalRamBytes / 100 * MEMORY_RAM_PERCENT).coerceAtLeast(1)
 CEIL = 1536 * 1024 * 1024
 tr = BitVec("totalRamBytes", L)
-res = If(tr <= 0, L_(CEIL), If(L_(CEIL) < (tr / 100) * 40, L_(CEIL), (tr / 100) * 40))
+pct = If(L_(CEIL) < (tr / 100) * 40, L_(CEIL), (tr / 100) * 40)
+res = If(tr <= 0, L_(CEIL), If(pct < 1, L_(1), pct))
 s = Solver()
 s.add(mul_ovf(tr / 100, L_(40)))
 report("I1-21a memoryLimitFor no overflow", s)
 s = Solver()
 s.add(tr > 0, res <= 0)
-report("I1-21b memoryLimitFor positive for positive RAM (expect COUNTEREXAMPLE)", s)
+report("I1-21b memoryLimitFor positive for positive RAM", s)
 s = Solver()
 s.add(tr >= 100, res <= 0)
 report("I1-21c memoryLimitFor positive for RAM >= 100 bytes", s)

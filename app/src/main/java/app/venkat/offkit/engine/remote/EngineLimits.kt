@@ -157,10 +157,13 @@ data class EngineLimits(
          */
         const val MEMORY_RAM_PERCENT = 40
 
-        /** min([MEMORY_CEILING_BYTES], [MEMORY_RAM_PERCENT] % of [totalRamBytes]). */
+        /**
+         * min([MEMORY_CEILING_BYTES], [MEMORY_RAM_PERCENT] % of [totalRamBytes]), at least 1 byte
+         * (a RAM size under 100 bytes would otherwise truncate to a 0 limit; never on a device).
+         */
         fun memoryLimitFor(totalRamBytes: Long): Long =
             if (totalRamBytes <= 0) MEMORY_CEILING_BYTES
-            else minOf(MEMORY_CEILING_BYTES, totalRamBytes / 100 * MEMORY_RAM_PERCENT)
+            else minOf(MEMORY_CEILING_BYTES, totalRamBytes / 100 * MEMORY_RAM_PERCENT).coerceAtLeast(1)
     }
 }
 
