@@ -56,6 +56,7 @@ was not written; the existing example test is named.
 | Z5-6 | The "opened from another app" flag was lost after process death. | `6b6fdc9` | (saved state) | N: one restore path; example `OpenWithIntentTest` restore tests. |
 | Z5-7 | Save a copy said "check free space" when the PDF had been closed. | `3efb7af` | (wording) | N: message choice; example `ReaderShareTest` (closed-document tests). |
 | Z5-9 | Stale comments. | `6b6fdc9` | — | N: comments only. |
+| G8-1 | Stepping to a search hit sometimes showed no highlight and did not scroll to it: on `Main.immediate`, a `fetchRects` whose engine and compute work finished before the main thread reached each `withContext` ran to its end inside `launch`, so `rectJobs.remove(page)` ran before `rectJobs[page] = launch {…}` and a completed Job stayed in `rectJobs`; the page was never fetched again for that query and the pending reveal never delivered. | `81db516` | A rectangles fetch's entry in `rectJobs` never outlives its coroutine (the Job is launched `LAZY`, stored, then started): after any fetch, the page can be fetched again, gets its rectangles, and a pending reveal is delivered. | P: `ReaderViewModelPropertiesTest#searchHighlightsFollowTheViewportAndFailuresAcrossAnyEvents` (catches it only under CPU load: seed 2001, `rects=[]` with `rectJobs={11=completed}`, "stepped onto page N, which may be read, but it has no rectangles"). Deterministic example: `ReaderViewModelTest#aRectanglesFetchThatCompletesInPlaceLeavesNoStaleJobAndThePageIsFetchedAgain` (engine, IO and compute dispatchers run tasks in place, so every fetch completes inside `launch`). |
 
 Contract properties without a past bug (written because the task asks for these shapes):
 `ZoomMathPropertiesTest#scaleAndPanStayInBoundsForAnyGestureSequence` (any pinch/pan/double-tap/step
@@ -69,15 +70,16 @@ deterministic and independent of the visible list's order),
 
 ## Totals
 
-- Bugs in the ledger: 32.
-- Covered by a property test: 16 (RDR-1, RDR-2, H5-2a, H5-2b, H5-3, H5-4, H5-6, K4-close, K7-6,
-  V1-apply, Z2-1, Z2-2, Z2-3, Z4-1, P1-3, Z5-4).
+- Bugs in the ledger: 33.
+- Covered by a property test: 17 (RDR-1, RDR-2, H5-2a, H5-2b, H5-3, H5-4, H5-6, K4-close, K7-6,
+  V1-apply, Z2-1, Z2-2, Z2-3, Z4-1, P1-3, Z5-4, G8-1). G8-1's property reaches the race only under
+  load; its deterministic guard is the example test named in its row.
 - Not property-testable here: 16. Each row gives the reason: wording, focus, performance, a
   test-only defect, a single navigation or restore path, a fix that lives in core or the engine,
   or (Z5-5) a fix inside one composable with no seam. Each names its example test, except Z5-5,
   RDR-7a and Z5-9, which have none.
 - UNCOVERED: 0.
-- Mutation-checked: 15 bugs (17 mutants: 16 killed, 1 survived; see below).
+- Mutation-checked: 16 bugs (18 mutants: 17 killed, 1 survived; see below).
 - New counterexamples: 0.
 
 ## Mutation checks
@@ -103,6 +105,7 @@ Each fix below was broken by hand in `app/src/main` (then restored with
 | H5-4 | `documentUri` no longer ignores `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` | Killed. `Property 'open-with-intents' failed (seed=1047575, case=0 of 500, shrink steps=0)`; `request content://… for Case(action=VIEW, scheme=content, type=APPLICATION/PDF, flags=269484032) (expected none)` |
 | H5-3 | `documentUri` calls `contentResolver.getType` on the main thread for an untyped VIEW (the pre-fix shape) | Killed. `Property 'open-with-intents' failed (seed=1047575, case=41 of 500, shrink steps=0)`; the first check to fail is `verified=true` for an untyped VIEW, because that check runs before the main-thread check |
 | V1-apply | `scanPages`: `yield()` between `results.addPage(found)` and setting `current` | Killed. `Property 'search-scan-cancel' failed (seed=1047575, case=65 of 600, shrink steps=0)`; `end: hits [SearchHit(page=6, …), …] but current null` |
+| G8-1 | `fetchRects` back to `rectJobs[page] = viewModelScope.launch { … }` (stored after `launch` returns) | Killed by the example, not the property (which needs load). `ReaderViewModelTest#aRectanglesFetchThatCompletesInPlaceLeavesNoStaleJobAndThePageIsFetchedAgain` fails at `assertEquals("page 1 read again", …)` (ReaderViewModelTest.kt:979): the second step onto page 1 reads no text, because the completed Job still holds page 1 in `rectJobs`. |
 
 ## Not researched
 

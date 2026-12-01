@@ -18,6 +18,7 @@ import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.ReaderPassword
 import app.venkat.offkit.engine.RenderRequest
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -701,7 +702,9 @@ class ReaderViewModel internal constructor(
         /** Reads [page]'s text again (not cached) to compute its hits' rectangles. */
         private fun fetchRects(res: SearchResults, page: Int) {
             if (page in rectJobs || page in res.failedRects || page in res.retryRects) return
-            rectJobs[page] = viewModelScope.launch {
+            // Stored before it starts: on Main.immediate the body may run to its end inside start()
+            // (when nothing it awaits suspends), and its rectJobs.remove(page) must come after this put.
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 val r = reader.text(doc, page)
                 if (results !== res) return@launch
                 if (r !is ReaderText.Ok) {
@@ -729,6 +732,8 @@ class ReaderViewModel internal constructor(
                     rects.rectsOf(hit)?.firstOrNull()?.let { _searchReveals.trySend(SearchReveal(page, it)) }
                 }
             }
+            rectJobs[page] = job
+            job.start()
         }
 
         private fun currentPlan(): List<PlannedRender> =
