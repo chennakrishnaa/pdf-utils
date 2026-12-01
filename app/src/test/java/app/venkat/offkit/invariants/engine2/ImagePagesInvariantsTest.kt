@@ -1,12 +1,12 @@
 package app.venkat.offkit.invariants.engine2
 
+import app.venkat.offkit.engine.ImageLimits
 import app.venkat.offkit.engine.ImagePages
 import app.venkat.offkit.engine.PageSize
 import com.artifex.mupdf.fitz.PDFDocument
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -177,28 +177,87 @@ class ImagePagesInvariantsTest {
         }
     }
 
-    /** I3-10 asserted (fails on current code: a 65,500 x 1 image makes a 14,400 x 0.22 pt page, read back as 1 x 1). */
-    @Ignore("counterexample: I3-10")
+    /**
+     * I3-10 asserted (failed before the fix: a 65,500 x 1 image made a 14,400 x 0.22 pt page, read
+     * back as 1 x 1). Now the short side is raised to 1 pt, so the page reads back as 14,400 x 1.
+     */
     @Test
     fun i3_10_fitImagePagesAreAtLeastOnePoint() {
         // Every FIT_IMAGE page side must be >= 1 pt, else MuPDF does not read the page the app wrote:
         // the page read back must have the image's long side (14,400 pt).
         val (pw, ph) = fitPage(65_500, 1)
         assertEquals("page $pw x $ph", 14_400f, pw, 0.01f)
+        assertEquals("page $pw x $ph", 1f, ph, 0f)
+        val (tw, th) = fitPage(1, 65_500) // the tall case
+        assertEquals(1f, tw, 0f)
+        assertEquals(14_400f, th, 0.01f)
     }
 
     /**
-     * I3-10 exhibited: the gate admits the image (65,500 pixels) and the page is written with a
-     * 0.22 pt side; MuPDF (pdf-page.c) replaces a MediaBox with a side under 1 by the unit square,
-     * so the app's own engine reads the page as 1 x 1 pt (the image is lost from view).
+     * I3-10 regression (formerly the counterexample exhibit, which asserted the 1 x 1 read-back):
+     * the extreme panorama now reads back exactly like the 14,400 x 1 control, which is unchanged.
      */
     @Test
-    fun i3_10_counterexample_panoramaGivesSubPointPage() {
+    fun i3_10_panoramaPageMatchesTheControl() {
         val (pw, ph) = fitPage(65_500, 1)
-        assertEquals(1f, pw, 0f)
-        assertEquals(1f, ph, 0f)
         val (qw, qh) = fitPage(14_400, 1) // control: aspect 14,400:1 gives a 14,400 x 1 pt page
         assertEquals(14_400f, qw, 0.01f)
         assertEquals(1f, qh, 1e-4f)
+        assertEquals(qw, pw, 0.01f)
+        assertEquals(qh, ph, 1e-4f)
+    }
+
+    /** The pre-fix FIT_IMAGE formula (before I3-10), kept as the reference for ordinary images. */
+    private fun preFixPage(dw: Float, dh: Float): Pair<Float, Float> {
+        val s = minOf(1f, 14400f / maxOf(dw, dh))
+        return dw * s to dh * s
+    }
+
+    /**
+     * I3-10 for every size the gate admits (each edge 1..ImageLimits.MAX_EDGE = 65,500):
+     * - exhaustive over the worst cases, one side 1 or 2 px and the other 1..65,500 (both ways),
+     *   plus 2,000,000 seeded random sizes (log-uniform edges, so extreme aspects are common);
+     * - each page side is in [1, 14400] pt, and the image fitted into it as `appendImagePage` does
+     *   (scale = min(pageW / dw, pageH / dh)) fits inside the page and fills its long side;
+     * - below 14,000:1 the page equals the pre-fix formula;
+     * - exhaustive over both edges in 1..10,000 with aspect <= 100:1: bit-identical to the pre-fix
+     *   formula.
+     */
+    @Test
+    fun i3_10_property_fitPageSidesAreAtLeastOnePointAndOrdinarySizesUnchanged() {
+        fun check(w: Int, h: Int) {
+            val dw = w.toFloat()
+            val dh = h.toFloat()
+            val (pw, ph) = ImagePages.fitImagePageSize(dw, dh)
+            // Lower bound exact (I3-10). Upper bound to one float ulp: the pre-existing scale-down
+            // rounds e.g. 16,559 x 1 to 14,400.001 pt (unchanged by the fix, outside I3-10).
+            val maxSide = Math.nextUp(14400f)
+            assertTrue("$w x $h -> $pw x $ph", pw >= 1f && ph >= 1f && pw <= maxSide && ph <= maxSide)
+            val scale = minOf(pw / dw, ph / dh)
+            val iw = dw * scale
+            val ih = dh * scale
+            assertTrue("$w x $h image $iw x $ih in $pw x $ph", iw <= pw * (1 + 1e-6f) && ih <= ph * (1 + 1e-6f))
+            assertEquals("$w x $h long side filled", maxOf(pw, ph), if (w >= h) iw else ih, maxOf(pw, ph) * 1e-6f)
+            if (maxOf(w, h).toDouble() / minOf(w, h) < 14_000.0) assertEquals("$w x $h", preFixPage(dw, dh), pw to ph)
+        }
+        val maxEdge = ImageLimits.MAX_EDGE
+        for (l in 1..maxEdge) { check(l, 1); check(1, l); check(l, 2); check(2, l) }
+        val r = Random(310)
+        repeat(2_000_000) {
+            fun edge() = Math.exp(r.nextDouble() * Math.log(maxEdge.toDouble())).toInt().coerceIn(1, maxEdge)
+            check(edge(), edge())
+        }
+        var ordinary = 0L
+        for (w in 1..10_000) {
+            for (h in maxOf(1, (w + 99) / 100)..minOf(10_000, w * 100)) {
+                val (pw, ph) = ImagePages.fitImagePageSize(w.toFloat(), h.toFloat())
+                val (ew, eh) = preFixPage(w.toFloat(), h.toFloat())
+                if (pw.toRawBits() != ew.toRawBits() || ph.toRawBits() != eh.toRawBits()) {
+                    throw AssertionError("$w x $h: $pw x $ph, pre-fix $ew x $eh")
+                }
+                ordinary++
+            }
+        }
+        assertTrue("ordinary sizes checked: $ordinary", ordinary > 50_000_000L)
     }
 }

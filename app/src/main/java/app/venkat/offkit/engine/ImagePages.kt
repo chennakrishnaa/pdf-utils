@@ -28,6 +28,13 @@ internal object ImagePages {
     /** PDF's maximum page dimension in points (14400 pt = 200 in). */
     private const val MAX_PAGE_EDGE = 14400f
 
+    /**
+     * Smallest FIT_IMAGE page side in points (invariant I3-10). MuPDF (pdf-page.c) replaces a
+     * MediaBox with a side under 1 pt by the unit square, and the app's reader treats such pages as
+     * degenerate, so an image more extreme than 14400:1 gets a page side of 1 pt instead.
+     */
+    private const val MIN_PAGE_EDGE = 1f
+
     /** Margin around the image on fixed paper sizes (A4, Letter). */
     private const val PAPER_MARGIN = 24f
 
@@ -616,7 +623,8 @@ internal object ImagePages {
      * - [fixedSize] non-null: the page box is exactly `fixedSize.width x fixedSize.height` (origin 0,0)
      *   and the image is fitted inside it without margin, centred; [pageSize] is ignored.
      * - [PageSize.FIT_IMAGE]: page box = displayed image size at 1 px = 1 pt, scaled down
-     *   proportionally if the long edge exceeds 14400 pt.
+     *   proportionally if the long edge exceeds 14400 pt; a side that would then be under 1 pt
+     *   (aspect beyond 14400:1) is set to 1 pt and the image is centred in it, aspect kept (I3-10).
      * - [PageSize.A4] / [PageSize.LETTER]: portrait, or landscape when the displayed image is wider
      *   than tall; image scaled (up or down) to fit inside a 24 pt margin, centred.
      *
@@ -648,9 +656,9 @@ internal object ImagePages {
                     margin = 0f
                 }
                 pageSize == PageSize.FIT_IMAGE -> {
-                    val s = minOf(1f, MAX_PAGE_EDGE / maxOf(dw, dh))
-                    pageW = dw * s
-                    pageH = dh * s
+                    val (fw, fh) = fitImagePageSize(dw, dh)
+                    pageW = fw
+                    pageH = fh
                     margin = 0f
                 }
                 else -> {
@@ -692,6 +700,16 @@ internal object ImagePages {
         } finally {
             img.destroy()
         }
+    }
+
+    /**
+     * FIT_IMAGE page size for a displayed image of [dw] x [dh] px: 1 px = 1 pt, scaled down
+     * proportionally so the long edge is at most 14400 pt, then each side raised to at least 1 pt
+     * (I3-10: only reached for aspect ratios beyond 14400:1; the image is then letterboxed).
+     */
+    internal fun fitImagePageSize(dw: Float, dh: Float): Pair<Float, Float> {
+        val s = minOf(1f, MAX_PAGE_EDGE / maxOf(dw, dh))
+        return maxOf(MIN_PAGE_EDGE, dw * s) to maxOf(MIN_PAGE_EDGE, dh * s)
     }
 
     /** Displayed size of page [pageIndex] of [doc] as `Rect(0, 0, w, h)` (honours /Rotate and the CropBox). */

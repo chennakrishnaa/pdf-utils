@@ -19,7 +19,8 @@ script quotes them with file:line for review.
 | PROVED (SMT) | 6 | 05, 06, 11, 12, 13, 19 |
 | PROVED (exhaustive) | 4 | 01, 02, 08, 09 |
 | PROVED (argument) | 8 | 03, 04, 07, 14, 15, 16, 18, 21 |
-| COUNTEREXAMPLE | 3 | 10, 17, 20 |
+| HOLDS (fixed; argument + exhaustive/property test) | 1 | 10 |
+| COUNTEREXAMPLE | 2 | 17, 20 |
 | TESTED ONLY / OPEN | 0 | |
 | **Total** | **21** | |
 
@@ -28,6 +29,8 @@ labelled "control" print the expected COUNTEREXAMPLE showing an assumption is lo
 Tests (`app/src/test/java/app/venkat/offkit/invariants/engine2/`): `ObjStmScanInvariantsTest`,
 `ImagePagesInvariantsTest`, `ReadingOrderGraphInvariantsTest`, `CoreInvariantsTest`. Each of the
 three `@Ignore("counterexample: I3-nn")` tests was run un-ignored and failed on the real code.
+I3-10 has since been fixed (task F3): its test is no longer ignored; two `@Ignore` tests remain
+(I3-17, I3-20).
 Statuses and proofs: "Settlement" below.
 
 ## Assumptions the proofs rest on
@@ -141,8 +144,9 @@ tables are written separately (`isQuarterTurn` by parity, the matrix by a litera
 If false: an image drawn off the page or stretched to the wrong aspect.
 
 **I3-10 — FIT_IMAGE pages are at least 1 pt a side (the reader's `MIN_PAGE_PT`; PDF viewers
-expect >= 3 pt).** Relied on: ImagePages.kt:650-655; the reader treats sub-1-pt sides as broken
-(`PdfReader.sanePageDims` clamps, PdfReader.kt:733-754). Established: nowhere.
+expect >= 3 pt).** Relied on: ImagePages.kt:650-655 (now `fitImagePageSize`); the reader treats
+sub-1-pt sides as broken (`PdfReader.sanePageDims` clamps, PdfReader.kt:733-754). Established
+(since F3): `fitImagePageSize` raises each side to `MIN_PAGE_EDGE` = 1 pt.
 If false: an app-made PDF whose page the app's own reader treats as degenerate.
 
 **I3-11 — the resample size never upscales and respects the level: `1 <= nw <= w`, `1 <= nh <=
@@ -292,18 +296,34 @@ payload length 13..1000.
 `i3_09_cmMatrixCoversTheBoxAndAgreesWithQuarterTurn`. The boxes are dyadic, so the arithmetic is
 exact.
 
-**I3-10 — COUNTEREXAMPLE.**
-- Input: a 65,500 x 1 PNG in Images to PDF with "fit image". It passes `ImageLimits` (65,500
-  pixels).
-- What happens: `appendImagePage` writes a 14,400 x 0.2198 pt MediaBox. MuPDF replaces a box with
-  a side under 1 pt by the unit square, so the app's own engine (reader, validation, merge) sees a
-  1 x 1 pt page.
-- Tests: `ImagePagesInvariantsTest.i3_10_fitImagePagesAreAtLeastOnePoint` asserts the invariant
-  (ignored; fails when un-ignored). `i3_10_counterexample_panoramaGivesSubPointPage` exhibits
-  the bad page and checks a 14,400 x 1 control, which comes out fine.
-- Severity: low. Extreme panoramas (aspect > 14,400:1) get a broken page; no crash, no memory
-  issue.
-- Reachable: yes, by any user who picks such an image.
+**I3-10 — HOLDS (fixed in F3; was COUNTEREXAMPLE).**
+- Original counterexample: a 65,500 x 1 PNG in Images to PDF with "fit image" passes
+  `ImageLimits` (65,500 pixels); `appendImagePage` wrote a 14,400 x 0.2198 pt MediaBox, which
+  MuPDF replaces by the unit square, so the app's own engine saw a 1 x 1 pt page. Severity low,
+  reachable by any user picking such an image.
+- Fix: the FIT_IMAGE page size is computed by `ImagePages.fitImagePageSize(dw, dh)`: the old
+  formula (`s = min(1, 14400 / max(dw, dh))`, sides `dw * s`, `dh * s`), then each side raised to
+  at least `MIN_PAGE_EDGE` = 1 pt. The existing fit-and-centre step of `appendImagePage` then
+  draws the image with its aspect kept, filling the long side and centred (letterboxed) across
+  the 1 pt side. So the 65,500 x 1 image gets a 14,400 x 1 pt page (like the 14,400 x 1 control)
+  with the image drawn 14,400 x 0.22 pt in its middle. Rejecting the image instead was not chosen:
+  the clamp is the smaller change, keeps every image the gate admits usable, and the invariant
+  asks only for >= 1 pt sides.
+- Why it holds: the gate bounds each edge to 1..65,500 px (`ImageLimits.MAX_EDGE`), so the long
+  side is `min(L, 14400)` in [1, 14400] and the short side is `max(1, S * s)` in [1, 14400]. The
+  clamp changes a side only if `S * s < 1`, i.e. aspect > 14,400:1 (up to float rounding at the
+  boundary), so ordinary pages are unchanged.
+- Tests (`ImagePagesInvariantsTest`): `i3_10_fitImagePagesAreAtLeastOnePoint` (un-ignored;
+  65,500 x 1 and 1 x 65,500 through MuPDF read back as 14,400 x 1 and 1 x 14,400);
+  `i3_10_panoramaPageMatchesTheControl` (replaces `i3_10_counterexample_panoramaGivesSubPointPage`,
+  which asserted the 1 x 1 read-back); `i3_10_property_fitPageSidesAreAtLeastOnePointAndOrdinarySizesUnchanged`
+  (exhaustive over one edge 1 or 2 px and the other 1..65,500, plus 2,000,000 seeded random sizes:
+  sides >= 1 and <= 14400 to one float ulp (the unchanged scale-down rounds e.g. 16,559 x 1 to a
+  14,400.001 pt long side; outside I3-10, noted only), the fitted image inside the page filling its long side, equal to the pre-fix
+  formula below 14,000:1; and exhaustive bit-identity with the pre-fix formula for both edges in
+  1..10,000 with aspect <= 100:1). With the clamp removed, `i3_10_fitImagePagesAreAtLeastOnePoint`
+  fails again.
+- Proof script: `arith.py` never modelled I3-10, so it is unchanged.
 
 **I3-11 — PROVED (SMT)** under A-GATE and A-FP: `arith.py` I3-11.
 
