@@ -6,7 +6,6 @@ import app.venkat.offkit.engine.ocr.paddle.PaddlePipeline
 import app.venkat.offkit.engine.ocr.paddle.PilResize
 import app.venkat.offkit.engine.ocr.paddle.ReadingOrder
 import app.venkat.offkit.engine.ocr.paddle.TextBox
-import org.junit.Ignore
 import org.junit.Test
 import java.util.SplittableRandom
 import kotlin.math.max
@@ -72,7 +71,6 @@ class PaddleGeometryPropertiesTest {
         ensure(flat == want) { "order $flat" }
     }
 
-    @Ignore("counterexample: NC-2 (columns cut apart by a wider row gap than the gap under the full-width rows, see docs/bugs/ocr-jobflow.md)")
     @Test
     fun twoColumnsNeverInterleaveWhateverIsAboveThem() = Prop.forAll(
         "full-width rows then two columns: header top-down, then the whole left column, then the right (PD-7)",
