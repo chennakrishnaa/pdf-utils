@@ -69,7 +69,13 @@ internal object ReadingOrder {
         if (boxes.isEmpty()) return emptyList()
         val g = boxes.map(::geom)
         val out = ArrayList<List<List<Int>>>()
-        xycut(boxes, g, boxes.indices.toList(), out, cancelled)
+        // A box with a NaN or infinite corner lies on neither side of a cut (a NaN compares false
+        // both ways), so it would be lost. Such boxes (never from DbPostProcessor, which clamps to
+        // the page) are left out of the cut and come last, one row each in input order, so the
+        // result is always a permutation of the input; with all corners finite nothing changes.
+        val (finite, odd) = boxes.indices.partition { i -> boxes[i].quad.all { it.isFinite() } }
+        if (finite.isNotEmpty()) xycut(boxes, g, finite, out, cancelled)
+        if (odd.isNotEmpty()) out.add(odd.map { listOf(it) })
         return out
     }
 

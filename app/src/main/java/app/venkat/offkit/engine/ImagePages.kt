@@ -705,11 +705,13 @@ internal object ImagePages {
     /**
      * FIT_IMAGE page size for a displayed image of [dw] x [dh] px: 1 px = 1 pt, scaled down
      * proportionally so the long edge is at most 14400 pt, then each side raised to at least 1 pt
-     * (I3-10: only reached for aspect ratios beyond 14400:1; the image is then letterboxed).
+     * (I3-10: only reached for aspect ratios beyond 14400:1; the image is then letterboxed). Each
+     * side is also capped at 14400 pt: the float scale can round the long side one ulp over it
+     * (16,559 x 1 px gave 14,400.001 pt); a side already within the limit is unchanged.
      */
     internal fun fitImagePageSize(dw: Float, dh: Float): Pair<Float, Float> {
         val s = minOf(1f, MAX_PAGE_EDGE / maxOf(dw, dh))
-        return maxOf(MIN_PAGE_EDGE, dw * s) to maxOf(MIN_PAGE_EDGE, dh * s)
+        return maxOf(MIN_PAGE_EDGE, minOf(MAX_PAGE_EDGE, dw * s)) to maxOf(MIN_PAGE_EDGE, minOf(MAX_PAGE_EDGE, dh * s))
     }
 
     /** Displayed size of page [pageIndex] of [doc] as `Rect(0, 0, w, h)` (honours /Rotate and the CropBox). */

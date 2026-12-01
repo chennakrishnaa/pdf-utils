@@ -19,8 +19,8 @@ script quotes them with file:line for review.
 | PROVED (SMT) | 6 | 05, 06, 11, 12, 13, 19 |
 | PROVED (exhaustive) | 4 | 01, 02, 08, 09 |
 | PROVED (argument) | 8 | 03, 04, 07, 14, 15, 16, 18, 21 |
-| HOLDS (fixed; argument + exhaustive/property test) | 2 | 10, 20 |
-| COUNTEREXAMPLE | 1 | 17 |
+| HOLDS (fixed; argument + exhaustive/property test) | 3 | 10, 17, 20 |
+| COUNTEREXAMPLE | 0 | |
 | TESTED ONLY / OPEN | 0 | |
 | **Total** | **21** | |
 
@@ -29,8 +29,8 @@ labelled "control" print the expected COUNTEREXAMPLE showing an assumption is lo
 Tests (`app/src/test/java/app/venkat/offkit/invariants/engine2/`): `ObjStmScanInvariantsTest`,
 `ImagePagesInvariantsTest`, `ReadingOrderGraphInvariantsTest`, `CoreInvariantsTest`. Each of the
 three `@Ignore("counterexample: I3-nn")` tests was run un-ignored and failed on the real code.
-I3-10 has since been fixed (task F3) and I3-20 since then too: their tests are no longer ignored;
-one `@Ignore` test remains (I3-17).
+I3-10 has since been fixed (task F3), I3-20 since then and I3-17 in G3: no `@Ignore` test
+remains.
 Statuses and proofs: "Settlement" below.
 
 ## Assumptions the proofs rest on
@@ -51,7 +51,8 @@ Statuses and proofs: "Settlement" below.
 
 - **A-CLAMP** (from I1): every `TextBox` that reaches `ReadingOrder` has finite corners; true for
   the only producer, `DbPostProcessor.boxes` (`coerceIn` to the page, finite moments). Not
-  checked by `ReadingOrder`. Load-bearing for I3-16 (I3-17 shows it fails without it).
+  checked by `ReadingOrder`. No longer load-bearing for the partition (I3-17 fixed in G3:
+  `order` sets non-finite boxes aside).
 - **A-ZLIB**: `java.util.zip.Inflater.inflate` into a non-empty buffer, with input remaining,
   either consumes input, produces output, or reports `finished()` / `needsDictionary()` / a
   `DataFormatException` (zlib's `inflate()` returns `Z_BUF_ERROR` only when no progress is
@@ -192,7 +193,8 @@ with finite coordinates.** Relied on: ocr/paddle/ReadingOrder.kt:64-70, :223-277
 `a`/`b` (:251-252) is by complementary predicates `< bestCut` / `>= bestCut`; the guard at :254.
 
 **I3-17 — the same for any `TextBox` the type admits (a NaN coordinate).** Relied on: as I3-16.
-Established: only A-CLAMP.
+Established: `order` (ReadingOrder.kt:69-76) cuts only the boxes whose corners are all finite
+(I3-16) and appends the others as a last block, one row each.
 
 **I3-18 — `median`, `Row.ref` and `paragraphStarts` are never given an empty list.**
 Relied on: ReadingOrder.kt:217-221 (`median`: `v[n / 2 - 1]` with n = 0 throws), :319
@@ -318,9 +320,10 @@ exact.
   `i3_10_panoramaPageMatchesTheControl` (replaces `i3_10_counterexample_panoramaGivesSubPointPage`,
   which asserted the 1 x 1 read-back); `i3_10_property_fitPageSidesAreAtLeastOnePointAndOrdinarySizesUnchanged`
   (exhaustive over one edge 1 or 2 px and the other 1..65,500, plus 2,000,000 seeded random sizes:
-  sides >= 1 and <= 14400 to one float ulp (the unchanged scale-down rounds e.g. 16,559 x 1 to a
-  14,400.001 pt long side; outside I3-10, noted only), the fitted image inside the page filling its long side, equal to the pre-fix
-  formula below 14,000:1; and exhaustive bit-identity with the pre-fix formula for both edges in
+  sides >= 1 and <= 14400 exactly (the scale-down alone rounded e.g. 16,559 x 1 to a
+  14,400.001 pt long side; since G3 each side is also capped with `minOf(MAX_PAGE_EDGE, ..)`,
+  `fitPageLongSideIsCappedExactly`), the fitted image inside the page filling its long side, equal to the pre-fix
+  formula (capped at 14400) below 14,000:1; and exhaustive bit-identity with the pre-fix formula for both edges in
   1..10,000 with aspect <= 100:1). With the clamp removed, `i3_10_fitImagePagesAreAtLeastOnePoint`
   fails again.
 - Proof script: `arith.py` never modelled I3-10, so it is unchanged.
@@ -377,14 +380,18 @@ truncated, corrupted, trailing-junk and preset-dictionary streams, each under a 
 Backed by `i3_16_18_orderIsAPartitionWithNoEmptyRowsForFiniteBoxes`: 4,000 layouts with many
 ties, with and without the budget cut-off.
 
-**I3-17 — COUNTEREXAMPLE**, unreachable.
-- Input: boxes `[0,0,10,10]`, `[0,20,10,30]`, `[0,NaN,10,40]`.
-- What happens: the cut at y = 15 puts the NaN box on neither side, and `order` returns indices
-  `[0, 1]`.
-- Tests: `ReadingOrderGraphInvariantsTest.i3_17_*`; the asserting one is ignored and was seen
-  failing.
-- Severity: none in the app, because A-CLAMP holds for the only producer. A future caller that
-  built non-finite boxes would lose a line of text.
+**I3-17 — HOLDS (fixed in G3; argument + property test).** Was COUNTEREXAMPLE (unreachable):
+boxes `[0,0,10,10]`, `[0,20,10,30]`, `[0,NaN,10,40]` gave indices `[0, 1]`, since the cut at
+y = 15 put the NaN box on neither side.
+- Fix: `order` partitions the indices by "all 8 corners finite" (complementary, so each index is
+  in exactly one part). The finite part goes through `xycut` exactly as before (I3-16 applies:
+  every box it sees is finite); the rest is appended as one block of one-box rows in input
+  order. With all corners finite the second part is empty and the call is the old one, so the
+  order is unchanged.
+- Tests: `ReadingOrderGraphInvariantsTest.i3_17_orderIsAPartitionForAnyTextBox` (the old input,
+  then 3,000 random layouts with a quarter of the boxes given NaN/infinite/huge corners, with
+  and without the budget cut-off; also every block feeds `paragraphStarts`).
+- User-visible effect: none (A-CLAMP: the only producer never makes non-finite boxes).
 
 **I3-18 — PROVED (argument).** `xycut` calls `rows` in three ways:
 - with a popped region of `items.size <= 1`. Every pushed region is non-empty: the initial `all`

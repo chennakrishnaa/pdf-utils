@@ -223,22 +223,31 @@ class ImagePagesInvariantsTest {
      * - exhaustive over both edges in 1..10,000 with aspect <= 100:1: bit-identical to the pre-fix
      *   formula.
      */
+    /** G3: the long side never exceeds 14,400 pt, also where the float scale rounds up. */
+    @Test
+    fun fitPageLongSideIsCappedExactly() {
+        assertEquals(14400f to 1f, ImagePages.fitImagePageSize(16_559f, 1f))
+        assertEquals(1f to 14400f, ImagePages.fitImagePageSize(1f, 16_559f))
+    }
+
     @Test
     fun i3_10_property_fitPageSidesAreAtLeastOnePointAndOrdinarySizesUnchanged() {
         fun check(w: Int, h: Int) {
             val dw = w.toFloat()
             val dh = h.toFloat()
             val (pw, ph) = ImagePages.fitImagePageSize(dw, dh)
-            // Lower bound exact (I3-10). Upper bound to one float ulp: the pre-existing scale-down
-            // rounds e.g. 16,559 x 1 to 14,400.001 pt (unchanged by the fix, outside I3-10).
-            val maxSide = Math.nextUp(14400f)
-            assertTrue("$w x $h -> $pw x $ph", pw >= 1f && ph >= 1f && pw <= maxSide && ph <= maxSide)
+            // Both bounds exact: >= 1 pt (I3-10) and <= 14,400 pt (the scale-down alone rounded
+            // e.g. 16,559 x 1 to 14,400.001 pt; capped since G3).
+            assertTrue("$w x $h -> $pw x $ph", pw >= 1f && ph >= 1f && pw <= 14400f && ph <= 14400f)
             val scale = minOf(pw / dw, ph / dh)
             val iw = dw * scale
             val ih = dh * scale
             assertTrue("$w x $h image $iw x $ih in $pw x $ph", iw <= pw * (1 + 1e-6f) && ih <= ph * (1 + 1e-6f))
             assertEquals("$w x $h long side filled", maxOf(pw, ph), if (w >= h) iw else ih, maxOf(pw, ph) * 1e-6f)
-            if (maxOf(w, h).toDouble() / minOf(w, h) < 14_000.0) assertEquals("$w x $h", preFixPage(dw, dh), pw to ph)
+            if (maxOf(w, h).toDouble() / minOf(w, h) < 14_000.0) {
+                val (ew, eh) = preFixPage(dw, dh)
+                assertEquals("$w x $h", minOf(14400f, ew) to minOf(14400f, eh), pw to ph)
+            }
         }
         val maxEdge = ImageLimits.MAX_EDGE
         for (l in 1..maxEdge) { check(l, 1); check(1, l); check(l, 2); check(2, l) }
