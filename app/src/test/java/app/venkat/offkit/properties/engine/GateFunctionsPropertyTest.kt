@@ -127,6 +127,95 @@ class GateFunctionsPropertyTest {
     }
 
     /**
+     * Reference walk of the JP2 top-level boxes in unbounded (BigInteger) arithmetic, forward only:
+     * the SIZ of the first `jp2c` box, or null. A box running past the end leaves no next box.
+     */
+    private fun jpxOracle(raw: ByteArray): Triple<Long, Long, Long>? {
+        fun u(o: Int, n: Int) = (0 until n).fold(java.math.BigInteger.ZERO) { a, k -> a.shiftLeft(8).add(java.math.BigInteger.valueOf((raw[o + k].toLong() and 0xFF))) }
+        if (raw.size >= 2 && raw[0] == 0xFF.toByte() && raw[1] == 0x4F.toByte()) return sizOracle(raw, 0)
+        val size = java.math.BigInteger.valueOf(raw.size.toLong())
+        var off = java.math.BigInteger.ZERO
+        var boxes = 0
+        while (off.add(java.math.BigInteger.valueOf(8)) <= size && boxes++ < 1000) {
+            val o = off.toInt()
+            val lbox = u(o, 4).toLong()
+            val header: Long
+            val length = when (lbox) {
+                // XLBox >= 2^63 (negative as a signed Long) is malformed, as in the gate.
+                1L -> { if (o + 16 > raw.size) return null; header = 16; u(o + 8, 8).takeIf { it.bitLength() < 64 } ?: return null }
+                0L -> { header = 8; size.subtract(off) }
+                else -> { header = 8; java.math.BigInteger.valueOf(lbox) }
+            }
+            if (length < java.math.BigInteger.valueOf(header)) return null
+            if (String(raw, o + 4, 4, Charsets.ISO_8859_1) == "jp2c") return sizOracle(raw, o + header.toInt())
+            off = off.add(length)
+        }
+        return null
+    }
+
+    private fun sizOracle(raw: ByteArray, p: Int): Triple<Long, Long, Long>? {
+        if (p + 42 > raw.size) return null
+        val b = ByteBuffer.wrap(raw, p, 42)
+        if (b.getInt() != 0xFF4FFF51.toInt()) return null
+        b.getInt() // Lsiz, Rsiz
+        val x = b.getInt().toLong() and 0xFFFFFFFFL; val y = b.getInt().toLong() and 0xFFFFFFFFL
+        val xo = b.getInt().toLong() and 0xFFFFFFFFL; val yo = b.getInt().toLong() and 0xFFFFFFFFL
+        b.position(p + 40)
+        return Triple(x - xo, y - yo, b.getShort().toLong() and 0xFFFF)
+    }
+
+    /**
+     * I1-10: jpxSize never throws and agrees with the unbounded-arithmetic reference walk, on box
+     * headers built to break the offset arithmetic (LBox 0/1/small/near Int.MAX/0xFFFFFFFF, XLBox
+     * 0/1/15/16/near Int.MAX/near Long.MAX/negative as signed/random, truncated buffers, a hidden
+     * `jp2c` in an earlier box's payload). When the adversarial box comes after a well-formed
+     * `jp2c` box, the result is the generated size.
+     */
+    @Test
+    fun jpxSizeNeverThrowsOnAdversarialBoxLengths() {
+        data class Case(val raw: ByteArray, val want: Triple<Long, Long, Long>?) {
+            override fun toString() = "Case(want=$want, raw=${Prop.hexDump(raw)})"
+        }
+        Prop.forAll("jpxSize survives hostile box lengths", 3000, { r ->
+            val (w, h, c) = Triple(1L + r.nextInt(5000), 1L + r.nextInt(5000), r.pick(listOf(1, 3, 4)))
+            val good = ByteBuffer.allocate(8).putInt(8 + 42 + 3 * c).put("jp2c".toByteArray()).array() + siz(w, h, c)
+            fun hostile(): ByteArray {
+                val type = r.pick("jP  ", "ftyp", "jp2h", "free", "jp2c")
+                val near = listOf(0L, 1L, 7L, 8L, 9L, 15L, 16L, 17L, 50L)
+                return if (r.chance(0.5)) {
+                    val l = r.pick(listOf(0L, 2L, 7L, 8L, 9L, 50L, Int.MAX_VALUE - 8L, Int.MAX_VALUE.toLong(), 0x80000000L, 0xFFFFFFFFL, r.nextLong(1L shl 32)))
+                    ByteBuffer.allocate(8).putInt(l.toInt()).put(type.toByteArray()).array()
+                } else {
+                    val l = when (r.nextInt(6)) {
+                        0 -> r.pick(near)
+                        1 -> Int.MAX_VALUE.toLong() + r.nextInt(64) - 32
+                        2 -> Long.MAX_VALUE - r.nextInt(128)
+                        3 -> Long.MIN_VALUE + r.nextInt(128) // negative as signed
+                        4 -> (Long.MIN_VALUE + r.nextInt(128)) and Long.MAX_VALUE // I1-10b shape
+                        else -> r.nextLong()
+                    }
+                    ByteBuffer.allocate(16).putInt(1).put(type.toByteArray()).putLong(l).array()
+                }
+            }
+            val out = ByteArrayOutputStream()
+            val goodFirst = r.chance(0.3)
+            if (goodFirst) out.write(good)
+            if (r.chance(0.3)) { // a jp2c hidden in a box's payload
+                out.write(ByteBuffer.allocate(8).putInt(8 + good.size).put("free".toByteArray()).array()); out.write(good)
+            }
+            repeat(1 + r.nextInt(3)) { out.write(hostile()); if (r.chance(0.5)) out.write(r.bytes(r.nextInt(80))) }
+            if (r.chance(0.3)) out.write(good)
+            var raw = out.toByteArray()
+            if (!goodFirst && r.chance(0.3)) raw = raw.copyOf(r.nextInt(raw.size + 1)) // truncated
+            Case(raw, if (goodFirst) Triple(w, h, c.toLong()) else null)
+        }, { x -> Prop.shrinkBytes(x.raw).map { Case(it, null) } }) { x ->
+            val got = RenderImageGate.jpxSize(x.raw) // must not throw
+            assertEquals(jpxOracle(x.raw), got)
+            if (x.want != null) assertEquals(x.want, got)
+        }
+    }
+
+    /**
      * SF1, SF3, SR-2: the image-size verdicts equal an independent oracle and are monotone (a
      * smaller image, fewer components or no tRNS never turns OK into TOO_LARGE).
      */

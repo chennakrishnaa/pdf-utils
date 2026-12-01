@@ -15,8 +15,8 @@ abstracted to Reals with a stated error allowance, noted in the entry.
 |---|---|---|
 | PROVED (SMT) | 12 | 01, 03, 04, 05, 06, 07, 09, 12, 14, 15, 22, 23 |
 | PROVED (exhaustive) | 7 | 02, 13, 20, 27 (real code over the whole domain); 33, 34, 35 (explicit-state model explored exhaustively, tied to the real code by tests) |
-| PROVED (argument) | 12 | 11, 16, 17, 18, 19, 24, 25, 26, 28, 30, 31, 32 (each with a test of the real code) |
-| COUNTEREXAMPLE | 4 | 08, 10, 21, 29 |
+| PROVED (argument) | 13 | 10, 11, 16, 17, 18, 19, 24, 25, 26, 28, 30, 31, 32 (each with a test of the real code) |
+| COUNTEREXAMPLE | 3 | 08, 21, 29 |
 | TESTED ONLY | 0 | |
 | OPEN | 0 | |
 | **Total** | **35** | |
@@ -125,17 +125,27 @@ decodes). Established: by being the same mod-2^32 operations as MuPDF's `unsigne
 is from the 1.28 source as quoted in the script).
 
 **I1-10 — `jpxSize` walks JP2 boxes forward only and its offsets do not wrap (it reads the SIZ
-openjpeg would read, or returns null).** **COUNTEREXAMPLE.** Relied on: RenderImageGate.kt:819-848
-(`off += length` at :846, loop test `off + 8 <= raw.size` at :823). Not established: an XLBox
-length near 2^63 wraps `off`. Confirmed on the real code (`CounterexamplesTest.i1_10a/b`):
-(a) one XL box of length `Long.MAX_VALUE - 7`: `off + 8` wraps negative, `off.toInt()` = -8,
-`u32(raw, -8)` throws ArrayIndexOutOfBoundsException (escapes `checkPage`, which has no catch);
-(b) a `free` box hiding a `jp2c` box in its payload, then an XL box whose length wraps `off` to
-`Long.MIN_VALUE + 8`: jpxSize returns the hidden box's declared (1,1,1) instead of null.
-Severity: low. Reachable with a crafted PDF holding a JPX image. openjpeg refuses box lengths
->= 2^32 ("Cannot handle box sizes higher than 2^32"), so the file is not decoded and the size
-check is not bypassed in practice. The render of that page ends in an error rather than a
-refusal.
+openjpeg would read, or returns null).** **PROVED (argument)** (was COUNTEREXAMPLE; fixed in
+task F4). Relied on: RenderImageGate.kt `jpxSize` (`off += length`, loop test `off + 8 <= raw.size`).
+Established: before `off += length` the walk returns null when `length > raw.size - off`. Loop
+invariant `0 <= off <= raw.size` (both Longs, raw.size < 2^31): it holds at 0; a box is entered
+only with `off + 8 <= raw.size`; `length >= header >= 8 > 0` (an XLBox >= 2^63 is negative as a
+signed Long and already fails `length < header`), and after the new check `off + length <=
+raw.size`, so the sum cannot wrap and `off` only grows. Hence `off.toInt()` is exact and every
+read (`u32` at `o`, `o + 4`, the XL fields under `o + 16 <= raw.size`) is in bounds, and no box
+behind the walk is read. The new check refuses only boxes that run past the end, after which the
+old loop also ended with null, so results on every input whose arithmetic did not wrap are
+unchanged; a wrapping input (an XL box past the end of the stream) now gives null, which the gate
+treats like any malformed JPX: `jpx()` refuses the image (`jpxSize(raw) ?: refuse()`), the safe
+side, and the page is refused rather than failing with an exception. openjpeg refuses such box
+lengths too ("Cannot handle box sizes higher than 2^32"). Tests: `CounterexamplesTest.i1_10a_jpxSize_neverThrows`,
+`CounterexamplesTest.i1_10b_jpxSize_readsOnlyForward` (were the counterexamples; pass),
+`GateFunctionsPropertyTest.jpxSizeNeverThrowsOnAdversarialBoxLengths` (3000 seeded cases: LBox
+0/1/small/near Int.MAX/0xFFFFFFFF, XLBox near Int.MAX/near Long.MAX/negative as signed/random,
+hidden `jp2c` boxes, truncated buffers; never throws, equals an unbounded BigInteger reference
+walk, and returns the generated size when a well-formed `jp2c` box comes first) and
+`GateFunctionsPropertyTest.jpxSizeIsTheFirstCodestreamsSiz` (unchanged). No proof script models
+this entry.
 
 ### Enhanced OCR (PaddleOCR) pipeline: arithmetic and indices
 

@@ -826,6 +826,9 @@ internal object RenderImageGate {
             }
             if (length < header) return null
             if (type == "jp2c") return if (off + header <= Int.MAX_VALUE) sizAt(raw, (off + header).toInt()) else null
+            // I1-10: a box running past the end leaves no next box to read (the loop would end
+            // with null anyway); refusing here keeps `off + length` from wrapping a Long.
+            if (length > raw.size - off) return null
             off += length
         }
         return null

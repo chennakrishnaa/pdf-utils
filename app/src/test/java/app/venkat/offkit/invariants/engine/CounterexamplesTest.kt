@@ -83,7 +83,6 @@ class CounterexamplesTest {
      * I1-10 (a): a first box with XLBox length 2^63 - 8 makes `off + 8` wrap negative, the loop
      * continues with `off.toInt()` = -8 and `u32(raw, -8)` throws instead of returning null.
      */
-    @Ignore("counterexample: I1-10")
     @Test
     fun i1_10a_jpxSize_neverThrows() {
         val raw = xlBox("jp2h", Long.MAX_VALUE - 7, ByteArray(16))
@@ -97,7 +96,6 @@ class CounterexamplesTest {
      * declares (1 x 1) instead of null. (openjpeg refuses XLBox lengths >= 2^32, so this file is
      * not decoded either: the wrap makes the gate read a size the decoder never uses.)
      */
-    @Ignore("counterexample: I1-10")
     @Test
     fun i1_10b_jpxSize_readsOnlyForward() {
         val hidden = box("jp2c", siz(1, 1, 1))              // 50 bytes, at offset 8 inside box 1
