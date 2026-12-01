@@ -83,8 +83,13 @@ class ReaderViewModelTest {
                 return fake.pageInfo(pdf, job)
             }
 
+            override fun pageInfo(pdf: File, password: String?, job: JobControl): PdfPageInfo {
+                infoGate?.await(30, TimeUnit.SECONDS)
+                return fake.pageInfo(pdf, password, job)
+            }
+
             override fun pageText(pdf: File, page: Int, out: File, job: JobControl): PdfPageText {
-                engineThreads += Thread.currentThread().name.substringBefore(" @")
+                engineThreads +=Thread.currentThread().name.substringBefore(" @")
                 engineLog += "text:$page"
                 textGate?.invoke(page)
                 if (page in failTextPages) return PdfPageText.Err(PdfError.TimedOut)
@@ -106,6 +111,8 @@ class ReaderViewModelTest {
 
     @After
     fun tearDown() {
+        infoGate?.countDown()
+        infoGate = null
         fake.beforeRender = null
         textGate = null
         store.clear()
@@ -117,6 +124,9 @@ class ReaderViewModelTest {
 
     /** Runs on the engine thread at the start of each page-text call (may block). */
     @Volatile private var textGate: ((Int) -> Unit)? = null
+
+    /** When set, page-info calls with a password (open/unlock of a protected PDF) wait for it on the engine thread. */
+    @Volatile private var infoGate: CountDownLatch? = null
 
     /** Page-text calls of these pages fail (timed out). */
     @Volatile private var failTextPages: Set<Int> = emptySet()
@@ -803,10 +813,17 @@ class ReaderViewModelTest {
         vm.open(pdf("Locked.pdf"))
         assertEquals(ReaderDocState.Locked("Locked.pdf"), awaitLocked(vm, "Locked.pdf"))
         val dir = readerDirs().single()
-        assertTrue(File(dir, "document.pdf").isFile)
+        assertTrue("locked copy $dir/document.pdf is a file (dir holds ${dir.list()?.toList()})", File(dir, "document.pdf").isFile)
 
+        // The engine is held while the wrong password is tried: on a loaded machine the engine
+        // call could otherwise finish before unlock() suspends (withContext then returns without
+        // suspending), so the attempt would already be over, busy cleared, when unlock() returns.
+        val gate = CountDownLatch(1)
+        infoGate = gate
         vm.unlock("nope")
-        assertTrue((vm.document.value as ReaderDocState.Locked).busy)
+        assertTrue("busy while the password is tried, was ${vm.document.value}", (vm.document.value as ReaderDocState.Locked).busy)
+        infoGate = null
+        gate.countDown()
         CoreTestSupport.idleUntil(message = "wrong") { (vm.document.value as? ReaderDocState.Locked)?.attempt == 1 }
         assertEquals(ReaderDocState.Locked("Locked.pdf", 1, PasswordProblem.WRONG, busy = false), vm.document.value)
         assertEquals(listOf(dir), readerDirs())
@@ -828,8 +845,8 @@ class ReaderViewModelTest {
         vm.copyPageText(0)
         CoreTestSupport.idleUntil(message = "text") { vm.cachedTextPagesForTest() == 1 }
         val later = fake.readerPasswords.drop(before)
-        assertTrue(later.size >= 2)
-        assertTrue(later.all { it == "s3cret" })
+        assertTrue("a render and a text call after unlocking, passwords sent: $later", later.size >= 2)
+        assertTrue("every call after unlocking carries the password, passwords sent: $later", later.all { it == "s3cret" })
 
         store.clear()
         CoreTestSupport.idleUntil(message = "dir deleted on clear") { !dir.exists() }

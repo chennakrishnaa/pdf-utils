@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import app.venkat.offkit.FakePdfEngine
 import app.venkat.offkit.PdfUtilApp
@@ -29,11 +30,13 @@ import app.venkat.offkit.feature.reader.SearchReveal
 import app.venkat.offkit.feature.reader.VisiblePage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.job
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -98,20 +101,42 @@ class ReaderViewModelPropertiesTest {
 
     private fun band(page: Int) = VisiblePage(page, ItemRect(0f, 0f, WIDTH.toFloat(), ReaderPlanner.itemHeightPx(PageDims(595f, 842f), WIDTH).toFloat()))
 
-    private fun settle(ms: Long = 30) {
-        val until = System.currentTimeMillis() + ms
-        CoreTestSupport.idleUntil { System.currentTimeMillis() > until }
+    /** The ViewModel's direct child coroutines that have not finished. */
+    private fun unfinished(vm: ReaderViewModel): Set<Job> =
+        vm.viewModelScope.coroutineContext.job.children.filterNot { it.isCompleted }.toSet()
+
+    /**
+     * Opens a PDF and returns the open session's render worker: the one ViewModel coroutine that
+     * runs for as long as the document is open (it waits for renders to do and never completes).
+     * The open coroutine completes right after the document is shown (and an open it superseded
+     * once its engine call returns), so once a single one of the coroutines started since the open
+     * call is left, that one is the worker.
+     */
+    private fun openDocument(vm: ReaderViewModel): Job {
+        val before = unfinished(vm)
+        vm.open(pdf())
+        CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "open") { vm.document.value is ReaderDocState.Open }
+        var started: Set<Job> = emptySet()
+        CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "open coroutine done, render worker left") {
+            started = unfinished(vm) - before
+            started.size == 1
+        }
+        return started.single()
     }
 
-    /** Idles the main looper until [condition] holds or [ms] pass; true if it held (liveness checks on a busy machine). */
-    private fun eventually(ms: Long = 2_000, condition: () -> Boolean): Boolean {
-        val until = System.currentTimeMillis() + ms
-        while (!condition()) {
-            if (System.currentTimeMillis() > until) return false
-            CoreTestSupport.idleUntil { true }
-            Thread.sleep(5)
+    /**
+     * Waits until the ViewModel is at rest: every coroutine it launched (search scan, hit-rectangle
+     * reads, page-text fetches, opens), except the open document's render [worker], has completed,
+     * and the main looper has run what they posted. Page-text reads run inside those coroutines
+     * (withContext returns only after the engine call did, cancelled or not), so after this nothing
+     * the test checks can change any more and a single snapshot is final. Replaces a fixed 30 ms
+     * pause, which on a loaded machine could end before the work did and otherwise wasted time.
+     */
+    private fun rest(vm: ReaderViewModel, worker: Job?, what: String) {
+        CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "$what: ViewModel at rest") {
+            unfinished(vm).all { it === worker }
         }
-        return true
+        CoreTestSupport.idleUntil { true } // deliver what the last coroutine sent (search reveals)
     }
 
     private sealed interface Ev
@@ -172,14 +197,17 @@ class ReaderViewModelPropertiesTest {
         val scope = MainScope()
         vm.searchReveals.onEach { reveals += it }.launchIn(scope)
         try {
+            var worker: Job? = null
             fun openAndSearch() {
                 textError = null
-                vm.open(pdf())
-                CoreTestSupport.idleUntil(message = "open") { vm.document.value is ReaderDocState.Open }
+                worker = openDocument(vm)
                 vm.onViewport(WIDTH, 1f, listOf(band(c.start)))
                 vm.search("cat", c.start)
-                CoreTestSupport.idleUntil(message = "scan") { vm.search.value?.scanning == false }
-                settle()
+                // The scan lets the visible page's renders go first, then reads all PAGES pages one
+                // by one on the engine thread, hopping to compute and back to main for each: on a
+                // loaded machine that takes seconds (the 5 s default deadline was hit).
+                CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "scan") { vm.search.value?.scanning == false }
+                rest(vm, worker, "after the scan")
             }
             openAndSearch()
             var shown: Int? = c.start
@@ -227,7 +255,7 @@ class ReaderViewModelPropertiesTest {
                         continue
                     }
                 }
-                settle()
+                rest(vm, worker, where)
                 account(where)
                 lastWasStep = ev is Step && vm.search.value?.current != null
                 val s = vm.search.value ?: continue
@@ -238,21 +266,22 @@ class ReaderViewModelPropertiesTest {
                 }
                 val vis = shown
                 if (textError == null && vis != null && s.hits.any { it.page == vis } && vis !in failedForGood && vis !in retry) {
-                    holds(eventually { vm.search.value?.rects?.containsKey(vis) == true }) { "$where: visible page $vis with hits has no rectangles" }
+                    holds(vm.search.value?.rects?.containsKey(vis) == true) { "$where: visible page $vis with hits has no rectangles" }
                 }
                 if (lastWasStep && cur != null && textError == null && cur.page !in failedForGood) {
-                    holds(eventually { vm.search.value?.rects?.containsKey(cur.page) == true }) { "$where: stepped onto page ${cur.page}, which may be read, but it has no rectangles" }
+                    holds(vm.search.value?.rects?.containsKey(cur.page) == true) { "$where: stepped onto page ${cur.page}, which may be read, but it has no rectangles" }
                 }
                 val s2 = vm.search.value!!
                 if (lastWasStep && cur != null && cur.page in s2.rects) {
                     val want = SearchReveal(cur.page, s2.rects.getValue(cur.page).rectsOf(cur)!!.first())
-                    holds(eventually { reveals.lastOrNull() == want }) { "$where: last reveal ${reveals.lastOrNull()}, expected $want" }
+                    holds(reveals.lastOrNull() == want) { "$where: last reveal ${reveals.lastOrNull()}, expected $want" }
                 }
             }
         } finally {
             scope.cancel()
             vm.close()
-            settle(10)
+            // Join what close cancelled (worker, reads in flight) before the next case starts.
+            CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "closed: ViewModel coroutines done") { unfinished(vm).isEmpty() }
         }
     }
 
@@ -286,17 +315,17 @@ class ReaderViewModelPropertiesTest {
                         fake.readerPassword = null
                         vm.setOpenedFromOtherApp(ev.fromOtherApp)
                         vm.open(pdf())
-                        CoreTestSupport.idleUntil(message = "open") { vm.document.value is ReaderDocState.Open }
+                        CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "open") { vm.document.value is ReaderDocState.Open }
                         shownOrigin = ev.fromOtherApp
                     }
                     is OpenLocked -> {
                         fake.readerPassword = "pw"
                         vm.setOpenedFromOtherApp(ev.fromOtherApp)
                         vm.open(pdf())
-                        CoreTestSupport.idleUntil(message = "locked") { vm.document.value is ReaderDocState.Locked }
+                        CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "locked") { vm.document.value is ReaderDocState.Locked }
                         if (ev.unlock) {
                             vm.unlock("pw")
-                            CoreTestSupport.idleUntil(message = "unlocked") { vm.document.value is ReaderDocState.Open }
+                            CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "unlocked") { vm.document.value is ReaderDocState.Open }
                             shownOrigin = ev.fromOtherApp
                         } else {
                             vm.cancelPassword()
@@ -311,12 +340,15 @@ class ReaderViewModelPropertiesTest {
         } finally {
             fake.readerPassword = null
             vm.close()
-            settle(10)
+            CoreTestSupport.idleUntil(timeoutMs = REST_MS, message = "closed: ViewModel coroutines done") { unfinished(vm).isEmpty() }
         }
     }
 
     private companion object {
         const val PAGES = 12
         const val WIDTH = 1080
+
+        /** Deadline of waits for a real condition (the ViewModel at rest, a scan done): generous for a loaded machine. */
+        const val REST_MS = 30_000L
     }
 }
