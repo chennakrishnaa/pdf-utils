@@ -162,27 +162,30 @@ s.add(Or(mul_ovf(jw, jh), mul_ovf(jw * jh, jc), mul_ovf(jw * jh, m4), jw * jh * 
 report("I1-07b jpx samples and cost no overflow", s)
 
 # ---------------------------------------------------------------------------------------------
-# I1-08  RenderImageGate.decodeParms: `(columns * colors * bits + 7) / 8 > MAX_PREDICTOR_ROW_BYTES`
-#   is a faithful check, i.e. the Long product does not wrap.
-#   engine/ops/RenderImageGate.kt:584-587
+# I1-08  RenderImageGate.decodeParms: the predictor row check is faithful: it refuses exactly when
+#   the true row (columns * colors * bits + 7) / 8, in unbounded arithmetic, is over 1 MiB.
+#   engine/ops/RenderImageGate.kt:586-593 (after the I1-08 fix)
 #     val columns = maxOf(1, intOf(t, t.add(p.get("Columns")))).toLong()
 #     val colors = maxOf(1, intOf(t, t.add(p.get("Colors")))).toLong()
 #     val bits = intOf(t, t.add(p.get("BitsPerComponent"))).let { if (it <= 0) 8 else it }.toLong()
-#     if ((columns * colors * bits + 7) / 8 > MAX_PREDICTOR_ROW_BYTES) refuse()
+#     val pixels = columns * colors
+#     if (pixels > MAX_PREDICTOR_ROW_BYTES * 8 || (pixels * bits + 7) / 8 > MAX_PREDICTOR_ROW_BYTES) refuse()
 #   intOf returns any Int (asInteger / asFloat().toInt()), so each factor is in 1..Int.MAX_VALUE.
-#   Negation: the check passes (row <= 1 MiB as computed) while the true row is larger.
+#   The old check `(columns * colors * bits + 7) / 8 > MAX_PREDICTOR_ROW_BYTES` had a counterexample
+#   (columns 2^30, colors 2^30, bits 16: the product wraps to 0); it is not re-checked here.
+#   Negation: the Kotlin verdict (64-bit, wrapping) differs from the verdict on the true row
+#   (computed in 128 bits, where three 31-bit factors cannot wrap).
 co, cl, bi = BitVec("columns", I), BitVec("colors", I), BitVec("bits", I)
 s = Solver()
 s.add(co >= 1, cl >= 1, bi >= 1)
-prod = i2l(co) * i2l(cl) * i2l(bi)
-row = (prod + 7) / 8  # bvsdiv: truncating, as Kotlin
-s.add(Not(row > (1 << 20)))
-s.add(Or(mul_ovf(i2l(co), i2l(cl)), mul_ovf(i2l(co) * i2l(cl), i2l(bi)), add_ovf(prod, L_(7))))
-# Search hint: a full 64-bit three-way product search does not finish quickly, so two factors are
-# pinned (bits 16, a depth MuPDF accepts; columns 2^30) and Z3 searches colors. A model is a
-# genuine counterexample; it does not claim to be the only one.
-s.add(bi == 16, co == (1 << 30))
-report("I1-08 predictor row check faithful (expect COUNTEREXAMPLE)", s)
+MAXROW = 1 << 20
+pixels = i2l(co) * i2l(cl)
+refused = Or(pixels > L_(MAXROW * 8), (pixels * i2l(bi) + 7) / 8 > L_(MAXROW))
+W = 128
+wide = lambda x: SignExt(W - I, x)
+true_row = (wide(co) * wide(cl) * wide(bi) + 7) / 8
+s.add(refused != (true_row > BitVecVal(MAXROW, W)))
+report("I1-08 predictor row check faithful", s)
 
 # ---------------------------------------------------------------------------------------------
 # I1-21  EngineLimits.memoryLimitFor: for a positive RAM size the limit is positive (a limit of 0

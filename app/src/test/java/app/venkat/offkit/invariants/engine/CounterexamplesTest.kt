@@ -11,7 +11,6 @@ import app.venkat.offkit.engine.ops.RenderImageGate
 import app.venkat.offkit.engine.remote.EngineLimits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -53,11 +52,11 @@ class CounterexamplesTest {
     }
 
     /**
-     * I1-08: Columns 2^30 x Colors 2^30 x BitsPerComponent 16 is a 2^61-byte row, but the Long
-     * product wraps to 0 (RenderImageGate.kt:587), so the gate does NOT refuse it. (MuPDF itself
-     * rejects more than 32 colours when it opens the predictor, so nothing large is allocated.)
+     * I1-08 (fixed): Columns 2^30 x Colors 2^30 x BitsPerComponent 16 is a 2^61-byte row whose Long
+     * product used to wrap to 0, so the gate did not refuse it. The gate now refuses a
+     * columns x colors product over the limit in bits before multiplying by bits. (MuPDF itself
+     * rejects more than 32 colours when it opens the predictor, so nothing large was allocated.)
      */
-    @Ignore("counterexample: I1-08")
     @Test
     fun i1_08_wrappedRowIsRefusedToo() {
         assertEquals(PdfRender.Err(PdfError.OutOfMemory), render(predictorPdf(1L shl 30, 1L shl 30, 16)))
