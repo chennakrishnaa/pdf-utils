@@ -81,7 +81,14 @@ internal object ZoomMath {
     fun contentPoint(screen: Offset, scale: Float, offsetX: Float): Offset =
         Offset((screen.x + offsetX) / scale, screen.y / scale)
 
-    /** Height to measure the list at so that, once scaled, it exactly fills [viewportHeight]. */
-    fun listHeight(viewportHeight: Int, scale: Float): Int =
-        kotlin.math.ceil(viewportHeight / scale).toInt().coerceAtLeast(1)
+    /**
+     * Height to measure the list at so that, once scaled, it fills [viewportHeight]: the least n
+     * with n * scale >= viewportHeight (at least 1). The float quotient can round down onto an
+     * integer just below the true quotient (61 / 3.5882351f == 17f, but 17 * 3.5882351f < 61), so
+     * one more row is added when the product falls short (Double product: exact here).
+     */
+    fun listHeight(viewportHeight: Int, scale: Float): Int {
+        val n = kotlin.math.ceil(viewportHeight / scale).toInt().coerceAtLeast(1)
+        return if (n.toDouble() * scale < viewportHeight) n + 1 else n
+    }
 }

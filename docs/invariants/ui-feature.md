@@ -17,8 +17,8 @@ were not redone.
 | PROVED (SMT) | 12 | I2-01, 02, 04, 06, 08, 09, 10, 11, 12, 13, 20, 21 |
 | PROVED (model-checked) | 4 | I2-22 (11 states), I2-23 (same model), I2-26 (48 states), I2-27 (15 states) |
 | PROVED (exhaustive) | 5 | I2-15, 16, 17, 19, 24 |
-| PROVED (argument) | 6 | I2-05, 14, 18, 25, 28, 29 |
-| COUNTEREXAMPLE | 1 | I2-03 |
+| PROVED (argument) | 7 | I2-03 (fixed; SMT lemmas + argument), 05, 14, 18, 25, 28, 29 |
+| COUNTEREXAMPLE | 0 | |
 | TESTED ONLY / OPEN | 0 | |
 
 28 entries (I2-07 was withdrawn). Each argument entry is backed by a test of the real code named
@@ -60,18 +60,27 @@ Global assumptions the proofs rest on (each entry repeats the ones it uses):
   I2-01. Note (I2-02d): `maxOffsetX` is +Inf for a finite but absurd viewport (~1.7e38 px); harmless.
   The existing `zoom-bounds` random test covers the range, not NaN-freedom or the no-throw fact.
 
-### I2-03 The scaled list fills the viewport: listHeight(h, s) * s >= h — COUNTEREXAMPLE
-- Statement (ZoomableList.kt:155-158 doc: "so once scaled it exactly fills the viewport"): the list
-  measured `ceil(h / s)` tall and drawn `s` times larger covers all `h` viewport pixels.
-- Relied on: ZoomableList.kt:229 (`Constraints.fixed(width, listHeight(height, scale))`, scaleY = scale).
-- Counterexample (Z3, confirmed on the real code by `PureInvariantsTest.i2_03_scaledListFillsViewport`,
-  ignored): h = 61, s = 3.5882351f: `61f / s` rounds to exactly 17.0f, so `listHeight = 17`, and
-  17 * s = 60.9999967 < 61 (float product 60.999996). Also h = 32800, s = 2.0017087f (exact real
-  product short). The float quotient rounds down to an integer although the true quotient is just
-  above it, so `ceil` does not round up.
-- Severity: cosmetic and practically invisible (the gap is < 0.0001 px; the last row's coverage is
-  anti-aliased). Reachable: yes, any pinch can land on such a scale. Also proved: listHeight is in
-  [1, max(1, h)] (I2-03a, no overflow, never 0).
+### I2-03 The scaled list fills the viewport: listHeight(h, s) * s >= h — PROVED (argument + SMT lemmas; fixed)
+- Statement (ZoomMath.listHeight doc; ZoomableList.kt class doc): the list measured `listHeight(h, s)`
+  tall and drawn `s` times larger covers all `h` viewport pixels, and listHeight is in [1, max(1, h)].
+- Relied on: ZoomableList.kt:230 (`Constraints.fixed(width, listHeight(height, scale))`, scaleY = scale).
+- Was a COUNTEREXAMPLE (cosmetic): listHeight was `ceil(h / s)` in Float. For h = 61,
+  s = 3.5882351f, `61f / s` rounds to exactly 17.0f, so listHeight was 17 and 17 * s = 60.9999967 < 61
+  (float product 60.999996). Also h = 32800, s = 2.0017087f (exact real product short). The float
+  quotient rounded down onto an integer although the true quotient is just above it.
+- Fix: ZoomMath.listHeight adds one row when `n.toDouble() * scale < viewportHeight` (n = the old
+  value; the Double product is exact for n < 2^29). Nothing visible changes: the gap was < 0.0001 px;
+  for such scales the list is now measured one row (1 px) taller, the extra row is clipped.
+- Proof (h in [0, 65,536] by A5, s in [1, 5]; n = the uncorrected ceil(h / s)): (1) n <= 2^17
+  (`zoom.py` I2-03n, SMT), so `n.toDouble() * scale` (17 + 24 significant bits) is exact and the
+  test is the exact comparison n * s < h. (2) The Float quotient has relative error <= 2^-24 and
+  h / s <= 2^16, so n >= fl(h / s) >= h / s - 2^-8 and n + 1 > h / s: whenever n falls short, n + 1
+  covers h exactly; since h <= 2^24 is a Float, rounding the product is monotone and the Float
+  product covers it too. (3) n + 1 is taken only when n * s < h with s >= 1, so n + 1 <= h, and
+  I2-03a (n in [1, max(1, h)], SMT) carries over. A single SMT query over the FP64 product did
+  not finish in 36 min. I2-03b/c are kept as witnesses that the uncorrected n falls short.
+  Test: `PureInvariantsTest.i2_03_scaledListFillsViewport` (the two former counterexamples, and
+  minimality: one row less falls short).
 
 ### I2-04 pageRect never has a negative width — PROVED (SMT)
 - Statement: for itemWidthPx in [1, 8191] and any double page width pw in [0, w), the Float rect
