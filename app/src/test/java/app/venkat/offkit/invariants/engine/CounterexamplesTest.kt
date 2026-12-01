@@ -111,34 +111,55 @@ class CounterexamplesTest {
     // ------------------------------------------------------------------ I1-29
 
     /**
-     * I1-29: BoxSampler.sample is not total over every TextBox: a corner at +Infinity (or any
-     * value >= 2^31) makes `ceil(..).toInt() + 1` wrap to Int.MIN_VALUE (BoxSampler.kt:43), then
-     * `rx1 - rx0` wraps to a huge positive region width and the read goes far past the page.
-     * Exhibited (the test passes by catching the exception). Unreachable in the app: TextBox is
-     * internal and DbPostProcessor clamps every corner to the page (DbPostProcessor.kt:159-160).
+     * I1-29 (was COUNTEREXAMPLE, fixed in G3): BoxSampler.sample is total over every TextBox the
+     * type admits. A corner at +Infinity (or any value >= 2^31) used to make
+     * `ceil(..).toInt() + 1` wrap to Int.MIN_VALUE, so `rx1 - rx0` wrapped to a huge region width
+     * and the read went far past the page. The end is now clamped to the page before `toInt`.
+     * Every corner here is drawn from extreme values (infinities, NaN, +-2^31, huge, negative)
+     * mixed with in-page ones, on pages of several sizes; no read may leave the page.
      */
     @Test
-    fun i1_29_boxSamplerUnclampedCornerReadsPastThePage() {
-        val q = doubleArrayOf(1.0, 1.0, Double.POSITIVE_INFINITY, 1.0, Double.POSITIVE_INFINITY, 9.0, 1.0, 9.0)
-        val gray = ByteArray(20 * 10)
-        val b = app.venkat.offkit.engine.ocr.paddle.TextBox(q, 1.0)
-        val w = app.venkat.offkit.engine.ocr.paddle.BoxSampler.width(b)
-        val dst = FloatArray(48 * w)
-        try {
-            app.venkat.offkit.engine.ocr.paddle.BoxSampler.sample(gray, 20, 10, b, dst, 0, w)
-            org.junit.Assert.fail("expected an out-of-range read")
-        } catch (e: ArrayIndexOutOfBoundsException) {
-            // the bad value: an index far past the 200-byte page
+    fun i1_29_boxSamplerIsTotalForAnyCorners() {
+        val q0 = doubleArrayOf(1.0, 1.0, Double.POSITIVE_INFINITY, 1.0, Double.POSITIVE_INFINITY, 9.0, 1.0, 9.0)
+        val extremes = doubleArrayOf(
+            Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN, 2147483647.0, 2147483648.0,
+            -2147483649.0, 1e300, -1e300, Double.MAX_VALUE, -0.0, 0.0, 1.0, 5.5, 300.0, 1e9,
+        )
+        val rnd = java.util.Random(29)
+        val cases = ArrayList<DoubleArray>()
+        cases += q0
+        repeat(20_000) {
+            cases += DoubleArray(8) { if (rnd.nextInt(3) == 0) extremes[rnd.nextInt(extremes.size)] else rnd.nextDouble() * 400 - 50 }
+        }
+        for ((pw, ph) in listOf(20 to 10, 1 to 1, 300 to 200)) {
+            val gray = ByteArray(pw * ph) { (it * 7).toByte() }
+            for (q in cases) {
+                val b = app.venkat.offkit.engine.ocr.paddle.TextBox(q, 1.0)
+                val w = app.venkat.offkit.engine.ocr.paddle.BoxSampler.width(b)
+                val dst = FloatArray(48 * w)
+                try {
+                    app.venkat.offkit.engine.ocr.paddle.BoxSampler.sample(gray, pw, ph, b, dst, 0, w)
+                } catch (e: RuntimeException) {
+                    throw AssertionError("page ${pw}x$ph, quad ${q.contentToString()}", e)
+                }
+            }
         }
     }
 
     // ------------------------------------------------------------------ I1-21
 
-    /** I1-21: a positive RAM size under 100 bytes gives a memory limit of 0 (exhibited; unreachable on a device). */
+    /**
+     * I1-21 (was COUNTEREXAMPLE, fixed in G3): a positive RAM size gives a positive memory limit,
+     * also under 100 bytes (`total / 100 * 40` used to truncate to 0 there).
+     */
     @Test
-    fun i1_21_memoryLimitFor_isZeroForTinyRam() {
-        assertEquals(0L, EngineLimits.memoryLimitFor(64))
-        assertEquals(0L, EngineLimits.memoryLimitFor(99))
+    fun i1_21_memoryLimitFor_isPositiveForPositiveRam() {
+        for (t in (1L..1000L) + listOf(Long.MAX_VALUE, Long.MAX_VALUE / 40, 3L shl 30)) {
+            val m = EngineLimits.memoryLimitFor(t)
+            org.junit.Assert.assertTrue("memoryLimitFor($t) = $m", m in 1..EngineLimits.MEMORY_CEILING_BYTES)
+        }
+        assertEquals(1L, EngineLimits.memoryLimitFor(64))
         assertEquals(40L, EngineLimits.memoryLimitFor(100))
+        assertEquals(EngineLimits.MEMORY_CEILING_BYTES, EngineLimits.memoryLimitFor(Long.MAX_VALUE))
     }
 }

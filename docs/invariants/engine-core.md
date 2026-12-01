@@ -13,10 +13,10 @@ abstracted to Reals with a stated error allowance, noted in the entry.
 
 | Status | Count | Entries |
 |---|---|---|
-| PROVED (SMT) | 13 | 01, 03, 04, 05, 06, 07, 08, 09, 12, 14, 15, 22, 23 |
+| PROVED (SMT) | 14 | 01, 03, 04, 05, 06, 07, 08, 09, 12, 14, 15, 21, 22, 23 |
 | PROVED (exhaustive) | 7 | 02, 13, 20, 27 (real code over the whole domain); 33, 34, 35 (explicit-state model explored exhaustively, tied to the real code by tests) |
-| PROVED (argument) | 13 | 10, 11, 16, 17, 18, 19, 24, 25, 26, 28, 30, 31, 32 (each with a test of the real code) |
-| COUNTEREXAMPLE | 2 | 21, 29 |
+| PROVED (argument) | 14 | 10, 11, 16, 17, 18, 19, 24, 25, 26, 28, 29, 30, 31, 32 (each with a test of the real code) |
+| COUNTEREXAMPLE | 0 | |
 | TESTED ONLY | 0 | |
 | OPEN | 0 | |
 | **Total** | **35** | |
@@ -58,7 +58,8 @@ To run everything: `proofs/README.md` (Z3 scripts and the Python models) and
   `[0, pageW] x [0, pageH]`: true for the only producer, `DbPostProcessor.boxes`
   (ocr/paddle/DbPostProcessor.kt:159-160, `coerceIn`; the corners are finite because
   `rx, ry > 0` and the moments are finite). `TextBox` is `internal`, so nothing else in the app
-  builds one. I1-29 shows the sampler is unsafe without it.
+  builds one. Since G3 (I1-29) the sampler's region is in the page without it too; A-CLAMP
+  is still needed for I1-14/I1-15 as proved.
 - **A-KILL** (I1-34): `connector.kill(pid)` (Process.killProcess, same UID) really ends the
   engine process, so a call that gave up never shares a process with the next call. The model
   shows that without it a cancelled request can stop seeing its cancel (the next call's cancel
@@ -211,11 +212,19 @@ list is entered only when `v > p[k-1]`, so an equal later class never displaces)
 evidence the corrector scores (CtcDecoder.kt:98-119, `evidence` :147).
 
 **I1-29 — `BoxSampler.sample` is total over every `TextBox` the type admits.**
-**COUNTEREXAMPLE**, unreachable. A corner at +Infinity (or >= 2^31) makes
-`ceil(..).toInt() + 1` wrap to Int.MIN_VALUE (BoxSampler.kt:43), `rx1 - rx0` wraps to a huge
-width and the read goes far past the page (`CounterexamplesTest.i1_29`, passes by catching the
-exception). Severity: none in the app, because A-CLAMP holds for the only producer. It would
-matter if another caller ever built `TextBox`es.
+**PROVED (argument)** (was COUNTEREXAMPLE; fixed in G3), `CounterexamplesTest.i1_29`.
+It used to fail: a corner at +Infinity (or >= 2^31) made `ceil(..).toInt() + 1` wrap to
+Int.MIN_VALUE, `rx1 - rx0` wrapped to a huge width and the read went far past the page. Now
+the region end is clamped in Double before `toInt` (BoxSampler.kt:43-47:
+`min(pw.toDouble(), ceil(..) + 1).toInt()`), the same value for every corner in Int range.
+*Argument.* rx0 is in [0, pw - 1] (coerceIn). rx1 <= pw, and NaN gives 0. If rx0 >= 1 then no
+corner is NaN (Kotlin `min` propagates NaN, giving rx0 = 0) and the largest corner is >= 1, so
+rx1 >= 2: `rx1 - rx0` does not wrap, and regW = max(1, rx1 - rx0) has rx0 + regW <= pw (the
+same for y). f <= min(regW, regH) as before, so box-average reads stay in the region, and the
+bilinear indices are clamped to the region (a NaN coordinate gives index 0, I1-15). The test
+runs 20,000 quads with corners drawn from infinities, NaN, +-2^31, 1e300 and in-page values on
+three page sizes. Mutation: with the old `ceil(..).toInt() + 1` it fails on the first quad.
+User-visible effect: none (A-CLAMP holds for the only producer).
 
 ### OCR file, wire and process limits
 
@@ -240,11 +249,12 @@ and made only of allowed code points, hence <= 2 x MAX_UNITS x 3 = MAX_FILE_BYTE
 (PdfPageRenderer.kt:374), the size RemoteEngine checks before reading.
 
 **I1-21 — `EngineLimits.memoryLimitFor(total)` is positive for a positive RAM size.**
-**COUNTEREXAMPLE** (`limits_arith.py`, `CounterexamplesTest.i1_21`): `memoryLimitFor(64) == 0`
-(`total / 100 * 40` truncates). For total >= 100 it is positive and never wraps (PROVED).
-Relied on: PdfUtilApp.kt:54 → RemoteEngine's RSS watch (a 0 limit kills the engine on its first
-sample). Severity: none. `ActivityManager.MemoryInfo.totalMem` is never under 100 bytes on a
-real device.
+**PROVED (SMT)** (was COUNTEREXAMPLE; fixed in G3), `limits_arith.py` I1-21a-c,
+`CounterexamplesTest.i1_21`. It used to give `memoryLimitFor(64) == 0` (`total / 100 * 40`
+truncates); the result is now `coerceAtLeast(1)` (remote/EngineLimits.kt:166), which changes
+nothing for total >= 100 (already positive and never wraps). Relied on: PdfUtilApp.kt:54 →
+RemoteEngine's RSS watch (a 0 limit kills the engine on its first sample). User-visible effect:
+none (`ActivityManager.MemoryInfo.totalMem` is never under 100 bytes on a real device).
 
 **I1-22 — `DecryptCopyOp.maxOutputBytes` does not wrap.** PROVED (SMT) under A-INPUT; Z3 shows
 the input cap is load-bearing (input 4.6e18 wraps). Relied on: ops/DecryptCopyOp.kt:93,

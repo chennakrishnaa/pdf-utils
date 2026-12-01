@@ -9,7 +9,6 @@ import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.PDFDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -65,19 +64,31 @@ class ReadingOrderGraphInvariantsTest {
         }
     }
 
-    /** I3-17 asserted (fails: a NaN coordinate loses the box). */
-    @Ignore("counterexample: I3-17")
+    /**
+     * I3-17 (was COUNTEREXAMPLE, fixed in G3): the order is a partition of the input for any
+     * TextBox, NaN and infinite corners included. Such a box used to lie on neither side of a cut
+     * and was dropped; now it is placed in a last block, one row each, in input order.
+     */
     @Test
     fun i3_17_orderIsAPartitionForAnyTextBox() {
         val boxes = listOf(rect(0.0, 0.0, 10.0, 10.0), rect(0.0, 20.0, 10.0, 30.0), rect(0.0, Double.NaN, 10.0, 40.0))
-        assertEquals(listOf(0, 1, 2), ReadingOrder.order(boxes).flatten().flatten().sorted())
-    }
-
-    /** I3-17 exhibited: the box with a NaN y lies on neither side of the horizontal cut at y = 15. */
-    @Test
-    fun i3_17_counterexample_nanBoxIsDropped() {
-        val boxes = listOf(rect(0.0, 0.0, 10.0, 10.0), rect(0.0, 20.0, 10.0, 30.0), rect(0.0, Double.NaN, 10.0, 40.0))
-        assertEquals(listOf(0, 1), ReadingOrder.order(boxes).flatten().flatten().sorted())
+        assertEquals(listOf(listOf(listOf(0)), listOf(listOf(1)), listOf(listOf(2))), ReadingOrder.order(boxes))
+        val extremes = doubleArrayOf(
+            Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.MAX_VALUE, -Double.MAX_VALUE, 1e300, -0.0,
+        )
+        val r = Random(1717)
+        repeat(3000) { case ->
+            val boxes = layout(r).map { b ->
+                if (r.nextInt(4) != 0) b
+                else TextBox(DoubleArray(8) { k -> if (r.nextInt(3) == 0) extremes[r.nextInt(extremes.size)] else b.quad[k] }, b.score)
+            }
+            for (cancel in listOf(false, true)) {
+                val blocks = ReadingOrder.order(boxes) { cancel }
+                assertEquals("case $case", boxes.indices.toList(), blocks.flatten().flatten().sorted())
+                assertTrue("case $case", blocks.all { b -> b.isNotEmpty() && b.all { it.isNotEmpty() } })
+                for (b in blocks) assertEquals(b.size, ReadingOrder.paragraphStarts(boxes, b).size)
+            }
+        }
     }
 
     // ------------------------------------------------------------------ I3-14
