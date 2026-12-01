@@ -258,6 +258,45 @@ class ObjStmScanPropertyTest {
     }
 
     /**
+     * Z1-3, W5: the scan's name lexer reads every name as MuPDF does. Names are built from plain
+     * characters and `#` escapes: `#00`, `#000`, `#0` or `#` before a non-hex character or the
+     * name's end, `#6F`/`#6f`, and `#xx` of any printable ASCII byte.
+     */
+    @Test
+    fun nameLexingMatchesMuPdf() {
+        fun seg(r: SplittableRandom): String = when (r.nextInt(9)) {
+            0, 1 -> "#00"
+            2 -> "#000"
+            3 -> "#0" + r.pick("g", "z", "#", "")
+            4 -> "#" + r.pick("g", "#", "", "x")
+            5 -> r.pick("#6F", "#6f")
+            6 -> "#%02${r.pick("x", "X")}".format(0x21 + r.nextInt(0x7e - 0x21 + 1))
+            // Plain characters are never a hex digit above 7: after a bare `#` they could form a
+            // byte over 0x7F, which MuPDF's Java binding returns through UTF-8, not as the byte.
+            else -> r.pick("g", "l", "0", "7", "N", "z", "q")
+        }
+        Prop.forAll("scan lexes names as MuPDF", 200, { r ->
+            List(1 + r.nextInt(6)) { r.pick("A", "F", "Fl", "K") + List(1 + r.nextInt(6)) { seg(r) }.joinToString("") }
+        }, { Prop.shrinkList(it).filter { l -> l.isNotEmpty() } }) { names ->
+            val body = names.withIndex().joinToString("") { (i, n) -> "/K$i /$n " }
+            val text = "%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n" +
+                "6 0 obj\n<<$body>>\nendobj\ntrailer\n<</Size 7/Root 1 0 R>>\n%%EOF\n"
+            val f = write(text.latin1())
+            val doc = Document.openDocument(f.path) as PDFDocument
+            try {
+                val o = doc.newIndirect(6, 0)
+                try {
+                    names.forEachIndexed { i, n ->
+                        val at = text.indexOf("/K$i /$n ") + "/K$i /".length
+                        val mupdf = o.get("K$i").asName()
+                        org.junit.Assert.assertEquals("name /$n", mupdf, ObjStmScan.lexToken(f, at.toLong()))
+                    }
+                } finally { o.destroy() }
+            } finally { doc.destroy() }
+        }
+    }
+
+    /**
      * New counterexample NC-1 (docs/bugs/engine-parsing.md): an UNFILTERED object stream that is the
      * last object of a file without an xref: MuPDF's repaired entry reads it to the end of the file
      * (past `/Length` and `endstream`, 67 bytes here); the scan measures `/Length` (12).
