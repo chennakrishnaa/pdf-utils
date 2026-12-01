@@ -4,7 +4,6 @@ import app.venkat.offkit.core.textexport.writeTxt
 import app.venkat.offkit.engine.ocr.paddle.ReadingOrder
 import app.venkat.offkit.engine.ocr.paddle.TextBox
 import org.junit.Assert.assertEquals
-import org.junit.Ignore
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 
