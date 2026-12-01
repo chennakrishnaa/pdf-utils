@@ -122,20 +122,28 @@ class ReaderViewModelPropertiesTest {
 
     private data class SearchCase(val catPages: Set<Int>, val start: Int, val events: List<Ev>)
 
-    private fun searchCase(r: java.util.SplittableRandom) = SearchCase(
-        (0 until PAGES).filter { r.chance(0.4) }.toSet() + r.nextInt(PAGES),
-        r.nextInt(PAGES),
-        List(r.nextInt(1, 16)) {
-            when (r.nextInt(10)) {
-                in 0..1 -> listOf(View(r.nextInt(PAGES), true))
-                in 2..3 -> r.nextInt(PAGES).let { p -> listOf(View(p, false), View((p + 4 + r.nextInt(PAGES - 8)) % PAGES, true)) }
-                in 4..6 -> listOf(Step(r.nextBoolean()))
-                7 -> listOf(Fail(r.pick(null, PdfError.EngineUnavailable, PdfError.Corrupt, PdfError.TimedOut)))
-                8 -> listOf(Fail(r.pick(PdfError.EngineUnavailable, PdfError.EngineUnavailable, PdfError.Corrupt)), View(r.nextInt(PAGES), true), Fail(null))
-                else -> listOf(OpenAnother)
-            }
-        }.flatten(),
-    )
+    private fun searchCase(r: java.util.SplittableRandom): SearchCase {
+        val cats = (0 until PAGES).filter { r.chance(0.4) }.toSet() + r.nextInt(PAGES)
+        return SearchCase(
+            cats,
+            r.nextInt(PAGES),
+            List(r.nextInt(1, 16)) {
+                when (r.nextInt(11)) {
+                    in 0..1 -> listOf(View(r.nextInt(PAGES), true))
+                    in 2..3 -> r.nextInt(PAGES).let { p -> listOf(View(p, false), View((p + 4 + r.nextInt(PAGES - 8)) % PAGES, true)) }
+                    in 4..6 -> listOf(Step(r.nextBoolean()))
+                    7 -> listOf(Fail(r.pick(null, PdfError.EngineUnavailable, PdfError.Corrupt, PdfError.TimedOut)))
+                    8 -> listOf(Fail(r.pick(PdfError.EngineUnavailable, PdfError.EngineUnavailable, PdfError.Corrupt)), View(r.nextInt(PAGES), true), Fail(null))
+                    // Z4-1: an unreachable engine fails a page with hits, the engine comes back, the view
+                    // leaves that page's neighbourhood and returns: the page must be read again.
+                    9 -> cats.elementAt(r.nextInt(cats.size)).let { p ->
+                        listOf(Fail(PdfError.EngineUnavailable), View(p, true), Fail(null), View((p + 4 + r.nextInt(PAGES - 8)) % PAGES, true), View(p, true))
+                    }
+                    else -> listOf(OpenAnother)
+                }
+            }.flatten(),
+        )
+    }
 
     private fun near(page: Int, shown: Int?) = shown != null && page in shown - SearchMath.RECT_PAGES..shown + SearchMath.RECT_PAGES
 
