@@ -15,7 +15,9 @@ import app.venkat.offkit.engine.PdfError
 import app.venkat.offkit.engine.PdfResult
 import app.venkat.offkit.ui.components.JobUiState
 import app.venkat.offkit.ui.components.isSaving
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -45,7 +47,12 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class JobViewModelInvariantsTest {
-    class Vm(app: Application, jobs: PdfJobs) : JobViewModel(app, jobs) {
+    class Vm(app: Application, private val testJobs: PdfJobs) : JobViewModel(app, testJobs) {
+        /** True once every coroutine of this ViewModel (shares, cancelled or not) has completed. */
+        fun ownWorkDone() = viewModelScope.coroutineContext.job.children.all { it.isCompleted }
+
+        /** True once, in addition, every job, save and best-effort deletion in processScope has completed. */
+        fun allWorkDone() = ownWorkDone() && testJobs.processScope.coroutineContext.job.children.all { it.isCompleted }
         fun merge(uris: List<Uri>) = startJob(inputs = uris.map { JobInput.Pdf(it) }) { e, files, out, job -> e.merge(files, out, job) }
         fun invalidate() = invalidateResult()
         override fun suggestedFileName() = "merged.pdf"
@@ -85,7 +92,7 @@ class JobViewModelInvariantsTest {
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     private fun waitFor(what: String, cond: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!cond()) {
             idle()
             if (System.currentTimeMillis() > deadline) fail("timed out waiting for $what")
@@ -152,7 +159,9 @@ class JobViewModelInvariantsTest {
                 check("after $i $op (idled)")
             }
             waitFor("final settle") { !vm.isRunning && !vm.jobState.value.isSaving }
-            Thread.sleep(10)
+            // Then every coroutine the sequence started (a share copying, a cancelled job cleaning
+            // up) has completed, so the snapshot below is final.
+            waitFor("all work completed") { vm.allWorkDone() }
             idle()
             check("settled")
         }
@@ -163,7 +172,8 @@ class JobViewModelInvariantsTest {
      * I2-23 (was a counterexample, model trace run -> jobDone -> share -> save): share() refuses
      * while saving, and save() now drops a share still being prepared, so the share request (the
      * chooser) never arrives while the result is being saved. The save is held on a latch; the
-     * 3 s window only gives a regressed share the time to deliver its request.
+     * test waits until the share coroutine has completed (delivered its request or been dropped)
+     * while the save is still held, so a regressed share has delivered its request by then.
      */
     @Test
     fun i2_23_noShareWhileSaving() {
@@ -173,15 +183,15 @@ class JobViewModelInvariantsTest {
         val release = CountDownLatch(1)
         val dest = Uri.parse("content://dest.test/${System.nanoTime()}.pdf")
         shadowOf(app.contentResolver).registerOutputStream(dest, object : OutputStream() {
-            override fun write(b: Int) { release.await(10, TimeUnit.SECONDS) }
-            override fun write(b: ByteArray, off: Int, len: Int) { release.await(10, TimeUnit.SECONDS) }
+            override fun write(b: Int) { release.await(30, TimeUnit.SECONDS) }
+            override fun write(b: ByteArray, off: Int, len: Int) { release.await(30, TimeUnit.SECONDS) }
         })
         vm.share()
         vm.save(dest)
         try {
             assertTrue("save did not start", vm.jobState.value.isSaving)
-            val deadline = System.currentTimeMillis() + 3_000
-            while (System.currentTimeMillis() < deadline && vm.shareRequest.value == null) { idle(); Thread.sleep(2) }
+            waitFor("share coroutine completed while saving") { vm.ownWorkDone() }
+            idle()
             assertFalse(
                 "share request ${vm.shareRequest.value} delivered while saving=${vm.jobState.value.isSaving}",
                 vm.shareRequest.value != null && vm.jobState.value.isSaving,
