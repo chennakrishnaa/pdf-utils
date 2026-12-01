@@ -17,3 +17,6 @@ dist/release/
 .claude/settings.local.json
 # Debug and release binaries are never tracked (dist/icon/ stays).
 dist/*.apk
+
+# Python bytecode (proof scripts)
+__pycache__/
