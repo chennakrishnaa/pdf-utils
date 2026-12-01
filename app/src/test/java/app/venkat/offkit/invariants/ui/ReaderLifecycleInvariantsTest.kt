@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import app.venkat.offkit.FakePdfEngine
 import app.venkat.offkit.PdfUtilApp
@@ -19,7 +20,9 @@ import app.venkat.offkit.feature.reader.ReaderTextLimits
 import app.venkat.offkit.feature.reader.ReaderViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.job
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -87,6 +90,7 @@ class ReaderLifecycleInvariantsTest {
     private lateinit var app: Application
     private lateinit var fake: FakePdfEngine
     private lateinit var engineDispatcher: ExecutorCoroutineDispatcher
+    private lateinit var jobs: PdfJobs
     private lateinit var reader: PdfReader
     private val store = ViewModelStore()
     private var files = 0
@@ -99,7 +103,8 @@ class ReaderLifecycleInvariantsTest {
         fake.readerPages = List(2) { PageDims(595f, 842f) }
         (app as PdfUtilApp).engine = fake
         engineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        reader = PdfReader(app, PdfJobs(app, engineDispatcher, Dispatchers.IO, Dispatchers.Main))
+        jobs = PdfJobs(app, engineDispatcher, Dispatchers.IO, Dispatchers.Main)
+        reader = PdfReader(app, jobs)
     }
 
     @After
@@ -141,29 +146,45 @@ class ReaderLifecycleInvariantsTest {
         }
     }
 
+    /** The ViewModel's direct child coroutines that are not finished yet. */
+    private fun unfinishedChildren(vm: ReaderViewModel): Set<Job> =
+        vm.viewModelScope.coroutineContext.job.children.filterNot { it.isCompleted }.toSet()
+
     private fun runSequence(events: List<Ev>) {
         File(app.cacheDir, "jobs").deleteRecursively()
         val vm = newVm()
+        // Coroutines that the events launched (opens and unlocks, superseded ones included).
+        // Each creates and deletes its folder, or hands it to PdfReader.close/discard (processScope),
+        // before it completes. Folders are created and deleted off the main thread, so the phase
+        // can be at rest while a cancelled open is still about to create or delete its folder. The
+        // folder count is therefore read once, after all of this work has finished.
+        val ops = HashSet<Job>()
         var possible: Set<M> = setOf(M("Idle", false, false, null, null))
+        fun quiescent(): Boolean =
+            ops.all { it.isCompleted } && jobs.processScope.coroutineContext.job.children.all { it.isCompleted }
         fun settleAndCheck(tag: String) {
-            CoreTestSupport.idleUntil(message = "$events $tag: rest") { phase(vm) != "Opening" && phase(vm) != "Busy" }
+            CoreTestSupport.idleUntil(timeoutMs = 20_000, message = "$events $tag: rest") {
+                phase(vm) != "Opening" && phase(vm) != "Busy" && quiescent()
+            }
             val rest = closure(possible).filter { it.atRest }
             val p = phase(vm)
             val matching = rest.filter { it.phase == p }
             if (matching.isEmpty()) fail("$events $tag: real phase $p, model allows ${rest.map { it.phase }}")
             val copies = matching.map { it.copies }.toSet()
-            val deadline = System.currentTimeMillis() + 3_000
-            while (readerDirs() !in copies) {
-                CoreTestSupport.idleUntil(message = "tick") { true }
-                if (System.currentTimeMillis() > deadline) fail("$events $tag: $p with ${readerDirs()} reader folders, model allows $copies")
-                Thread.sleep(2)
-            }
-            observed += p to readerDirs()
-            possible = matching.filter { it.copies == readerDirs() }.toSet()
+            val dirs = readerDirs() // single snapshot: all folder work has finished
+            if (dirs !in copies) fail("$events $tag: $p with $dirs reader folders, model allows $copies")
+            observed += p to dirs
+            possible = matching.filter { it.copies == dirs }.toSet()
             assertTrue(possible.isNotEmpty())
         }
         for ((i, ev) in events.withIndex()) {
+            val before = unfinishedChildren(vm)
             send(vm, ev)
+            // An open or unlock still in flight leaves the phase Opening or Busy, and its coroutine is
+            // the only new child. If it already finished inside send (withContext can return without
+            // suspending), the new child, if any, is the opened session's long-lived render worker,
+            // which must not be waited for.
+            if (phase(vm) == "Opening" || phase(vm) == "Busy") ops += unfinishedChildren(vm) - before
             possible = closure(possible).map { userStep(it, ev) }.toSet()
             if (ev == Ev.SETTLE) settleAndCheck("after $i")
         }
