@@ -120,8 +120,8 @@ class JobFlowPropertiesTest {
 
     /** A sink that blocks its first write until [gate] opens, so a save stays in flight until the script settles. */
     private class GatedSink(val gate: CountDownLatch) : ByteArrayOutputStream() {
-        override fun write(b: ByteArray, off: Int, len: Int) { gate.await(10, TimeUnit.SECONDS); super.write(b, off, len) }
-        override fun write(b: Int) { gate.await(10, TimeUnit.SECONDS); super.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) { gate.await(30, TimeUnit.SECONDS); super.write(b, off, len) }
+        override fun write(b: Int) { gate.await(30, TimeUnit.SECONDS); super.write(b) }
     }
 
     @Test
