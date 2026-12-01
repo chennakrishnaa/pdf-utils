@@ -53,13 +53,15 @@ class RecentFilesStore private constructor(context: Context) {
     /**
      * Records [file] at the top of the list (replacing any entry with the same Uri) and takes a
      * persistable read grant on its Uri if the provider allows. Entries beyond [MAX_ENTRIES]
-     * are dropped and their grants released.
+     * are dropped and their grants released. A Uri that could not be stored (see [isStorable])
+     * is ignored: no entry, no grant.
      */
     fun add(entry: RecentFile) {
         val file = entry.copy(
             name = sanitizeDisplayName(entry.name, UriIo.FALLBACK_NAME),
             tool = entry.tool.take(MAX_TOOL_LENGTH),
         )
+        if (!isStorable(file)) return
         try {
             appContext.contentResolver.takePersistableUriPermission(file.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: Exception) {
@@ -170,6 +172,23 @@ class RecentFilesStore private constructor(context: Context) {
                 )
             }
             return array.toString()
+        }
+
+        /**
+         * True if [file] survives [encode] then [decode] as far as its Uri goes: the Uri is not
+         * blank, at most [MAX_URI_LENGTH] chars, and its encoded entry is small enough that a full
+         * list of [MAX_ENTRIES] such entries stays within [MAX_JSON_LENGTH]. [add] checks this
+         * before taking a grant, so every grant it takes belongs to an entry a reload keeps.
+         */
+        internal fun isStorable(file: RecentFile): Boolean {
+            val raw = file.uri.toString()
+            if (raw.isBlank() || raw.length > MAX_URI_LENGTH) return false
+            // "[" + entry + "]"; a list of n entries is n entries, n - 1 commas and 2 brackets.
+            return try {
+                encode(listOf(file)).length <= MAX_JSON_LENGTH / MAX_ENTRIES
+            } catch (e: Exception) {
+                false
+            }
         }
 
         /** Longest stored JSON accepted; anything larger was not written by this app. */
