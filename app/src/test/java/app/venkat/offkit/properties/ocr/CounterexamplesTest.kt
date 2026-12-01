@@ -13,7 +13,6 @@ class CounterexamplesTest {
     private fun rect(x0: Double, y0: Double, x1: Double, y1: Double) = TextBox(doubleArrayOf(x0, y0, x1, y0, x1, y1, x0, y1), 0.9)
 
     /** NC-2: one full-width row, 15 px gap, two columns of two rows each with a 25 px row gap. */
-    @Ignore("counterexample: NC-2")
     @Test
     fun nc2ColumnsUnderAFullWidthRowWithAWiderRowGap() {
         val boxes = listOf(
