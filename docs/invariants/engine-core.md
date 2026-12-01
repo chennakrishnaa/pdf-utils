@@ -108,7 +108,7 @@ and a 16-bit component count).
 
 **I1-08 — predictor row check on `/Columns × /Colors × /BitsPerComponent` is faithful (it refuses
 exactly when the true row is over 1 MiB).** **PROVED (SMT)** (was COUNTEREXAMPLE; fixed in F6).
-Relied on: RenderImageGate.kt:589-593. Not established by the caller: `intOf` (:690-693) gives any
+Relied on: RenderImageGate.kt:589-593. Not established by the caller: `intOf` (:693-697) gives any
 Int, so each factor is up to 2^31-1 and the product up to 2^93. The old check
 `(columns * colors * bits + 7) / 8 > 1 MiB` wrapped: `/Columns 1073741824 /Colors 1073741824
 /BitsPerComponent 16` (2^64 wraps to 0) passed the gate. Fix: `pixels = columns * colors` (< 2^62,

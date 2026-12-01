@@ -92,6 +92,21 @@ Each fix was broken in main code, the property class was run, and main code was 
   compression bomb. Test: `ObjStmScanPropertyTest#nc1_unfilteredLastObjectStreamInARepairedFile`
   (`@Ignore("counterexample: NC-1")`). The main differential property leaves out this class (repaired
   xref with no filter key).
+  **Root cause (F6, still open).** The minimal case's data is 12 bytes (`6 0\n[1 0 R ]`, `/Length 12`)
+  after `stream \n`. `pdf_repair_obj` starts the data one byte after `stream` (no space skip), so its
+  lexer at start + 12 finds `]`, not `endstream`; it scans to the first `endstream` and rewrites
+  `/Length` to 14. MuPDF's reader (`pdf_parse_ind_obj`) starts one byte later, so 14 bytes run into
+  `endstream`, and `fz_open_endstream_filter` then reads on to the next `endstream` bytes, here the
+  end of the file. The same filter also makes a plain, unrepaired file read past the first
+  `endstream` when its `/Length` (direct or indirect) is larger than the data; the scan never reads
+  `/Length`. A contained fix (read a direct `/Length`, also measure the repair's length, and count to
+  the end for an unreadable one; about 50 lines, kept outside the repo) makes this test pass, but
+  `scanAcceptsWhatMuPdfDecodesWithinTheLimit` then fails (`stream  \r\n`, classic xref: MuPDF decodes
+  20 bytes, the scan refuses at 28), because the scan cannot know whether MuPDF will repair the file.
+  Options: (a) that fix, accepting over-counting up to the next `endstream` for unfiltered candidates
+  with spaces after `stream`, and narrowing the acceptance property; (b) refuse unfiltered candidates
+  whose `/Length` is unreadable or whose `stream` is followed by spaces; (c) leave it: unfiltered data
+  is not a bomb and the excess is bounded by the file (1 GiB cap). Left ignored for the owner.
 
 ## Not researched
 
