@@ -586,7 +586,11 @@ internal object RenderImageGate {
                             val columns = maxOf(1, intOf(t, t.add(p.get("Columns")))).toLong()
                             val colors = maxOf(1, intOf(t, t.add(p.get("Colors")))).toLong()
                             val bits = intOf(t, t.add(p.get("BitsPerComponent"))).let { if (it <= 0) 8 else it }.toLong()
-                            if ((columns * colors * bits + 7) / 8 > MAX_PREDICTOR_ROW_BYTES) refuse()
+                            // I1-08: each factor is up to 2^31-1, so columns * colors (< 2^62) cannot
+                            // wrap, but times bits can. A product over the limit in bits is refused
+                            // before the multiplication; below it the full product is < 2^55.
+                            val pixels = columns * colors
+                            if (pixels > MAX_PREDICTOR_ROW_BYTES * 8 || (pixels * bits + 7) / 8 > MAX_PREDICTOR_ROW_BYTES) refuse()
                         }
                     }
                     "CCITTFaxDecode" -> if (intOf(t, t.add(p.get("Columns"))) > ImageLimits.MAX_EDGE) refuse()

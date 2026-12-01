@@ -13,10 +13,10 @@ abstracted to Reals with a stated error allowance, noted in the entry.
 
 | Status | Count | Entries |
 |---|---|---|
-| PROVED (SMT) | 12 | 01, 03, 04, 05, 06, 07, 09, 12, 14, 15, 22, 23 |
+| PROVED (SMT) | 13 | 01, 03, 04, 05, 06, 07, 08, 09, 12, 14, 15, 22, 23 |
 | PROVED (exhaustive) | 7 | 02, 13, 20, 27 (real code over the whole domain); 33, 34, 35 (explicit-state model explored exhaustively, tied to the real code by tests) |
 | PROVED (argument) | 13 | 10, 11, 16, 17, 18, 19, 24, 25, 26, 28, 30, 31, 32 (each with a test of the real code) |
-| COUNTEREXAMPLE | 3 | 08, 21, 29 |
+| COUNTEREXAMPLE | 2 | 21, 29 |
 | TESTED ONLY | 0 | |
 | OPEN | 0 | |
 | **Total** | **35** | |
@@ -106,15 +106,19 @@ PROVED (SMT, in two steps: ranges after the guards on BitVecs, then the products
 RenderImageGate.kt:565-567. Established: :562-563 and `sizAt` (:852-861: two u32 differences
 and a 16-bit component count).
 
-**I1-08 — predictor row check `(columns * colors * bits + 7) / 8 > 1 MiB` is faithful (the Long
-product does not wrap).** **COUNTEREXAMPLE.** Relied on: RenderImageGate.kt:587. Not
-established: `intOf` (:686-689) gives any Int, so each factor is up to 2^31-1 and the product up
-to 2^93. Z3 model and real-code confirmation: `/Columns 1073741824 /Colors 1073741824
-/BitsPerComponent 16` (2^64 wraps to 0) passes the gate (`CounterexamplesTest.i1_08_*`, a
-256 MiB control row is refused). Severity: low. Reachable from any PDF, but MuPDF refuses
-more than 32 colours when it opens the predictor ("too many color components"), and with
-colours <= 32, bpc <= 16 and columns <= 2^31-1 the product is under 2^41, which cannot wrap,
-so the gap only reaches parameters MuPDF itself rejects.
+**I1-08 — predictor row check on `/Columns × /Colors × /BitsPerComponent` is faithful (it refuses
+exactly when the true row is over 1 MiB).** **PROVED (SMT)** (was COUNTEREXAMPLE; fixed in F6).
+Relied on: RenderImageGate.kt:589-593. Not established by the caller: `intOf` (:690-693) gives any
+Int, so each factor is up to 2^31-1 and the product up to 2^93. The old check
+`(columns * colors * bits + 7) / 8 > 1 MiB` wrapped: `/Columns 1073741824 /Colors 1073741824
+/BitsPerComponent 16` (2^64 wraps to 0) passed the gate. Fix: `pixels = columns * colors` (< 2^62,
+cannot wrap) is refused when over 2^23 (the limit in bits; bits >= 1) before it is multiplied by
+`bits`, and below that the product is < 2^54. `limits_arith.py` proves the Kotlin verdict equals
+the verdict on the 128-bit true row for every factor in 1..2^31-1 (re-run with z3 4.x/5.4: PROVED;
+the old check modelled the same way gives a COUNTEREXAMPLE). Tests:
+`CounterexamplesTest.i1_08_wrappedRowIsRefusedToo` (un-ignored, passes) and
+`i1_08_control_largeRowIsRefused`. Severity was low: MuPDF refuses more than 32 colours when it
+opens the predictor, so the gap only reached parameters MuPDF itself rejects.
 
 **I1-09 — the Kotlin ASCII85 decoders (`Ascii85Input`, ObjStmScan's) give MuPDF's bytes although
 their Int arithmetic wraps.** PROVED (SMT), `ascii85.py`, for full groups and partial groups of
