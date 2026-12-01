@@ -12,7 +12,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -47,8 +46,9 @@ class CoreInvariantsTest {
 
     private fun entry(uri: Uri) = RecentFile(uri, "report.pdf", 1234L, 1_700_000_000_000L, "merge")
 
-    /** I3-20 asserted (fails: the entry is accepted, then dropped by the next process's decode). */
-    @Ignore("counterexample: I3-20")
+    private fun granted(): Set<Uri> = context.contentResolver.persistedUriPermissions.map { it.uri }.toSet()
+
+    /** I3-20 asserted: the committed list survives a reload, and every grant held belongs to an entry. */
     @Test
     fun i3_20_everyCommittedListSurvivesAReload() {
         val store = RecentFilesStore.get(context)
@@ -56,22 +56,27 @@ class CoreInvariantsTest {
         val before = store.recents.value
         RecentFilesStore.resetForTesting()
         assertEquals(before, RecentFilesStore.get(context).recents.value)
+        assertEquals(before.map { it.uri }.toSet(), granted())
     }
 
-    /** I3-20 exhibited: a 4,258-char Uri is listed in this process, gone after a reload. */
+    /** I3-20 (was the counterexample): a 4,258-char Uri is not listed and no grant is taken for it. */
     @Test
-    fun i3_20_counterexample_longUriVanishesOnReload() {
+    fun i3_20_longUriIsNotListedAndHoldsNoGrant() {
         assertTrue(longUri.toString().length > 4096)
+        val short = Uri.parse("content://p/short.pdf")
         val store = RecentFilesStore.get(context)
-        store.add(entry(Uri.parse("content://p/short.pdf")))
+        store.add(entry(short))
         store.add(entry(longUri))
-        assertEquals(2, store.recents.value.size)
-        assertEquals(longUri, store.recents.value[0].uri)
+        assertEquals(listOf(short), store.recents.value.map { it.uri })
+        assertEquals(setOf(short), granted())
         RecentFilesStore.resetForTesting()
-        val reloaded = RecentFilesStore.get(context).recents.value
-        assertEquals(listOf(Uri.parse("content://p/short.pdf")), reloaded.map { it.uri })
-        // The vanished entry can no longer be removed or evicted by the store, so a grant taken for
-        // it in add() is never released by remove(), clear() or eviction.
+        assertEquals(listOf(short), RecentFilesStore.get(context).recents.value.map { it.uri })
+        // At the limit (4,096 chars) the entry is kept, survives a reload, and holds the grant.
+        val edge = Uri.parse("content://p/" + "a".repeat(4096 - "content://p/".length))
+        RecentFilesStore.get(context).add(entry(edge))
+        RecentFilesStore.resetForTesting()
+        assertEquals(listOf(edge, short), RecentFilesStore.get(context).recents.value.map { it.uri })
+        assertEquals(setOf(edge, short), granted())
     }
 
     /**

@@ -19,8 +19,8 @@ script quotes them with file:line for review.
 | PROVED (SMT) | 6 | 05, 06, 11, 12, 13, 19 |
 | PROVED (exhaustive) | 4 | 01, 02, 08, 09 |
 | PROVED (argument) | 8 | 03, 04, 07, 14, 15, 16, 18, 21 |
-| HOLDS (fixed; argument + exhaustive/property test) | 1 | 10 |
-| COUNTEREXAMPLE | 2 | 17, 20 |
+| HOLDS (fixed; argument + exhaustive/property test) | 2 | 10, 20 |
+| COUNTEREXAMPLE | 1 | 17 |
 | TESTED ONLY / OPEN | 0 | |
 | **Total** | **21** | |
 
@@ -210,8 +210,8 @@ width` cannot wrap (settles I1-28).** Relied on: engine/PdfPageRenderer.kt:208-2
 
 **I3-20 — every list `RecentFilesStore` commits decodes back to itself: `decode(encode(l)) == l`
 (so "survives a reload" and "eviction releases the grant" hold).** Relied on: core/RecentFiles.kt
-:58-75 (`add`, no Uri length check), :119-126 (`commit`), :186-220 (`decode`: drops Uris over
-4096 chars, JSON over 256 KiB). Established: nowhere for the Uri. If false: an entry vanishes on
+:59-77 (`add`: `isStorable` before the grant), :121-128 (`commit`), :205-239 (`decode`: drops Uris over
+4096 chars, JSON over 256 KiB). Established: by `add` (`isStorable`, since the I3-20 fix). If false: an entry vanishes on
 the next start and its persisted read grant is never released.
 
 **I3-21 — `ImageNormalizer.normalizeFile` never deletes its own output and never leaves the raw
@@ -407,18 +407,24 @@ runs `paragraphStarts` on every block.
 Without A-SANE, `toLong()` saturates (Kotlin's Double to Long conversion clamps), so it never
 wraps, but the result may not fit an Int.
 
-**I3-20 — COUNTEREXAMPLE.**
-- Input: saving to a content Uri longer than 4,096 characters, e.g.
-  `content://com.example.cloud.documents/document/` + `dir%2F` x 700 + `report.pdf` (4,258
-  chars).
-- What happens: `add` lists the entry and takes a persistable grant. `decode` drops it on the
-  next start. After that no `remove`, `clear` or eviction can release its grant.
-- Tests: `CoreInvariantsTest.i3_20_*`. The asserting one is ignored and was seen failing; the
-  exhibit passes.
-- Severity: low. One recent entry is lost, and the leaked persisted grant counts toward the
-  per-app limit.
-- Reachable: only with a documents provider whose document ids are very long (deep folders with
-  percent-encoded names); not with typical providers.
+**I3-20 — FIXED, HOLDS (argument + test).** Was a counterexample: a content Uri longer than
+4,096 characters (e.g. `content://com.example.cloud.documents/document/` + `dir%2F` x 700 +
+`report.pdf`, 4,258 chars) was listed by `add`, which also took a persistable grant, and dropped by
+`decode` on the next start, so no `remove`, `clear` or eviction could release the grant.
+- Fix: `add` now returns before taking the grant unless `RecentFilesStore.isStorable(file)`
+  (core/RecentFiles.kt): the Uri string is not blank, is at most `MAX_URI_LENGTH` (4,096) chars
+  (the same tests `decode` applies), and the single-entry JSON is at most
+  `MAX_JSON_LENGTH / MAX_ENTRIES` chars, so a full list of 20 entries (plus 19 commas, and one
+  pair of brackets counted 20 times) never exceeds the 256 KiB `decode` accepts.
+- Why it holds: every other field `decode` checks is already normalised by `add` (`tool` cut to
+  32 chars, the name re-sanitised idempotently), and `Uri.parse(u.toString()) == u` since `Uri`
+  equality is by string. So every committed entry decodes back, and a grant is taken only for an
+  entry that is committed. Unchanged: Uris within the limits (every ordinary one) behave as
+  before. Visible effect: a document with a Uri over the limit is saved but not listed in recents.
+- Tests: `CoreInvariantsTest.i3_20_everyCommittedListSurvivesAReload` (un-ignored; also checks the
+  held grants equal the listed Uris) and `i3_20_longUriIsNotListedAndHoldsNoGrant` (replaces the
+  exhibit; also a 4,096-char Uri is kept with its grant). Mutation check: removing the
+  `isStorable` guard makes both fail.
 
 **I3-21 — PROVED (argument).** `rawFile` and `normalizedFile` share `baseName(index)` and differ
 only in the extension (`raw` vs `jpg`/`png`), so they never coincide. PDF inputs use the prefix

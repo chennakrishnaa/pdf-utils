@@ -4,7 +4,6 @@ import app.venkat.offkit.core.PdfJobs
 import app.venkat.offkit.core.textexport.DocxWriter
 import app.venkat.offkit.core.textexport.TextExport
 import app.venkat.offkit.core.textexport.writeTxt
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -134,7 +133,6 @@ class TextExportPropertiesTest {
         ensure(bytes.contentEquals(want)) { "txt bytes differ from the joined text" }
     }
 
-    @Ignore("counterexample: NC-1 (writeTxt and unpaired surrogates, see docs/bugs/ocr-jobflow.md)")
     @Test
     fun txtIsTheJoinedPagesInUtf8() = Prop.forAll(
         "writeTxt == UTF-8 of TextExport.joinPages (lone surrogates as '?'), no BOM",

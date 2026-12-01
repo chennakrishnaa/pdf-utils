@@ -26,8 +26,7 @@ class CounterexamplesTest {
         assertEquals(listOf(0, 1, 3, 2, 4), ReadingOrder.order(boxes).flatten().flatten())
     }
 
-    /** NC-1 probe: a lone high surrogate at the very end of the last page. */
-    @Ignore("counterexample: NC-1")
+    /** NC-1 (fixed): a lone high surrogate at the very end of the last page is written as `?`. */
     @Test
     fun nc1TrailingLoneHighSurrogateOfTheLastPage() {
         val out = ByteArrayOutputStream().also { writeTxt(listOf("a\uD83D"), it) }.toByteArray()
