@@ -29,8 +29,8 @@ labelled "control" print the expected COUNTEREXAMPLE showing an assumption is lo
 Tests (`app/src/test/java/app/venkat/offkit/invariants/engine2/`): `ObjStmScanInvariantsTest`,
 `ImagePagesInvariantsTest`, `ReadingOrderGraphInvariantsTest`, `CoreInvariantsTest`. Each of the
 three `@Ignore("counterexample: I3-nn")` tests was run un-ignored and failed on the real code.
-I3-10 has since been fixed (task F3): its test is no longer ignored; two `@Ignore` tests remain
-(I3-17, I3-20).
+I3-10 has since been fixed (task F3) and I3-20 since then too: their tests are no longer ignored;
+one `@Ignore` test remains (I3-17).
 Statuses and proofs: "Settlement" below.
 
 ## Assumptions the proofs rest on
