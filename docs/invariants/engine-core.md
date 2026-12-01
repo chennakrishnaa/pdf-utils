@@ -31,13 +31,13 @@ To run everything: `proofs/README.md` (Z3 scripts and the Python models) and
 ## Assumptions the proofs rest on
 
 - **A-SIDE**: the gray page given to `PaddlePipeline.recognize` has sides <= `OcrLimits.MAX_SIDE`
-  (30000). Established by `OcrPageOp.scaleFor` (ops/OcrPageOp.kt:250-264), which is itself only
+  (30000). Established by `OcrPageOp.scaleFor` (ops/OcrPageOp.kt:202-217), which is itself only
   TESTED (I1-24); `PaddlePipeline.recognize` checks only `gray.size >= width * height`
   (ocr/paddle/PaddlePipeline.kt:47). Load-bearing for I1-12, I1-14 (the script shows I1-14 fails
   without it) and I1-13.
 - **A-INPUT**: the PDF lengths used by `DecryptCopyOp.maxOutputBytes` and the `ObjStmScan`
   budget are <= 1 GiB (`ImageLimits.MAX_INPUT_PDF_BYTES`). Where the cap is enforced, path by path:
-  - `ObjStmScan.check` (the budget's `size`, ObjStmScan.kt:424/456) is called only from
+  - `ObjStmScan.check` (the budget's `size`, ObjStmScan.kt:417/457) is called only from
     `PdfInputs.openImpl` (engine/PdfInputs.kt:185), right after the cap at :179
     (`file.length() > MAX_INPUT_PDF_BYTES` -> OutOfMemory). Every engine open goes through
     `openImpl` (`open`, `openForReader`, :153/:171). The other entry, `lexToken` (:110-111), is a
@@ -92,24 +92,24 @@ using I1-02 for the 1..8 range. Relied on: ImageLimits.kt:127. Established: :123
 
 **I1-05 — `RenderImageGate.charge`: `pageCost += cost` does not wrap; between calls pageCost is
 in [0, 1 GiB].** PROVED (SMT, inductive step; base pageCost = 0). Relied on:
-ops/RenderImageGate.kt:518-522. Established: the per-image cap at :519, the page cap at :521
+ops/RenderImageGate.kt:520-524. Established: the per-image cap at :521, the page cap at :523
 (`refuse()` throws), and cost >= 0 (I1-06, I1-07). If false: a page of many images could wrap
 the page budget and render.
 
 **I1-06 — `checkImage`: `w.toLong() * h * n * (bpc > 8 ? 2 : 1)` is positive and does not
 wrap.** PROVED (SMT) given n in 1..32; n's range by case analysis of `components()`
-(RenderImageGate.kt:599-626): every branch returns 1, 3 or 4, an ICC `N` only when in 1..32, a
+(RenderImageGate.kt:605-630): every branch returns 1, 3 or 4, an ICC `N` only when in 1..32, a
 DeviceN count `coerceIn(1, 32)`, or for Indexed `maxOf(1, components(base))` at depth < 2,
-which by induction on depth is in 1..32. Relied on: :512. Established: :509-511.
+which by induction on depth is in 1..32. Relied on: :514. Established: :511-513.
 
 **I1-07 — `jpx`: `w * h * c` and `w * h * minOf(c, 4)` do not wrap; the cost is positive.**
 PROVED (SMT, in two steps: ranges after the guards on BitVecs, then the products). Relied on:
-RenderImageGate.kt:565-567. Established: :562-563 and `sizAt` (:852-861: two u32 differences
+RenderImageGate.kt:567-569. Established: :565-566 and `sizAt` (:842-852: two u32 differences
 and a 16-bit component count).
 
 **I1-08 — predictor row check on `/Columns × /Colors × /BitsPerComponent` is faithful (it refuses
 exactly when the true row is over 1 MiB).** **PROVED (SMT)** (was COUNTEREXAMPLE; fixed in F6).
-Relied on: RenderImageGate.kt:589-593. Not established by the caller: `intOf` (:693-697) gives any
+Relied on: RenderImageGate.kt:589-593. Not established by the caller: `intOf` (:693-696) gives any
 Int, so each factor is up to 2^31-1 and the product up to 2^93. The old check
 `(columns * colors * bits + 7) / 8 > 1 MiB` wrapped: `/Columns 1073741824 /Colors 1073741824
 /BitsPerComponent 16` (2^64 wraps to 0) passed the gate. Fix: `pixels = columns * colors` (< 2^62,
@@ -123,7 +123,7 @@ opens the predictor, so the gap only reached parameters MuPDF itself rejects.
 
 **I1-09 — the Kotlin ASCII85 decoders (`Ascii85Input`, ObjStmScan's) give MuPDF's bytes although
 their Int arithmetic wraps.** PROVED (SMT), `ascii85.py`, for full groups and partial groups of
-2, 3, 4 digits. Relied on: RenderImageGate.kt:951-962, ObjStmScan.kt:352-380 (the gate reads the
+2, 3, 4 digits. Relied on: RenderImageGate.kt:938-956, ObjStmScan.kt:352-380 (the gate reads the
 JPEG header from these bytes; a different decode would vet a different header than MuPDF
 decodes). Established: by being the same mod-2^32 operations as MuPDF's `unsigned int` code
 (transcribed from filter-basic.c `next_a85d`; MuPDF's source is not in this repo, so that side
@@ -192,7 +192,7 @@ max(1, ..), f <= region side) and the clamp of x/y at :64-65, :76-85, :95, :103,
 **I1-16 — `BoxSampler.width` is in 1..3200 for any quad (NaN, infinities); a batch input is
 bounded (6 x 3 x 48 x 3200 floats).** PROVED (argument): `min(MAX_WIDTH, max(1, v))` with
 `NaN.toInt() = 0` and `±Inf.toInt()` saturating; the batch width is the max of these (or 320).
-Backed by `RandomizedInvariantsTest.i1_16`. Relied on: PaddlePipeline.kt:107 (`chw`, the
+Backed by `RandomizedInvariantsTest.i1_16`. Relied on: PaddlePipeline.kt:117 (`chw`, the
 `FloatArray` of a batch) and BoxSampler.kt:98-127 (writes `48 x stride`).
 
 **I1-17 — `CtcDecoder.evidence`: a label's slot byte is in 1..254, never `EMPTY` (255); so its own
@@ -261,11 +261,11 @@ the input cap is load-bearing (input 4.6e18 wraps). Relied on: ops/DecryptCopyOp
 remote/RemoteEngine.kt:363 (output watch cap).
 
 **I1-23 — `ObjStmScan` budget `2 * size + 64 MiB` does not wrap.** PROVED (SMT) under A-INPUT.
-Relied on: ObjStmScan.kt:456.
+Relied on: ObjStmScan.kt:457.
 
 **I1-24 — `OcrPageOp.scaleFor` returns a positive scale whose render is within MAX_PIXELS (12 M)
 and MAX_SIDE (30000); in particular its unchecked exit after 64 shrink steps
-(ops/OcrPageOp.kt:258-263) is never reached.** PROVED (argument), backed by
+(ops/OcrPageOp.kt:209-215) is never reached.** PROVED (argument), backed by
 `ScaleForBoundaryTest` (deliberate boundary search: every Float exponent including subnormals
 x 5 mantissas, paired with each other and with page sizes; sides within ulps of 7200 pt where
 `w * 300/72` meets 30000; sizes within ulps of the 12 M pixel bound at 41 aspect ratios
@@ -274,7 +274,7 @@ patterns. It checks the caps AND that at most 2 shrink steps were used), and
 `RandomizedInvariantsTest.i1_24`.
 Relied on: A-SIDE (I1-12/13/14), OcrPageOp.kt:139-141 (`.toInt()` of the sizes).
 Input bound: w, h are finite positive Floats, enforced by `pageDimsOf` (ops/RenderPageOp.kt:34),
-the only source of `dims` at OcrPageOp.kt:137.
+the only source of `dims` at OcrPageOp.kt:136.
 *Proof.* Let d0 = min(300/72, sqrt(12e6/(wh)), 30000/w, 30000/h) (exact reals). (1) Every term
 is positive and >= 3.2e-35 because w, h <= 3.41e38 (so wh <= 1.17e77 in double, no overflow,
 and wh >= 2e-90, no underflow to 0), hence above the smallest normal Float (1.18e-38): s0 and
@@ -322,9 +322,9 @@ of MIN_ANCHOR_LENGTH..MAX_ANCHOR_UNITS units, at most MAX_ANCHORS (ocr/PaddleCon
 drops at least one entry per outer iteration, and `dropped` is bounded by `order.size`.
 
 **I1-26 — `ImagePages.readKept`: the edit spans (metadata spans and rewrite spans, merged and sorted
-at ImagePages.kt:106-107) are disjoint and within [2, end], so `k = span.start - pos >= 0`
+at ImagePages.kt:113-114) are disjoint and within [2, end], so `k = span.start - pos >= 0`
 (ImagePages.kt:154) and the final `end - pos >= 0`.** PROVED (argument + test).
-*Proof.* `jpegScan` (ImagePages.kt:307-375) reads forward only. A span is recorded only for the
+*Proof.* `jpegScan` (ImagePages.kt:314-384) reads forward only. A span is recorded only for the
 segment being read, as `[markerStart, r.pos + payload)`, where markerStart is the position of
 that segment's first `FF`, and at most one span per segment (`if` / `else if`); the segment is
 then skipped to exactly that span end (`r.skip(payload)`, or the scan returns null). So the next
@@ -335,7 +335,7 @@ sequence keeps it ascending and disjoint. ∎ Test: `ScannerInvariantsTest.i1_26
 JPEGs with JFIF/Exif/ICC/Adobe/Photoshop/COM/APPn/DQT/DHT segments, fill bytes, garbage between
 segments, stuffed entropy data; over 10,000 of them with edits).
 
-**I1-27 — ObjStmScan's ASCII decoder (`ObjStmScan.AsciiDecoder.decode`, ObjStmScan.kt:344-407)
+**I1-27 — ObjStmScan's ASCII decoder (`ObjStmScan.AsciiDecoder.decode`, ObjStmScan.kt:345-408)
 writes at most 4 bytes per loop iteration, so the loop guard `o <= out.size - 4` (:347) keeps
 every write inside `out`.** PROVED (exhaustive + argument).
 *Argument.* One iteration consumes one input byte c and, by branch: a85 digit: 4 bytes when it

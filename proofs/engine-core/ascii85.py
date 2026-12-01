@@ -4,7 +4,7 @@ for every group (5 digits, and the partial final groups of 2, 3 and 4 digits), a
 Kotlin Int arithmetic wraps (85^5 - 1 > 2^32 - 1, so a group's value is reduced mod 2^32 in MuPDF
 too; the wrap must be identical, and the bytes extracted with `ushr` must equal C's `>>`).
 
-Kotlin, engine/ops/RenderImageGate.kt:924-962 (Ascii85Input) and engine/ObjStmScan.kt:352-380:
+Kotlin, engine/ops/RenderImageGate.kt:914-961 (Ascii85Input) and engine/ObjStmScan.kt:352-380:
     word = word * 85 + (c - '!'.code)                          (Int, wraps)
     2 -> word * (85 * 85 * 85) + 0xffffff, 1 byte;  3 -> word * (85 * 85) + 0xffff, 2 bytes;
     4 -> word * 85 + 0xff, 3 bytes;  bytes: (word ushr (24 - 8 * k)).toByte()

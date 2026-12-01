@@ -74,20 +74,20 @@ Statuses and proofs: "Settlement" below.
 
 **I3-01 — `AsciiDecoder.decode` writes at most 4 bytes per loop iteration, so the loop guard
 `o <= out.size - 4` keeps every write in range (settles I1-27).**
-Relied on: ObjStmScan.kt:347-402 (`AsciiDecoder.decode`; writes at :354-357, :364, :369,
+Relied on: ObjStmScan.kt:345-408 (`AsciiDecoder.decode`; writes at :354-357, :364, :369,
 :373-374, :378-380, :394, :398). Established: nowhere explicitly; by the shape of each branch.
 If false: `ArrayIndexOutOfBoundsException` inside the pre-scan of an attacker's file (the scan
 would crash instead of measuring, i.e. the open fails, or the caller misreports it).
 
 **I3-02 — `AsciiDecoder.decode` called with input left (`off < end`), room (`outOff <= out.size -
 4`) and `!ended` consumes at least one byte; so `AsciiSource.read`'s loop terminates.**
-Relied on: ObjStmScan.kt:254-264 (`AsciiSource.read`: `rpos += used`, loops while
+Relied on: ObjStmScan.kt:253-267 (`AsciiSource.read`: `rpos += used`, loops while
 `!dec.ended && n <= buf.size - 4`). Established: the `while` condition at :347 is true on entry.
 If false: a hang of the scan on attacker data (no progress, `rpos` never advances).
 
 **I3-03 — the whole scan terminates on any file and every per-object parse advances.**
-`run` (:496-505) calls `nextObj(p)` with `p = objEnd`, and `objEnd > o >= p`; `parseObject`'s
-token loop (:576-600) advances `p` by at least 1 in every branch (`readWord` is reached only at a
+`run` (:505-514) calls `nextObj(p)` with `p = objEnd`, and `objEnd > o >= p`; `parseObject`'s
+token loop (:635-659) advances `p` by at least 1 in every branch (`readWord` is reached only at a
 byte that is neither white space nor a delimiter, so `lexName` consumes it). Relied on: the
 termination of the pre-scan on hostile input. Established: by case analysis only. If false: the
 engine hangs on open (the watchdog kills it, so: a denial of service on one file).
@@ -104,16 +104,20 @@ Relied on: the class comment's "Each one starts a fresh parse ... nothing before
 leaving an earlier parse in a nested or filter-reading state. If false: a bomb behind a crafted
 prefix is mis-measured.
 
-**I3-05 — `refBefore`: every index into the 48-byte `back` buffer is in range and `digits()`
-cannot overflow; `num.toInt()` is exact.**
-Relied on: ObjStmScan.kt:607-630 (`refBefore`, `digits`). Established: `i` starts at
+**I3-05 — `refBefore`: every index into the 48-byte `back` buffer (or the search window) is in
+range and `digits()` cannot overflow; `num.toInt()` is exact. The windowed search (`nextObj`'s
+8-bytes-at-a-time `skipInWindow`, and `refBefore` served from the search window when
+`search.holds(from, o)`) returns exactly what the plain byte-by-byte search returned: the same
+`obj` starts and the same `refBefore` result.**
+Relied on: ObjStmScan.kt:527-549 (`nextObj`), :557-590 (`skipInWindow`, `mayStartObj`), :594
+(`zeroBytes`), :666-700 (`refBefore`, `digits`). Established: `i` starts at
 `min(n, o - from) - 1 <= 47` and only decreases, `c(k)` returns -1 for `k < 0`; at most 10 digits
 (`count < 10`). If false: an exception on a crafted header, or a wrong `Ref` recorded for pass 2
 (`checkDecrypted` would measure a different object).
 
 **I3-06 — the scan's byte counters never wrap: `totalOut`, `totalIn`, `rawTotal` stay <=
 `maxTotal`, and `out`/`read` in `measure` stay below `maxStream + CHUNK` between checks.**
-Relied on: ObjStmScan.kt:793-801 (`countRaw`), :825-830 (`decode`), :275-311 (`measure`).
+Relied on: ObjStmScan.kt:863-871 (`countRaw`), :883-900 (`decode`), :276-312 (`measure`).
 Established: the checks after every step, given the defaults `maxStream = 16 MiB`, `maxTotal =
 64 MiB` (`check`'s callers pass no other values). If false: a wrapped total passes the 64 MiB
 gate.
@@ -123,8 +127,8 @@ gate.
 **I3-07 — `jpegScan`'s edit spans (metadata + rewrites), sorted by start, are pairwise disjoint,
 ascending and inside `[0, end]`; so `readKept`'s `k = span.start - pos >= 0` and every read stays
 in `[0, end)` (settles I1-26).**
-Relied on: ImagePages.kt:146-164 (`readKept`), :106-107 and :130 (`open`: `dataLength`).
-Established: by `jpegScan`'s single forward pass (:307-377): a span is `[markerStart, r.pos +
+Relied on: ImagePages.kt:153-171 (`readKept`), :113-114 and :137 (`open`: `dataLength`).
+Established: by `jpegScan`'s single forward pass (:314-384): a span is `[markerStart, r.pos +
 payload)` and the segment is skipped by exactly `payload` right after; one segment is either
 metadata or a rewrite (`else if`), never both; `end = r.pos` at `FF D9` comes later. Nothing
 checks it in `readKept`. If false: a negative `k` (exception: the image is refused) or, worse,
@@ -140,19 +144,19 @@ embedded JPEG is structurally broken (MuPDF/libjpeg misparse the header).
 + w] x [y, y + h]` for every orientation value, and it swaps the image axes exactly when
 `isQuarterTurn(orientation)` (so the displayed size `dw x dh` computed at :637-638 is the size
 the matrix draws).**
-Relied on: ImagePages.kt:636-673 (`appendImagePage`), :709, :725-740. Established: the two
+Relied on: ImagePages.kt:633-703 (`appendImagePage`), :709, :725-740. Established: the two
 tables are written separately (`isQuarterTurn` by parity, the matrix by a literal table).
 If false: an image drawn off the page or stretched to the wrong aspect.
 
 **I3-10 — FIT_IMAGE pages are at least 1 pt a side (the reader's `MIN_PAGE_PT`; PDF viewers
-expect >= 3 pt).** Relied on: ImagePages.kt:650-655 (now `fitImagePageSize`); the reader treats
+expect >= 3 pt).** Relied on: ImagePages.kt:659 and :712 (now `fitImagePageSize`); the reader treats
 sub-1-pt sides as broken (`PdfReader.sanePageDims` clamps, PdfReader.kt:733-754). Established
 (since F3): `fitImagePageSize` raises each side to `MIN_PAGE_EDGE` = 1 pt.
 If false: an app-made PDF whose page the app's own reader treats as degenerate.
 
 **I3-11 — the resample size never upscales and respects the level: `1 <= nw <= w`, `1 <= nh <=
 h`, `max(nw, nh) <= maxLongEdgePx`; so the `Pixmap` is no larger than what the gate admitted.**
-Relied on: ImagePages.kt:475-480 (`encodeJpeg`), ops/CompressOp.kt:139-143 (`recompress`).
+Relied on: ImagePages.kt:481-501 (`encodeJpeg`), ops/CompressOp.kt:139-143 (`recompress`).
 Established: `scale = minOf(1.0, M / max(w, h))` and `roundToInt` in IEEE double, unchecked.
 If false: a Pixmap larger than the gated image (memory) or a re-encode that is not smaller.
 
@@ -182,23 +186,23 @@ hang or unbounded memory before Merge (the budget also stops it, but only by ref
 
 **I3-15 — the bounded-inflate loops terminate on any input: `ColorSpaceGate.decodedSizeWithin`
 and `ObjStmScan.measure` (flate branch).**
-Relied on: ops/ColorSpaceGate.kt:146-166, ObjStmScan.kt:287-310. Established: only by A-ZLIB.
+Relied on: ops/ColorSpaceGate.kt:146-166, ObjStmScan.kt:276-312. Established: only by A-ZLIB.
 If false: a hang on a crafted ICC profile (Compress) or object stream (every open).
 
 ### ReadingOrder (Enhanced OCR text order: data loss)
 
 **I3-16 — `ReadingOrder.order` returns every input index exactly once and terminates, for boxes
-with finite coordinates.** Relied on: ocr/paddle/ReadingOrder.kt:64-70, :223-277 (`xycut`),
-:316-350 (`rows`); a lost index is a lost line of recognised text. Established: the split into
-`a`/`b` (:251-252) is by complementary predicates `< bestCut` / `>= bestCut`; the guard at :254.
+with finite coordinates.** Relied on: ocr/paddle/ReadingOrder.kt:59-66, :233-289 (`xycut`),
+:465-499 (`rows`); a lost index is a lost line of recognised text. Established: the split into
+`a`/`b` (:263-264) is by complementary predicates `< bestCut` / `>= bestCut`; the guard at :266.
 
 **I3-17 — the same for any `TextBox` the type admits (a NaN coordinate).** Relied on: as I3-16.
 Established: `order` (ReadingOrder.kt:69-76) cuts only the boxes whose corners are all finite
 (I3-16) and appends the others as a last block, one row each.
 
 **I3-18 — `median`, `Row.ref` and `paragraphStarts` are never given an empty list.**
-Relied on: ReadingOrder.kt:217-221 (`median`: `v[n / 2 - 1]` with n = 0 throws), :319
-(`Row.ref`), :161-171 (`paragraphStarts`: `r.size` division, `minOf`/`maxOf`). Established: by
+Relied on: ReadingOrder.kt:227-231 (`median`: `v[n / 2 - 1]` with n = 0 throws), :468
+(`Row.ref`), :167-222 (`paragraphStarts`: `r.size` division, `minOf`/`maxOf`). Established: by
 the call sites only.
 
 ### RenderLimits (reader tile geometry)
@@ -238,7 +242,7 @@ consumes exactly one byte. So `decode` returns >= 1, and `AsciiSource.read` adva
 refills, or stops on `rlen == 0`. Its loop re-enters only with `n <= buf.size - 4` and `!ended`.
 
 **I3-03 — PROVED (argument).** The measure is (size - p).
-- `parseObject` token loop (:576-600), case by case:
+- `parseObject` token loop (:635-659), case by case:
   - white space: +1;
   - `%`, `(` and a single `<` call `skipUntil`/`skipString` from p + 1, which return >= p + 1;
   - `<<`, `>>`: +2;
@@ -271,7 +275,17 @@ on the target object always equals its verdict alone.
 
 **I3-05 — PROVED (SMT).** `arith.py` I3-05a: the first index is in [-1, 47]. I3-05b: 10 unrolled
 digit steps never wrap a Long and give v < 10^10, so `num in 1..Int.MAX_VALUE` makes `toInt()`
-exact.
+exact. I3-05c (window path of `refBefore`): under `search.holds(from, o)` both paths start
+at the same `i`, every `c(k)` for 0 <= k <= i reads `file[from + k]` in range of its array, so the
+rest of `refBefore` (which uses only `i`, `c(k)` and `from`) returns the same `Ref`; this assumes
+the plain path's positional read fills `back` to the end of the file (A-READ, as FileChannel does
+on a regular file). I3-05d: `zeroBytes(v xor ALL_O) or zeroBytes(v xor ALL_HASH)` has 0x80 in
+exactly the bytes of the word that are `o` or `#` (all 2^64 words). I3-05e: a byte for which
+`mayStartObj` is false makes `objAt` return -1 (its first two letter tests cannot both pass), so
+skipping it changes no result of `nextObj`; the window's last byte is never skipped
+(`j + 1 >= n`), and `nextObj` re-reads across window ends through `search.at`. The transcribed
+`skipInWindow` loop structure (lowest set bit first, `m and (m - 1)`, tail loop) is checked by
+review, not by the script.
 
 **I3-06 — PROVED (SMT)** under A-INPUT, A-SKEW and the default limits: `arith.py` I3-06a/b. The
 inductive invariant: totalOut <= maxTotal, rawTotal <= totalOut, totalIn <= maxTotal + 128 KiB,
@@ -374,7 +388,7 @@ truncated, corrupted, trailing-junk and preset-dictionary streams, each under a 
   - Leaves call `rows`, which adds each item to exactly one row.
 - Termination: a cut is taken only for a gap > 0 between sorted extents. Items whose extent ends
   at or before `end` have centre < cut, and the item starting at `a` has centre >= cut. So both
-  sides are non-empty and strictly smaller; the guard at :254 also ensures this. Each pushed
+  sides are non-empty and strictly smaller; the guard at :266 also ensures this. Each pushed
   region is a proper subset of its parent, so the tree of regions is finite.
 
 Backed by `i3_16_18_orderIsAPartitionWithNoEmptyRowsForFiniteBoxes`: 4,000 layouts with many

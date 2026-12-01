@@ -40,7 +40,7 @@ data class TextRect(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
  */
 class PageText internal constructor(
     val text: String,
-    internal val boxes: FloatArray,
+    private val boxes: FloatArray,
     private val lineStarts: IntArray,
     private val lineBlocks: IntArray,
     val truncated: Boolean,
@@ -53,6 +53,9 @@ class PageText internal constructor(
         val i = index * 4
         return TextRect(boxes[i], boxes[i + 1], boxes[i + 2], boxes[i + 3])
     }
+
+    /** Coordinate [k] of the flat box array (unit k / 4, field k % 4: x0, y0, x1, y1), for [PageTextFormat.write]. */
+    internal fun boxCoord(k: Int): Float = boxes[k]
 
     /** Line number holding unit [index]. */
     fun lineOf(index: Int): Int {
@@ -264,8 +267,7 @@ object PageTextFormat {
             o.int(n); o.int(t.lineCount); o.int(blocks)
             val text = t.text
             for (i in 0 until n) o.char(text[i])
-            val boxes = t.boxes
-            for (k in 0 until n * 4) o.int(java.lang.Float.floatToIntBits(boxes[k]))
+            for (k in 0 until n * 4) o.int(java.lang.Float.floatToIntBits(t.boxCoord(k)))
             for (l in 0 until t.lineCount) { o.int(t.lineRange(l).first); o.int(t.blockOf(l)) }
             o.flush()
         }
