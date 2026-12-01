@@ -11,9 +11,10 @@ import kotlin.math.min
  * - Recursively take the widest gap between the boxes' axis-aligned extents. Horizontal gaps
  *   (between rows) count at any size; a vertical gap (between columns) must be at least the
  *   median line height. Horizontal wins a tie. A horizontal gap that runs between the rows of
- *   two columns (a run of rows a gutter runs through) gives way to the widest horizontal gap
- *   outside such runs, if any ([rowCutOutsideColumns], NC-2), so a full-width row above two
- *   columns is cut off first and the columns are then read one after the other.
+ *   two columns (a run of rows a gutter runs through, with at least two rows on each side of
+ *   it) gives way to the widest horizontal gap outside such runs, if any
+ *   ([rowCutOutsideColumns], NC-2), so a full-width row above two columns is cut off first and
+ *   the columns are then read one after the other.
  * - A vertical cut is taken only when both sides hold line-like boxes (median box width at
  *   least 40% of that side's width); otherwise the region is cut into rows only, at every
  *   horizontal gap, so table cells stay in their rows.
@@ -230,12 +231,12 @@ internal object ReadingOrder {
         // Regions still to cut, the next one last; a region is pushed after the ones below it.
         val stack = ArrayList<List<Int>>()
         stack.add(all)
-        var work = 0L
-        val spent = LongArray(1)
+        // The work done so far, shared with rowCutOutsideColumns, which charges its own as it goes.
+        val work = LongArray(1)
         while (stack.isNotEmpty()) {
             val items = stack.removeAt(stack.size - 1)
-            if (items.size <= 1 || work >= MAX_CUT_WORK || cancelled()) { out.add(rows(g, boxes, items)); continue }
-            work += items.size
+            if (items.size <= 1 || work[0] >= MAX_CUT_WORK || cancelled()) { out.add(rows(g, boxes, items)); continue }
+            work[0] += items.size
             val hs = median(DoubleArray(items.size) { g[items[it]].h })
             var bestGap = 0.0; var bestAxis = -1; var bestCut = 0.0
             for (axis in intArrayOf(1, 0)) {
@@ -251,8 +252,7 @@ internal object ReadingOrder {
                 }
             }
             if (bestAxis < 0) { out.add(rows(g, boxes, items)); continue }
-            if (bestAxis == 1) bestCut = rowCutOutsideColumns(boxes, items, hs, bestCut, spent)
-            work += spent[0]; spent[0] = 0
+            if (bestAxis == 1) bestCut = rowCutOutsideColumns(boxes, items, hs, bestCut, work)
             val axis = bestAxis
             val a = items.filter { (lo(boxes[it], axis) + hi(boxes[it], axis)) / 2 < bestCut }
             val b = items.filter { (lo(boxes[it], axis) + hi(boxes[it], axis)) / 2 >= bestCut }
@@ -291,16 +291,31 @@ internal object ReadingOrder {
      * Bands are the boxes between neighbouring row gaps (by centre, as the rows-only cut groups
      * them). A run of columns starts at two neighbouring bands that together leave an empty
      * vertical strip at least [hs] wide with line-like boxes ([lineLike]) on both sides: a gutter.
-     * It grows from them, up and then down, over every band that leaves a part of the strip at
-     * least [hs] wide uncovered (the strip narrows to the widest such part), so the rows of the
-     * longer column below the shorter one stay in the run, and a full-width row ends it. Without
-     * this the widest gap of the region won even inside two columns whose rows line up: a row gap
-     * wider than the gap under a full-width title cut both columns into rows before the gutter
-     * was looked at, and the page read L1 R1 L2 R2. Only the choice between row gaps changes, and
-     * row cuts keep the bands in top-to-bottom order, so a layout's order changes only where a
-     * gutter now becomes a cut of its own (the columns are read one after the other).
+     * It grows from them, up (not into the previous run) and then down, over every band that
+     * leaves a part of the strip at least [hs] wide uncovered (the strip narrows to the widest such
+     * part), so the rows of the longer column below the shorter one stay in the run, and a
+     * full-width row ends it. It counts only when at least [MIN_COLUMN_BANDS] of its bands hold a
+     * box left of the final strip and at least as many a box right of it: a column is at least
+     * two lines. One short box beside the text (a right-aligned date or page number next to a
+     * left-aligned line) is not a column, so it never moves a cut: with it, a single column of
+     * text kept a short line after the date's line out of the date's row cut, and the date was
+     * read after that line.
+     *
+     * Without this the widest gap of the region won even inside two columns whose rows line up:
+     * a row gap wider than the gap under a full-width title cut both columns into rows before the
+     * gutter was looked at, and the page read L1 R1 L2 R2. Only the choice between row gaps
+     * changes, and row cuts keep the bands in top-to-bottom order, so a layout's order changes
+     * only where a gutter of a real run now becomes a cut of its own (the columns are read one
+     * after the other).
+     *
+     * Cost: the work (boxes examined, sorts included) is charged to [work] as it is done, and once
+     * it reaches [MAX_CUT_WORK] the search stops and [cut] is returned unchanged. Each pair of
+     * neighbouring bands is examined once and each band grown over at most twice (a run grows up
+     * only to the previous run's last band), so a call costs O(m log m) for m boxes.
      */
-    private fun rowCutOutsideColumns(boxes: List<TextBox>, items: List<Int>, hs: Double, cut: Double, spent: LongArray): Double {
+    private fun rowCutOutsideColumns(boxes: List<TextBox>, items: List<Int>, hs: Double, cut: Double, work: LongArray): Double {
+        fun spend(n: Int): Boolean { work[0] += n; return work[0] >= MAX_CUT_WORK }
+        if (spend(items.size)) return cut
         val iv = items.map { boxes[it].y0 to boxes[it].y1 }.sortedWith(compareBy({ it.first }, { it.second }))
         val cuts = ArrayList<Double>()
         val widths = ArrayList<Double>()
@@ -312,6 +327,7 @@ internal object ReadingOrder {
         }
         val at = cuts.indexOf(cut)
         if (at < 0) return cut
+        if (spend(items.size)) return cut
         val bands = List(cuts.size + 1) { ArrayList<Int>() }
         for (i in items) {
             val c = (boxes[i].y0 + boxes[i].y1) / 2
@@ -320,18 +336,39 @@ internal object ReadingOrder {
             while (lo < hi) { val mid = (lo + hi) ushr 1; if (c > cuts[mid]) lo = mid + 1 else hi = mid }
             bands[lo].add(i)
         }
-        // inRun[j]: row gap j lies inside a run of bands that a gutter runs through.
+        // inRun[j]: row gap j lies inside a run of columns.
         val inRun = BooleanArray(cuts.size)
+        var floor = 0 // a run grows up no further than the band where the previous one ended
         var j = 0
         while (j < cuts.size) {
-            if (inRun[j]) { j++; continue }
-            var strip = gutter(boxes, bands[j] + bands[j + 1], hs, spent)
-            if (strip == null) { j++; continue }
+            val pair = bands[j] + bands[j + 1]
+            if (spend(pair.size)) return cut
+            val found = gutter(boxes, pair, hs, work)
+            if (work[0] >= MAX_CUT_WORK) return cut
+            if (found == null) { j++; continue }
+            var strip: Pair<Double, Double> = found
             var top = j
-            while (top > 0) { strip = uncovered(boxes, bands[top - 1], strip!!, hs, spent) ?: break; top-- }
+            while (top > floor) {
+                if (spend(bands[top - 1].size)) return cut
+                strip = uncovered(boxes, bands[top - 1], strip, hs) ?: break
+                top--
+            }
             var bottom = j + 1
-            while (bottom < bands.size - 1) { strip = uncovered(boxes, bands[bottom + 1], strip!!, hs, spent) ?: break; bottom++ }
-            for (k in top until bottom) inRun[k] = true
+            while (bottom < bands.size - 1) {
+                if (spend(bands[bottom + 1].size)) return cut
+                strip = uncovered(boxes, bands[bottom + 1], strip, hs) ?: break
+                bottom++
+            }
+            var left = 0; var right = 0
+            val m = (strip.first + strip.second) / 2
+            for (k in top..bottom) {
+                if (spend(bands[k].size)) return cut
+                if (bands[k].any { (boxes[it].x0 + boxes[it].x1) / 2 < m }) left++
+                if (bands[k].any { (boxes[it].x0 + boxes[it].x1) / 2 >= m }) right++
+            }
+            if (left >= MIN_COLUMN_BANDS && right >= MIN_COLUMN_BANDS) for (k in top until bottom) inRun[k] = true
+            // Accepted or not, the next run starts at this one's last band (bounds the cost).
+            floor = bottom
             j = bottom
         }
         if (!inRun[at]) return cut
@@ -340,18 +377,24 @@ internal object ReadingOrder {
         return if (best < 0) cut else cuts[best]
     }
 
+    /** Bands a run of columns needs on each side of its gutter ([rowCutOutsideColumns]): a column is at least two lines. */
+    const val MIN_COLUMN_BANDS = 2
+
     /**
      * An empty vertical strip of [items] at least [hs] wide with line-like boxes on both sides, as
-     * (left, right) x; the first such strip from the left, or null.
+     * (left, right) x; the first such strip from the left, or null. Charges its work to [work] and
+     * gives up (null) once it reaches [MAX_CUT_WORK].
      */
-    private fun gutter(boxes: List<TextBox>, items: List<Int>, hs: Double, spent: LongArray): Pair<Double, Double>? {
+    private fun gutter(boxes: List<TextBox>, items: List<Int>, hs: Double, work: LongArray): Pair<Double, Double>? {
         if (items.size < 2) return null
+        work[0] += items.size // the sort
         val iv = items.map { boxes[it].x0 to boxes[it].x1 }.sortedWith(compareBy({ it.first }, { it.second }))
         var end = iv[0].second
         for (k in 1 until iv.size) {
             val (a, b) = iv[k]
             if (a - end > 0 && a - end >= hs) {
-                spent[0] += items.size
+                work[0] += items.size
+                if (work[0] >= MAX_CUT_WORK) return null
                 val m = (end + a) / 2
                 val left = items.filter { (boxes[it].x0 + boxes[it].x1) / 2 < m }
                 val right = items.filter { (boxes[it].x0 + boxes[it].x1) / 2 >= m }
@@ -363,8 +406,7 @@ internal object ReadingOrder {
     }
 
     /** The widest part of [strip] that no box of [band] covers (the first of equals), if at least [hs] wide; else null. */
-    private fun uncovered(boxes: List<TextBox>, band: List<Int>, strip: Pair<Double, Double>, hs: Double, spent: LongArray): Pair<Double, Double>? {
-        spent[0] += band.size
+    private fun uncovered(boxes: List<TextBox>, band: List<Int>, strip: Pair<Double, Double>, hs: Double): Pair<Double, Double>? {
         val (s0, s1) = strip
         val iv = band.map { boxes[it].x0 to boxes[it].x1 }.filter { it.second > s0 && it.first < s1 }.sortedBy { it.first }
         var best: Pair<Double, Double>? = null

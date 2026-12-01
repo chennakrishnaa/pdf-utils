@@ -24,6 +24,29 @@ class CounterexamplesTest {
         assertEquals(listOf(0, 1, 3, 2, 4), ReadingOrder.order(boxes).flatten().flatten())
     }
 
+    /**
+     * F1 review: the NC-2 fix must not take a right-aligned date beside a line of a single column
+     * for a second column. A full width, then B (left part and a date at the right), then a short
+     * line C, then D full width; ef8e433 read every case top to bottom ([0, 1, 2, 3, 4]); the first
+     * NC-2 fix read the date after C ([0, 1, 3, 2, 4], "Memo to staff / Re: budget / 12 March").
+     */
+    @Test
+    fun aRightAlignedDateBesideASingleColumnIsNotASecondColumn() {
+        for (ab in listOf(10.0, 15.0)) for (bc in listOf(20.0, 40.0, 80.0)) {
+            val yb = 80.0 + ab
+            val yc = yb + 30 + bc
+            val yd = yc + 30 + 12
+            val boxes = listOf(
+                rect(50.0, 50.0, 1100.0, 80.0), // 0 A, full width
+                rect(50.0, yb, 300.0, yb + 30), // 1 B, left part
+                rect(950.0, yb, 1100.0, yb + 30), // 2 B, the date
+                rect(50.0, yc, 400.0, yc + 30), // 3 C, a short line
+                rect(50.0, yd, 1100.0, yd + 30), // 4 D, full width
+            )
+            assertEquals("A-B $ab, B-C $bc", listOf(0, 1, 2, 3, 4), ReadingOrder.order(boxes).flatten().flatten())
+        }
+    }
+
     /** NC-1 (fixed): a lone high surrogate at the very end of the last page is written as `?`. */
     @Test
     fun nc1TrailingLoneHighSurrogateOfTheLastPage() {
