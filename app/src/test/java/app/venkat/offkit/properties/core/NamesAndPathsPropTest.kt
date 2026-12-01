@@ -179,11 +179,20 @@ class NamesAndPathsPropTest {
     @Test
     fun memoryLimitAndStatmParsingAreTotalAndBounded() {
         Prop.forAll("memoryLimitFor / parseStatm", cases = 2_000, gen = { r: SplittableRandom ->
-            (if (r.chance(0.3)) r.pick(listOf(Long.MIN_VALUE, -1L, 0L, 1L, 99L, Long.MAX_VALUE)) else r.nextLong()) to r.nastyString(20)
+            // A third in 1 B..8 GiB, where 40 % is below the ceiling (a random Long almost never is).
+            val ram = when {
+                r.chance(0.3) -> r.pick(listOf(Long.MIN_VALUE, -1L, 0L, 1L, 99L, 100L, Long.MAX_VALUE))
+                r.chance(0.5) -> r.nextLong(1L, 8L shl 30)
+                else -> r.nextLong()
+            }
+            ram to r.nastyString(20)
         }) { (ram, text) ->
             val limit = EngineLimits.memoryLimitFor(ram)
-            assertTrue(limit in 0..EngineLimits.MEMORY_CEILING_BYTES)
-            if (ram > 0) assertTrue(limit <= ram / 100 * EngineLimits.MEMORY_RAM_PERCENT) else assertEquals(EngineLimits.MEMORY_CEILING_BYTES, limit)
+            assertTrue(limit in 1..EngineLimits.MEMORY_CEILING_BYTES)
+            // Exact contract: 40 % of the RAM size, capped at the ceiling, at least 1 byte (ram 1..99
+            // truncates to 0 percent; G3 keeps the limit positive). No RAM size reads as the ceiling.
+            val want = if (ram > 0) minOf(EngineLimits.MEMORY_CEILING_BYTES, maxOf(1L, ram / 100 * 40)) else EngineLimits.MEMORY_CEILING_BYTES
+            assertEquals("ram $ram", want, limit)
             ProcRss.parseStatm(text, 4096) // never throws
             ProcRss.parseStatm("1 $ram 3", 4096)?.let { assertEquals(ram * 4096, it) }
         }
